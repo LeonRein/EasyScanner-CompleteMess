@@ -324,7 +324,6 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val calibrateLaser = PanelAction(ctx.getString(R.string.act_calibrate_laser)) { actions.openStep(Step.LASER) }
         val instruction = when {
             !s.sessionOpen -> ctx.getString(R.string.instr_scan_place)
-            s.settings.photos.withScan -> ctx.getString(R.string.instr_scan) + " " + ctx.getString(R.string.instr_scan_photos)
             else -> ctx.getString(R.string.instr_scan)
         }
         return PanelContent(
@@ -339,6 +338,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                     ctx.resources.getQuantityString(R.plurals.photos, s.f(H.PHOTO_COUNT).toInt(), s.f(H.PHOTO_COUNT).toInt()),
                     text.photoState(photoState),
                 ) else null,
+                // the photo tip goes with the photos' own line
+                if (photos && s.scanOn) ctx.getString(R.string.instr_scan_photos) else null,
             ).joinToString("\n"),
             // the numbers behind the checks, for whoever wants them
             detail = listOfNotNull(r?.let { text.planeCheck(it, s.scanOn) }, r?.let { text.surface(it) }, text.motion(s.motion))
@@ -386,7 +387,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
 
     private fun boardName(board: AppSettings.Board) =
         AppSettings.BOARD_PRESETS.firstOrNull { it.board == board }?.label
-            ?: ctx.getString(R.string.board_custom, board.squaresX, board.squaresY, board.squareMm)
+            ?: ctx.getString(R.string.board_custom, board.squaresX, board.squaresY, "%.4g".format(board.squareMm).trimEnd('0').trimEnd('.'))
 
     companion object {
         /** The steps the step list and the step bar show, in order. */

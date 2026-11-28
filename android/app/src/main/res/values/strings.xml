@@ -159,7 +159,7 @@
     <string name="laser_progress">%1$d of %2$d lines</string>
 
     <string name="title_scan">Scan the object</string>
-    <string name="instr_scan">Sweep the laser over the object and walk slowly around it. Keep part of the board in view.</string>
+    <string name="instr_scan">Sweep the laser over the object and walk slowly around it, with part of the board in view.</string>
     <string name="instr_scan_photos">Hold still now and then for a photo.</string>
     <string name="help_scan">Press Start, then sweep the laser line over the object while you walk slowly around it; the board must stay in the picture. Pause stops collecting points, Finish saves the scan to Download/EasyScanner.\n\nWith photos on, the app takes a sharp photo whenever you hold still for a moment; together with the points they make a session for photogrammetry.</string>
     <string name="scan_points">%1$s points</string>
