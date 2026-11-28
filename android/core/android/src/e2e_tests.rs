@@ -66,22 +66,29 @@ fn inv3(m: &M3) -> M3 {
 }
 
 struct Renderer {
+    spec: BoardSpec,
     board_img: Mat,
 }
 
 impl Renderer {
     fn new() -> Renderer {
-        let board = make_board(&spec()).unwrap();
+        Renderer::for_board(spec())
+    }
+
+    /// For another board than [`spec`]; its image is [`BOARD_PX`] wide.
+    fn for_board(spec: BoardSpec) -> Renderer {
+        let board = make_board(&spec).unwrap();
         let mut board_img = Mat::default();
-        board.generate_image(Size::new(BOARD_PX, BOARD_PX), &mut board_img, 0, 1).unwrap();
-        Renderer { board_img }
+        let h_px = (f64::from(BOARD_PX) * spec.height_mm() / spec.width_mm()).round() as i32;
+        board.generate_image(Size::new(BOARD_PX, h_px), &mut board_img, 0, 1).unwrap();
+        Renderer { spec, board_img }
     }
 
     /// RGB frame of the board at `pose`, with the laser stripe where the
     /// plane meets the board.
     fn render(&self, k: &Intrinsics, pose: &Pose, laser: Option<(V3, f64)>) -> Yuv {
         let (w, hh) = (k.width as usize, k.height as usize);
-        let s = BOARD_PX as f64 / spec().width_mm();
+        let s = BOARD_PX as f64 / self.spec.width_mm();
         let kk: M3 = [[k.fx, 0.0, k.cx], [0.0, k.fy, k.cy], [0.0, 0.0, 1.0]];
         let rt: M3 =
             [[pose.r[0][0], pose.r[0][1], pose.t[0]], [pose.r[1][0], pose.r[1][1], pose.t[1]], [pose.r[2][0], pose.r[2][1], pose.t[2]]];
@@ -115,7 +122,7 @@ impl Renderer {
                 if let Some((a, b, c, ab)) = line {
                     let q = mat_vec(&hinv, [x as f64, y as f64, 1.0]);
                     let (bx, by) = (q[0] / q[2], q[1] / q[2]);
-                    let on_board = (0.0..=spec().width_mm()).contains(&bx) && (0.0..=spec().height_mm()).contains(&by);
+                    let on_board = (0.0..=self.spec.width_mm()).contains(&bx) && (0.0..=self.spec.height_mm()).contains(&by);
                     if on_board {
                         let dmm = (a * bx + b * by - c).abs() / ab;
                         let kk = (-0.5 * (dmm / 0.45).powi(2)).exp();
@@ -139,7 +146,7 @@ impl Renderer {
     /// is met with the surface and samples the board image there.
     fn render_warped(&self, k: &Intrinsics, pose: &Pose, surface: &BoardSurface) -> Yuv {
         let (w, hh) = (k.width as usize, k.height as usize);
-        let s = BOARD_PX as f64 / spec().width_mm();
+        let s = BOARD_PX as f64 / self.spec.width_mm();
         let mut map_x = Mat::new_rows_cols_with_default(hh as i32, w as i32, core::CV_32FC1, Scalar::all(-1.0)).unwrap();
         let mut map_y = map_x.clone();
         for y in 0..hh {
@@ -923,4 +930,134 @@ fn the_camera_calibration_measures_a_bent_board() {
     let err = measured.surface.max_difference(&bent, bw, bh);
     eprintln!("shape off by {err:.3} mm, sigma {:.3} mm", measured.height_sigma_mm);
     assert!(err < 0.15, "shape off by {err:.3} mm");
+}
+
+/// The A2 preset the app offers, as Leon printed it.
+const A2: BoardSpec = BoardSpec { squares_x: 8, squares_y: 10, square_mm: 45.0, marker_mm: 33.3, dict: 5 };
+
+/// A phone's main camera at the analysis size: ~68° across.
+fn phone_k() -> Intrinsics {
+    Intrinsics { fx: 950.0, fy: 950.0, cx: 639.5, cy: 479.5, dist: [0.0; 5], width: 1280.0, height: 960.0 }
+}
+
+/// What a camera adds to a rendered frame: a little optical blur and
+/// sensor noise (deterministic).
+fn camera_like(mut yuv: Yuv, seed: u64) -> Yuv {
+    let src = Mat::new_rows_cols_with_data(yuv.h as i32, yuv.w as i32, &yuv.y).unwrap().try_clone().unwrap();
+    let mut blurred = Mat::default();
+    imgproc::gaussian_blur_def(&src, &mut blurred, Size::new(0, 0), 0.9).unwrap();
+    let mut state = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    for (dst, &g) in yuv.y.iter_mut().zip(blurred.data_typed::<u8>().unwrap()) {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let noise = ((state >> 59) as i32) - 16; // −16..15, uniform
+        *dst = (i32::from(g) + noise / 3).clamp(0, 255) as u8;
+    }
+    yuv
+}
+
+/// A hand calibrating at 20 cm over the A2 board, as the app asks: turn the
+/// phone to a new angle, hold it still for a moment, and again. The camera
+/// stays 185–215 mm above the board and turns 0–28° toward every side, so
+/// only part of the board is ever in the picture. While held, the hand
+/// trembles (0.05° at 10 Hz, peaking near 3 °/s) and drifts (2 mm/s);
+/// between holds the phone moves for 0.3 s. Yields (time s, pose).
+fn hand_holds(n: usize) -> Vec<(f64, Pose)> {
+    let (cx, cy) = (A2.width_mm() / 2.0, A2.height_mm() / 2.0);
+    let hold = |i: usize| -> ([f64; 3], [f64; 3]) {
+        let f = i as f64;
+        let side = std::f64::consts::FRAC_PI_2 * (i % 4) as f64 + 0.5 * (f * 0.7).sin();
+        let tilt = [0.0f64, 15.0, 22.0, 28.0][(i / 4) % 4].to_radians() * (1.0 + 0.1 * (f * 1.3).sin());
+        let cam = [cx + 110.0 * (f * 1.9).sin(), cy + 140.0 * (f * 1.1).cos(), -(200.0 + 15.0 * (f * 0.8).sin())];
+        (cam, [tilt * side.cos(), tilt * side.sin(), 0.4 * (f * 0.6).sin()])
+    };
+    const FPS: f64 = 30.0;
+    let (hold_s, move_s) = (0.6, 0.3);
+    let mut out = Vec::new();
+    let mut t = 0.0;
+    for i in 0..n {
+        let (cam0, rot0) = hold(i);
+        let (cam1, rot1) = hold(i + 1);
+        let frames_hold = (hold_s * FPS) as usize;
+        let frames_move = (move_s * FPS) as usize;
+        for j in 0..frames_hold + frames_move {
+            let (cam, rot) = if j < frames_hold {
+                let s = j as f64 / FPS;
+                let tremor = 0.05f64.to_radians() * (std::f64::consts::TAU * 10.0 * t).sin();
+                ([cam0[0] + 2.0 * s, cam0[1], cam0[2]], [rot0[0] + tremor, rot0[1] + 0.7 * tremor, rot0[2]])
+            } else {
+                // smooth step to the next hold
+                let u = (j - frames_hold) as f64 / frames_move as f64;
+                let e = u * u * (3.0 - 2.0 * u);
+                let lerp = |a: [f64; 3], b: [f64; 3]| [a[0] + e * (b[0] - a[0]), a[1] + e * (b[1] - a[1]), a[2] + e * (b[2] - a[2])];
+                (lerp(cam0, cam1), lerp(rot0, rot1))
+            };
+            let r = mat_mul(&rodrigues([0.0, 0.0, rot[2]]), &rodrigues([rot[0], rot[1], 0.0]));
+            out.push((t, Pose { r, t: sub([0.0; 3], mat_vec(&r, cam)) }));
+            t += 1.0 / FPS;
+        }
+    }
+    out
+}
+
+#[test]
+fn a_hand_calibrates_the_camera_and_measures_the_board_at_20_cm() {
+    // Leon's first field test: focus locked at 20 cm over the A2 board, only
+    // part of it in view. The views go through the engine as the app's
+    // frames do, with the clock, blur and noise of a camera.
+    let k = phone_k();
+    let guess = Intrinsics { fx: k.fx * 1.06, fy: k.fy * 1.06, ..k };
+    let dir = PathBuf::from("./e2e_hand_a2");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = Engine::new(dir.clone()).unwrap();
+    configure(&mut e, guess, r#","board":{"squares_x":8,"squares_y":10,"square_mm":45,"marker_mm":33.3,"dict":5}"#);
+    let r = Renderer::for_board(A2);
+    let all = ((A2.squares_x - 1) * (A2.squares_y - 1)) as f32;
+    let t0 = CLOCK_NS.fetch_add(1_000_000_000_000, Ordering::Relaxed);
+    let at = |t: f64| t0 + (t * 1e9) as i64;
+
+    // the camera step: views until the calibration saves
+    e.command(cmd::CALIB_START, "");
+    let path = hand_holds(150);
+    let (mut saved_at, mut most_corners) = (None, 0f32);
+    for (i, (t, p)) in path.iter().enumerate() {
+        let out = step_at(&mut e, &camera_like(r.render(&k, p, None), i as u64), at(*t));
+        most_corners = most_corners.max(out[h::N_CORNERS]);
+        if out[h::EVENTS] as u32 & ev::INTRINSICS_SAVED != 0 {
+            saved_at = Some(*t);
+            break;
+        }
+        if e.messages().contains("solving") {
+            // the solve runs on its own thread: wait for it, as a hand would
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+    assert!(most_corners < all, "the board was whole in view: {most_corners} corners");
+    let saved_at = saved_at.unwrap_or_else(|| panic!("no calibration after {:.0} s of holds: {}", path.last().unwrap().0, e.messages()));
+    let f = config::load_intrinsics(&dir, "test").unwrap();
+    eprintln!(
+        "20 cm, A2: calibrated after {saved_at:.0} s: fx {:.1} fy {:.1} cx {:.1} cy {:.1} rms {:?}",
+        f.fx, f.fy, f.cx, f.cy, f.rms_px
+    );
+    assert!(saved_at < 120.0, "{saved_at:.0} s of holds");
+    assert!((f.fx / k.fx - 1.0).abs() < 0.01 && (f.fy / k.fy - 1.0).abs() < 0.01, "fx {} fy {}", f.fx, f.fy);
+
+    // the board-shape step: the same hand, until the shape is measured
+    let later = hand_holds(60);
+    let mut verified_after = None;
+    for (i, (t, p)) in later.iter().enumerate() {
+        let out = step_at(&mut e, &camera_like(r.render(&k, p, None), 10_000 + i as u64), at(saved_at + 1.0 + t));
+        if out[h::SURFACE_STATE] as i32 == SurfaceState::Verified as i32 {
+            verified_after = Some(*t);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let verified_after = verified_after.unwrap_or_else(|| panic!("board never measured: {}", e.messages()));
+    let measured = config::load_surface(&dir, &A2).unwrap();
+    let pv = measured.surface.peak_to_valley(A2.width_mm(), A2.height_mm());
+    eprintln!("20 cm, A2: board measured after {verified_after:.0} s, {pv:.2} mm off flat, sigma {:.3}", measured.height_sigma_mm);
+    // the first fit is taken once well determined: its error over the
+    // whole board, corners included, is what its uncertainty says
+    assert!(verified_after < 60.0 && pv < 4.0 * measured.height_sigma_mm, "{verified_after:.0} s, p-v {pv:.2} mm of a flat board");
 }

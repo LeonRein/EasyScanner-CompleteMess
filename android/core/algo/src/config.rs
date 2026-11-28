@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use crate::atomic_file::write_bytes_atomic;
 
 use crate::fusion::FusionCfg;
-use crate::gate::ScanGateCfg;
+use crate::gate::{ScanGateCfg, ViewGateCfg};
 use crate::geom::{Intrinsics, M3, V3, normalize};
 use crate::keyframe::KeyframeCfg;
 use crate::laser::LaserColor;
@@ -174,6 +174,8 @@ pub struct Config {
     pub keyframes: KeyframeCfg,
     /// Which frames may add points to the scan.
     pub scan_gate: ScanGateCfg,
+    /// Which views may measure the camera or the board's shape.
+    pub view_gate: ViewGateCfg,
     /// When a laser-plane fit is good enough to save.
     pub plane_fit: PlaneFitCfg,
     /// Gyroscope fusion and rolling-shutter correction.
@@ -201,6 +203,7 @@ impl Default for Config {
             camera: CameraCfg::default(),
             keyframes: KeyframeCfg::default(),
             scan_gate: ScanGateCfg::default(),
+            view_gate: ViewGateCfg::default(),
             plane_fit: PlaneFitCfg::default(),
             fusion: FusionCfg::default(),
             board_surface: SurfaceCfg::default(),

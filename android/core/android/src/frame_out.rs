@@ -109,7 +109,13 @@ pub mod h {
     /// the frame), and the grid as `cols + 16 * rows`.
     pub const CALIB_CELLS_MISSING: usize = 71;
     pub const CALIB_GRID: usize = 72;
-    pub const LEN: usize = 73;
+    /// How fast the board's corners move in the image (px/s at 1920 px
+    /// wide; NaN when unknown), and the fastest a measuring view may move
+    /// (`gate::ViewGateCfg`): the camera calibration and the board-shape
+    /// views wait for the phone to be held still.
+    pub const VIEW_SPEED: usize = 73;
+    pub const VIEW_SPEED_MAX: usize = 74;
+    pub const LEN: usize = 75;
 }
 
 /// One-shot event bits in `h::EVENTS`.

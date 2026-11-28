@@ -19,6 +19,7 @@ pub mod focus;
 pub mod fusion;
 pub mod gate;
 pub mod geom;
+pub mod image_motion;
 pub mod imu;
 pub mod ippe;
 pub mod keyframe;

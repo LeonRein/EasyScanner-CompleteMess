@@ -23,6 +23,7 @@ use scan_algo::focus::laplacian_variance;
 use scan_algo::fusion::PoseFusion;
 use scan_algo::gate::{FrameQuality, GateStats, Reject};
 use scan_algo::geom::{FaceOutFrame, Intrinsics, Pose, V3, euler_xyz_deg};
+use scan_algo::image_motion::ImageMotion;
 use scan_algo::imu::GyroSample;
 use scan_algo::keyframe::{Due, Hold, Miss, PoseTrack, TrackedPose, Trigger};
 use scan_algo::laser::{LaserDetector, LaserParams, Roi, YuvFrame};
@@ -179,6 +180,9 @@ pub struct Engine {
     pts_in: Vec<[f32; 2]>,
     pts_out: Vec<[f32; 2]>,
     track: PoseTrack,
+    /// How fast the board's corners move in the image, and this frame's speed.
+    image_motion: ImageMotion,
+    image_speed: Option<f64>,
     /// Gyro samples, the gyro calibration and the recent motion.
     fusion: PoseFusion,
     trigger: Trigger,
@@ -230,6 +234,8 @@ impl Engine {
             pts_in: Vec::new(),
             pts_out: Vec::new(),
             track: PoseTrack::new(TRACK_FRAMES),
+            image_motion: ImageMotion::default(),
+            image_speed: None,
             fusion: PoseFusion::new(cfg.fusion),
             trigger: Trigger::default(),
             photos: None,
@@ -436,6 +442,15 @@ impl Engine {
             Mat::new_rows_cols_with_data_unsafe(hgt as i32, w as i32, CV_8UC1, f.luma().as_ptr().cast_mut().cast(), f.y_stride())
         }?;
         let n_corners = self.tracker.detect(&gray)?;
+        let image_speed = if n_corners > 0 {
+            let px: Vec<[f32; 2]> = self.tracker.corners.iter().map(|p| [p.x, p.y]).collect();
+            let ids: Vec<i32> = self.tracker.ids.iter().collect();
+            self.image_motion.update(ts_ns, w, &ids, &px)
+        } else {
+            self.image_motion.lost();
+            None
+        };
+        self.image_speed = image_speed;
         let correction = self.fusion.correction(&clock);
         let expected = self.fusion.expected_rotation(&clock);
         let pose_res = self.tracker.solve_pose(&k, self.surface.surface(), expected.as_ref(), correction.as_ref())?;
@@ -486,7 +501,7 @@ impl Engine {
         let t_s = ts_ns as f64 * 1e-9;
         // not the scan verdict: its RMS is computed with the shape in use, so
         // a board laid down with another shape would starve its own re-measurement
-        let view_ok = quality.as_ref().is_some_and(|q| gate.check_view(q).is_ok());
+        let view_ok = quality.as_ref().is_some_and(|q| self.cfg.view_gate.check(q, image_speed).is_ok());
         if let Some(p) = pose_res.as_ref().filter(|_| self.k_ok() && view_ok) {
             self.surface.offer(t_s, || p.surface_view());
         }
@@ -496,7 +511,7 @@ impl Engine {
 
         // ── live intrinsics calibration: every genuinely new, steady view ──
         // (blur and the rolling shutter's shear would go into K)
-        let steady = self.cfg.scan_gate.check_motion(speed).is_ok();
+        let steady = self.cfg.view_gate.check_still(image_speed).is_ok();
         if self.calib.collecting()
             && let Some(p) = &pose_res
         {
@@ -887,6 +902,8 @@ impl Engine {
         o.set(h::CALIB_SIDE_NEED, self.calib.per_side() as f64);
         o.set(h::CALIB_CELLS_MISSING, f64::from(self.calib.missing_cells().bits()));
         o.set(h::CALIB_GRID, (ImageGrid::COLS + 16 * ImageGrid::ROWS) as f64);
+        o.set(h::VIEW_SPEED, self.image_speed.unwrap_or(f64::NAN));
+        o.set(h::VIEW_SPEED_MAX, self.cfg.view_gate.max_image_speed_px_s);
         o.set(h::PLANE_ACTIVE, self.plane_active as u8 as f64);
         o.set(h::PLANE_LINES, self.plane_cal.n_lines() as f64);
         o.set(h::PLANE_TARGET, self.plane_cal.min_lines as f64);

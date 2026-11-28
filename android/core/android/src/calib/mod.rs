@@ -281,7 +281,7 @@ impl LiveCalibrator {
         if self.solved_at == 0
             && self.views.len() >= self.target
             && !self.coverage.wants(&self.coverage_cfg, side)
-            && !cells.meets(self.missing_cells())
+            && !cells.cells().meets(self.missing_cells())
         {
             return Capture::NotNeeded;
         }

@@ -162,13 +162,28 @@ impl Coverage {
 /// the image edges, where distortion is largest, unmeasured.
 ///
 /// The image is split into [`ImageGrid::COLS`] × [`ImageGrid::ROWS`]
-/// cells; a view counts for a cell when at least
-/// [`ImageGrid::CORNERS_PER_VIEW`] of its corners fall in it, and a cell
-/// is covered after [`ImageGrid::VIEWS_PER_CELL`] such views. Partial views
-/// count like any other: the ChArUco markers name every corner seen.
+/// cells. A cell is covered once [`ImageGrid::VIEWS_PER_CELL`] views have
+/// put corners in it, [`ImageGrid::CORNERS_PER_CELL`] corners in all. The
+/// corners are summed over views rather than asked of each one: from close
+/// up a cell holds only one or two squares of a coarse board, and every
+/// corner seen constrains the distortion there as much as any other.
+/// Partial views count like any other: the ChArUco markers name every
+/// corner seen.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImageGrid {
-    counts: [usize; ImageGrid::CELLS],
+    views: [usize; ImageGrid::CELLS],
+    corners: [usize; ImageGrid::CELLS],
+}
+
+/// How many of one view's corners fall in each [`ImageGrid`] cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CellCorners([u16; ImageGrid::CELLS]);
+
+impl CellCorners {
+    /// The cells holding at least one corner.
+    pub fn cells(self) -> CellSet {
+        CellSet(self.0.iter().enumerate().filter(|&(_, &n)| n > 0).fold(0, |m, (i, _)| m | 1 << i))
+    }
 }
 
 /// A set of [`ImageGrid`] cells as a bit mask, row by row from the top
@@ -199,12 +214,13 @@ impl ImageGrid {
     pub const COLS: usize = 4;
     pub const ROWS: usize = 3;
     pub const CELLS: usize = Self::COLS * Self::ROWS;
-    pub const CORNERS_PER_VIEW: usize = 4;
     pub const VIEWS_PER_CELL: usize = 2;
+    pub const CORNERS_PER_CELL: usize = 8;
 
-    /// The cells a view's `corners` (pixels in a `wh` frame) count for.
-    pub fn cells_of(corners: impl IntoIterator<Item = (f32, f32)>, wh: (u32, u32)) -> CellSet {
-        let mut per_cell = [0usize; Self::CELLS];
+    /// How many of a view's `corners` (pixels in a `wh` frame) fall in
+    /// each cell.
+    pub fn cells_of(corners: impl IntoIterator<Item = (f32, f32)>, wh: (u32, u32)) -> CellCorners {
+        let mut per_cell = [0u16; Self::CELLS];
         let (w, h) = (wh.0.max(1) as f32, wh.1.max(1) as f32);
         for (x, y) in corners {
             if !(0.0..w).contains(&x) || !(0.0..h).contains(&y) {
@@ -214,26 +230,26 @@ impl ImageGrid {
             let row = ((y / h * Self::ROWS as f32) as usize).min(Self::ROWS - 1);
             per_cell[row * Self::COLS + col] += 1;
         }
-        let bits = per_cell.iter().enumerate().filter(|&(_, &n)| n >= Self::CORNERS_PER_VIEW).fold(0, |m, (i, _)| m | 1 << i);
-        CellSet(bits)
+        CellCorners(per_cell)
     }
 
-    pub fn add(&mut self, cells: CellSet) {
-        for (i, n) in self.counts.iter_mut().enumerate() {
-            if cells.0 & 1 << i != 0 {
-                *n += 1;
+    pub fn add(&mut self, view: CellCorners) {
+        for (i, &n) in view.0.iter().enumerate() {
+            if n > 0 {
+                self.views[i] += 1;
+                self.corners[i] += usize::from(n);
             }
         }
     }
 
     pub fn clear(&mut self) {
-        self.counts = [0; Self::CELLS];
+        *self = Self::default();
     }
 
-    /// The cells still short of views.
+    /// The cells still short of views or corners.
     pub fn missing(&self) -> CellSet {
-        let bits = self.counts.iter().enumerate().filter(|&(_, &n)| n < Self::VIEWS_PER_CELL).fold(0, |m, (i, _)| m | 1 << i);
-        CellSet(bits)
+        let short = |i: usize| self.views[i] < Self::VIEWS_PER_CELL || self.corners[i] < Self::CORNERS_PER_CELL;
+        CellSet((0..Self::CELLS).filter(|&i| short(i)).fold(0, |m, i| m | 1 << i))
     }
 }
 
@@ -362,23 +378,30 @@ mod tests {
     }
 
     #[test]
-    fn image_cells_fill_from_views_in_every_part_of_the_picture() {
+    fn image_cells_fill_from_the_corners_of_views_in_every_part_of_the_picture() {
         let wh = (1280, 960);
-        // a 4×4 patch of corners around (x, y)
-        let patch = |x: f32, y: f32| (0..16).map(move |i| (x + (i % 4) as f32 * 20.0, y + (i / 4) as f32 * 20.0));
-        assert_eq!(ImageGrid::cells_of(patch(20.0, 20.0), wh).bits(), 1, "top left");
-        assert_eq!(ImageGrid::cells_of(patch(1180.0, 860.0), wh).bits(), 1 << 11, "bottom right");
-        // straddling two cells, four corners on each side: both count
-        assert_eq!(ImageGrid::cells_of(patch(290.0, 20.0), wh).bits(), 0b11);
-        // corners off the frame count nowhere
-        assert!(ImageGrid::cells_of(patch(-200.0, -200.0), wh).is_empty());
+        // an n×n patch of corners from (x, y), 20 px apart
+        let patch = |x: f32, y: f32, n: usize| (0..n * n).map(move |i| (x + (i % n) as f32 * 20.0, y + (i / n) as f32 * 20.0));
+        assert_eq!(ImageGrid::cells_of(patch(20.0, 20.0, 4), wh).cells().bits(), 1, "top left");
+        assert_eq!(ImageGrid::cells_of(patch(1180.0, 860.0, 4), wh).cells().bits(), 1 << 11, "bottom right");
+        assert_eq!(ImageGrid::cells_of(patch(290.0, 20.0, 4), wh).cells().bits(), 0b11, "straddling two cells");
+        assert!(ImageGrid::cells_of(patch(-200.0, -200.0, 4), wh).cells().is_empty(), "off the frame");
+
         let mut g = ImageGrid::default();
         assert_eq!(g.missing().len(), ImageGrid::CELLS);
-        g.add(ImageGrid::cells_of(patch(20.0, 20.0), wh));
-        assert!(g.missing().meets(CellSet(1)), "one view is not enough");
-        g.add(ImageGrid::cells_of(patch(30.0, 30.0), wh));
+        g.add(ImageGrid::cells_of(patch(20.0, 20.0, 4), wh));
+        assert!(g.missing().meets(CellSet(1)), "one view is not enough, however many corners");
+        g.add(ImageGrid::cells_of(patch(30.0, 30.0, 4), wh));
         assert!(!g.missing().meets(CellSet(1)));
         assert_eq!(g.missing().len(), ImageGrid::CELLS - 1);
+        // close up, a cell holds two corners of a view: enough views of them fill it
+        g.clear();
+        for _ in 0..3 {
+            g.add(ImageGrid::cells_of(patch(1200.0, 20.0, 1).chain(patch(1220.0, 20.0, 1)), wh));
+        }
+        assert!(g.missing().meets(CellSet(1 << 3)), "6 corners");
+        g.add(ImageGrid::cells_of(patch(1200.0, 20.0, 1).chain(patch(1220.0, 20.0, 1)), wh));
+        assert!(!g.missing().meets(CellSet(1 << 3)), "8 corners");
         g.clear();
         assert_eq!(g.missing().len(), ImageGrid::CELLS);
     }
