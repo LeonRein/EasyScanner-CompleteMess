@@ -108,6 +108,10 @@ impl PointSums {
 
 /// The jackknife over `groups` (each a set of points) of the plane `fit`,
 /// on the points within `tol_mm` of it: `None` with fewer than three groups.
+/// Fewest holds whose leave-one-out spread is taken for the plane's
+/// uncertainty: with three or four, a fit degrees off can still look tight.
+pub const MIN_HOLDS: usize = 5;
+
 fn jackknife(groups: &[Vec<&[V3]>], fit: &PlaneFit, tol_mm: f64) -> Option<PlaneUncertainty> {
     let per_line: Vec<PointSums> = groups
         .iter()
@@ -118,7 +122,7 @@ fn jackknife(groups: &[Vec<&[V3]>], fit: &PlaneFit, tol_mm: f64) -> Option<Plane
         })
         .filter(|sums| sums.count > 0.0)
         .collect();
-    if per_line.len() < 3 {
+    if per_line.len() < MIN_HOLDS {
         return None;
     }
     let total = per_line.iter().fold(PointSums::default(), |acc, line| acc.combined(line, 1.0));
@@ -133,7 +137,7 @@ fn jackknife(groups: &[Vec<&[V3]>], fit: &PlaneFit, tol_mm: f64) -> Option<Plane
         offset_sq += dot(n, sub(centroid, m)).powi(2);
         used += 1;
     }
-    if used < 3 {
+    if used < MIN_HOLDS {
         return None;
     }
     let k = (used - 1) as f64 / used as f64;
@@ -143,6 +147,14 @@ fn jackknife(groups: &[Vec<&[V3]>], fit: &PlaneFit, tol_mm: f64) -> Option<Plane
 /// Lines taken less than this far apart (seconds) belong to one hold, and
 /// share its pose error.
 pub const HOLD_GAP_S: f64 = 1.0;
+
+/// Longest a hold lasts (seconds): a slow, steady sweep gives a line every
+/// fraction of a second and never a gap, yet moves on to other viewpoints.
+pub const HOLD_SPAN_S: f64 = 2.0;
+
+/// How much looser than the auto-save limits ([`PlaneFitCfg`]) the
+/// uncertainty of a forced save may be.
+pub const FORCE_SLACK: f64 = 2.0;
 
 /// Small, fast, seedable PRNG (xorshift64*) for RANSAC sampling.
 #[derive(Clone, Debug)]
@@ -235,8 +247,10 @@ pub struct PlaneCalibrator {
     pub min_spread_mm: f64,
     lines: Vec<(V3, V3)>,
     /// The hold each line was taken in (lines less than [`HOLD_GAP_S`]
-    /// apart share one), and when the last line was taken.
+    /// apart share one, for at most [`HOLD_SPAN_S`]), when that hold began
+    /// and when the last line was taken.
     line_hold: Vec<usize>,
+    hold_start_s: f64,
     last_line_s: Option<f64>,
     pts: Vec<V3>,
     /// Where each line's points end in `pts`.
@@ -264,6 +278,7 @@ impl PlaneCalibrator {
             min_spread_mm: 10.0,
             lines: Vec::new(),
             line_hold: Vec::new(),
+            hold_start_s: 0.0,
             last_line_s: None,
             pts: Vec::new(),
             line_ends: Vec::new(),
@@ -298,9 +313,11 @@ impl PlaneCalibrator {
             }
         }
         let hold = match (self.last_line_s, self.line_hold.last()) {
-            (Some(last), Some(&h)) if (t_s - last).abs() < HOLD_GAP_S => h,
-            (_, Some(&h)) => h + 1,
-            _ => 0,
+            (Some(last), Some(&h)) if (t_s - last).abs() < HOLD_GAP_S && (t_s - self.hold_start_s).abs() < HOLD_SPAN_S => h,
+            (_, last) => {
+                self.hold_start_s = t_s;
+                last.map_or(0, |h| h + 1)
+            }
         };
         self.line_hold.push(hold);
         self.last_line_s = Some(t_s);
@@ -321,6 +338,7 @@ impl PlaneCalibrator {
     pub fn reset(&mut self) {
         self.lines.clear();
         self.line_hold.clear();
+        self.hold_start_s = 0.0;
         self.last_line_s = None;
         self.pts.clear();
         self.line_ends.clear();
@@ -371,9 +389,10 @@ impl PlaneCalibrator {
     }
 
     /// Fit + validate. `force` saves a fit the lines do not pin down well
-    /// enough yet, but never one that is not a plane: its inlier RMS and
-    /// share must pass ([`PlaneFitCfg`]) and its lines must spread at least
-    /// half of [`Self::min_spread_mm`].
+    /// enough yet, but never one that is not a plane or not known: its
+    /// inlier RMS and share must pass ([`PlaneFitCfg`]), its lines must
+    /// spread at least half of [`Self::min_spread_mm`], and its uncertainty
+    /// must be measured and within [`FORCE_SLACK`] times the limits.
     pub fn solve(&mut self, force: bool) -> Option<PlaneFit> {
         if self.n_lines() < 3 {
             return None;
@@ -400,7 +419,7 @@ impl PlaneCalibrator {
         }
         self.last_uncertainty = jackknife(&groups, &fit, self.fit.ransac_tol_mm);
         let accepted = if force {
-            self.is_plane(&fit, sample.len()) && self.spread_mm() >= 0.5 * self.min_spread_mm
+            self.is_plane(&fit, sample.len()) && self.spread_mm() >= 0.5 * self.min_spread_mm && self.pinned_within(FORCE_SLACK)
         } else {
             self.acceptable(&fit, sample.len())
         };
@@ -419,7 +438,12 @@ impl PlaneCalibrator {
 
     /// The last fit's lines pin the plane down well enough.
     pub fn pinned_down(&self) -> bool {
-        let within = |x: f64, limit: f64| !(limit.is_finite() && limit > 0.0) || x <= limit;
+        self.pinned_within(1.0)
+    }
+
+    /// The last fit's uncertainty is known and within `slack` times the limits.
+    fn pinned_within(&self, slack: f64) -> bool {
+        let within = |x: f64, limit: f64| !(limit.is_finite() && limit > 0.0) || x <= slack * limit;
         self.last_uncertainty
             .is_some_and(|u| within(u.tilt_deg, self.fit.max_tilt_sigma_deg) && within(u.offset_mm, self.fit.max_offset_sigma_mm))
     }
@@ -549,7 +573,12 @@ mod tests {
         assert!(close.last_rms.unwrap() < PlaneFitCfg::default().max_rms_mm);
         let u = close.last_uncertainty.unwrap();
         assert!(u.tilt_deg > PlaneFitCfg::default().max_tilt_sigma_deg, "{u:?}");
-        assert!(close.solve(true).is_some(), "force still saves");
+        // force saves it only while the tilt is known to within the slack
+        let forced = close.solve(true).is_some();
+        assert_eq!(forced, u.tilt_deg <= FORCE_SLACK * PlaneFitCfg::default().max_tilt_sigma_deg, "{u:?}");
+        // four holds tell no uncertainty: nothing to save, forced or not
+        let mut few = lines_with_pose_error(4, 30.0, 0.6);
+        assert!(few.solve(true).is_none() && few.last_uncertainty.is_none());
 
         // the same pose error over many lines across 20 cm: pinned down
         let mut wide = lines_with_pose_error(40, 5.0, 0.6);

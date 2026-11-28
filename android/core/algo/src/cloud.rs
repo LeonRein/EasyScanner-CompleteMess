@@ -48,6 +48,12 @@ impl PointCloud {
         self.xyz.is_empty()
     }
 
+    /// Point `i` (board frame, mm) with its colour.
+    pub fn get(&self, i: usize) -> (V3, [u8; 3]) {
+        let p = self.xyz[i];
+        ([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])], self.rgb[i])
+    }
+
     /// Every point (board frame, mm) with its colour.
     pub fn points(&self) -> impl Iterator<Item = (V3, [u8; 3])> + '_ {
         self.xyz.iter().zip(&self.rgb).map(|(p, &c)| ([p[0] as f64, p[1] as f64, p[2] as f64], c))

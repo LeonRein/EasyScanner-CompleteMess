@@ -14,6 +14,11 @@ use crate::volume::Volume;
 pub struct BoardStripe {
     /// Camera frame, mm.
     pub cam_pts: Vec<V3>,
+    /// Every stripe pixel inside the footprint met with the board (camera
+    /// frame, mm), before the line fit's outlier pass. While scanning most
+    /// of them may lie on the object, and the fit then follows the object:
+    /// the laser-plane check (`plane_check`) reads these instead.
+    pub footprint_cam_pts: Vec<V3>,
     /// Board frame, mm, on the board surface.
     pub board_pts: Vec<V3>,
     pub fit_a: [f64; 2],
@@ -57,6 +62,7 @@ pub fn on_board(
     if board_pts.len() < 2 {
         return None;
     }
+    let footprint_cam_pts = cam_pts.clone();
 
     let (mut mean, mut dir) = line_fit_2d(&board_pts);
     let resid: Vec<f64> = board_pts.iter().map(|b| perp(b, mean, dir)).collect();
@@ -87,6 +93,7 @@ pub fn on_board(
         length_mm: hi - lo,
         plane_rms_mm,
         cam_pts,
+        footprint_cam_pts,
         board_pts,
     })
 }

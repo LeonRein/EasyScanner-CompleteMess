@@ -458,6 +458,7 @@ impl Engine {
         self.cloud.clear();
         self.preview.clear();
         self.cloud_unsaved = false;
+        self.laser_written = 0;
     }
 
     /// The calibration frames are processed with, for the session's recording.
@@ -759,7 +760,7 @@ impl Engine {
                 && scan_verdict == Some(Ok(()))
                 && let Some(s) = &board_stripe
             {
-                self.plane_check.observe(&s.cam_pts, (n, d));
+                self.plane_check.observe(&s.footprint_cam_pts, (n, d));
                 self.stop_if_laser_moved();
             }
         }
@@ -1285,7 +1286,6 @@ impl Engine {
                     self.scan_on = true;
                     self.scan_stop = scan_stop::NONE;
                     self.checkpoint_due = Instant::now() + CHECKPOINT_INTERVAL;
-                    self.gate_stats = GateStats::default();
                     self.plane_check.reset();
                     self.plane_active = false;
                     self.calib.pause();
@@ -1309,6 +1309,8 @@ impl Engine {
                 self.cloud.clear();
                 self.preview.clear();
                 self.cloud_unsaved = false;
+                self.laser_written = 0;
+                self.gate_stats = GateStats::default();
                 self.scan_on = false;
                 // a checkpoint already on disk would bring the points back on finish
                 match self.remove_session_clouds() {
@@ -1439,6 +1441,8 @@ impl Engine {
     /// Write the cloud into the open session (`laser.ply` for orbiter-recon,
     /// `scan.ply` Z up) when it has points the session lacks, so leaving the
     /// screen or a killed process loses nothing. Returns a note for the status line.
+    /// Pausing, or the app leaving the screen: what the scan holds goes
+    /// into the session's `laser.ply`, in case the process does not come back.
     fn checkpoint(&mut self) -> String {
         if let Some(r) = &mut self.recorder {
             r.flush();
@@ -1446,11 +1450,18 @@ impl Engine {
         if self.photos.is_none() || self.cloud.is_empty() {
             return String::new();
         }
-        if !self.cloud_unsaved {
+        if self.laser_written == self.cloud.len() {
             return ", saved".to_string();
         }
-        match self.write_session_clouds() {
-            Ok(_) => ", saved".to_string(),
+        // the raw laser.ply only: the cleaned scan.ply takes seconds on a
+        // large cloud and is written when the scan is finished
+        match self.write_session_laser() {
+            Ok(_) => {
+                if self.save_error.take().is_some() {
+                    self.events |= ev::MESSAGES;
+                }
+                ", saved".to_string()
+            }
             Err(e) => {
                 let why = io_reason(&e);
                 self.save_error = Some(why.clone());
@@ -1574,6 +1585,8 @@ impl Engine {
                 // whatever the cloud holds now is not in this session yet
                 self.cloud_unsaved = !self.cloud.is_empty();
                 self.laser_written = 0;
+                // the session's summary counts its own frames, across pauses
+                self.gate_stats = GateStats::default();
                 let max_bytes = self.cfg.recording_max_mb << 20;
                 self.recorder = self.cfg.record_sessions.then(|| SessionRecorder::new(s.dir(), max_bytes, self.current_setup()));
                 self.photos = Some(s);

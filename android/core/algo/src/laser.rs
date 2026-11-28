@@ -349,6 +349,10 @@ pub struct LaserDetector {
     col_pts: Vec<[f32; 2]>,
     /// Ridge of each column point's line.
     col_ridge: Vec<u8>,
+    /// The column being scanned, contiguous: a scan line reads it many
+    /// times over, and the frame holds it a row stride apart.
+    col_resp: Vec<u8>,
+    col_luma: Vec<u8>,
     row_pts: Vec<[f32; 2]>,
     pub stats: LaserStats,
 }
@@ -519,13 +523,20 @@ impl LaserDetector {
         // a reddish surface has a response of its own, a plateau or a step.
         self.col_pts.clear();
         self.col_ridge.clear();
+        self.col_resp.resize(y1, 0);
+        self.col_luma.resize(y1, 0);
         for x in 0..w {
             if self.col_val[x] == 0 {
                 continue;
             }
+            for yy in y0..y1 {
+                self.col_resp[yy] = self.resp[yy * w + x];
+                self.col_luma[yy] = f.y[yy * f.layout.y_stride + x];
+            }
             let line = ScanLine { lo: y0, hi: y1, win, min_mass };
-            let resp = |yy: usize| self.resp[yy * w + x];
-            let luma = |yy: usize| f.y[yy * f.layout.y_stride + x];
+            let (col_resp, col_luma) = (&self.col_resp, &self.col_luma);
+            let resp = |yy: usize| col_resp[yy];
+            let luma = |yy: usize| col_luma[yy];
             if let Some((pk, ridge)) = line.stripe_peak(&resp, &luma, self.col_row[x] as usize, p.thresh)
                 && let Some(c) = line.centroid(resp, &luma, pk)
             {
@@ -583,6 +594,11 @@ struct ScanLine {
 impl ScanLine {
     /// Luma of a pixel clipped in all three channels: a white stripe core.
     const CLIPPED_LUMA: u8 = 250;
+    /// Luma a saturated core stands above the surface beside the stripe. On
+    /// a bright surface red clips first, and the core's chroma fades long
+    /// before its luma reaches [`Self::CLIPPED_LUMA`]: the light the laser
+    /// adds still shows in luma.
+    const CORE_LIFT: u8 = 24;
     /// Widest stripe extent, in windows: a clipped stripe of σ 12 px at
     /// the 1920-px reference spans ~60 px.
     const MAX_WIDTH: usize = 7;
@@ -744,7 +760,8 @@ impl ScanLine {
     /// ending where a reddish surface's own response begins. A stripe so
     /// bright that all three channels clip has a white core without any
     /// chroma between its flanks: the run crosses such a core (luma at
-    /// least [`Self::CLIPPED_LUMA`]) when the other flank follows it. It
+    /// least [`Self::CLIPPED_LUMA`], or [`Self::CORE_LIFT`] above the
+    /// surface on both sides of the reach) when the other flank follows it. It
     /// grows at most [`Self::REACH`] windows to each side, so a large
     /// reddish area does not become one huge window.
     fn extent(&self, resp: &impl Fn(usize) -> u8, luma: &impl Fn(usize) -> u8, peak: usize) -> (usize, usize) {
@@ -752,7 +769,9 @@ impl ScanLine {
         let background = self.background(resp, peak);
         let edge = background + resp(peak).saturating_sub(background) / Self::EXTENT_FRACTION;
         let inside = |i: usize| resp(i) > edge;
-        let clipped = |i: usize| luma(i) >= Self::CLIPPED_LUMA;
+        let (lo, hi) = (peak.saturating_sub(reach).max(self.lo), (peak + reach).min(self.hi - 1));
+        let core = luma(lo).max(luma(hi)).saturating_add(Self::CORE_LIFT).min(Self::CLIPPED_LUMA);
+        let clipped = |i: usize| luma(i) >= core;
         // the last index of the run from `peak` over `range`, in its order
         let grow = |range: &mut dyn Iterator<Item = usize>| {
             // a clipped core counts once a flank follows it
@@ -1022,14 +1041,20 @@ mod tests {
     /// on grey, at the phone's 1920-px frame width: bloom, blur across the
     /// line, or a surface met at a grazing angle make the stripe this wide.
     fn wide_stripe_worst(sigma: f64) -> f64 {
+        wide_stripe_worst_on(110.0, 600.0, sigma)
+    }
+
+    /// The worst centre error (px) of a red stripe of `gain` and `sigma`
+    /// across a 1920-px frame over a grey surface of `surface`.
+    fn wide_stripe_worst_on(surface: f64, gain: f64, sigma: f64) -> f64 {
         use crate::bench::sim::YuvImage;
         let (w, h) = (1920usize, 192usize);
         let centre = |u: f64| 96.3 + (u - 960.0) * 0.01;
         let mut rgb = vec![0u8; w * h * 3];
         for v in 0..h {
             for u in 0..w {
-                let g = 600.0 * (-0.5 * ((v as f64 - centre(u as f64)) / sigma).powi(2)).exp();
-                let px = [110.0 + g, 110.0 + 0.12 * g, 110.0 + 0.12 * g];
+                let g = gain * (-0.5 * ((v as f64 - centre(u as f64)) / sigma).powi(2)).exp();
+                let px = [surface + g, surface + 0.12 * g, surface + 0.12 * g];
                 for c in 0..3 {
                     rgb[(v * w + u) * 3 + c] = px[c].round().min(255.0) as u8;
                 }
@@ -1048,6 +1073,16 @@ mod tests {
         for sigma in [6.0, 9.0, 12.0] {
             let worst = wide_stripe_worst(sigma);
             assert!(worst < 0.5, "sigma {sigma}: {worst:.2} px");
+        }
+    }
+
+    #[test]
+    fn a_saturated_stripe_on_a_bright_surface_is_found() {
+        // red clips first on a white surface: the core's chroma fades long
+        // before its luma clips, which the clipped-core rule alone missed
+        for (surface, gain, sigma) in [(180.0, 600.0, 8.0), (200.0, 300.0, 4.0), (200.0, 600.0, 8.0)] {
+            let worst = wide_stripe_worst_on(surface, gain, sigma);
+            assert!(worst < 2.5, "surface {surface}, σ {sigma}: {worst:.2} px");
         }
     }
 

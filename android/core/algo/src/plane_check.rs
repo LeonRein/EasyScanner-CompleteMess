@@ -12,10 +12,17 @@
 //! the camera than the laser plane: it is off the plane by about a third of
 //! the object's height, always on the far side. The board's own pixels sit
 //! on the plane, or all on one side of it by the same amount when the laser
-//! moved. So a frame is judged by the stripe's *nearest* part (a low
-//! quantile of the signed offsets, see [`BOARD_QUANTILE`]): the object
-//! cannot make a laser look moved as long as some of the line is on the
-//! board, and a laser moved either way still shows.
+//! moved: they form a tight cluster of offsets, and the *nearest* such
+//! cluster is the board (see [`board_offset`]). The object cannot make a
+//! laser look moved as long as a few dozen pixels of the line are on the
+//! board, however much of the line it takes; a frame without such a cluster
+//! says nothing and is left out. A laser moved either way still shows.
+//!
+//! One case a single frame cannot tell apart: no board in the line at all,
+//! and a flat top of the object under it. Its pixels cluster too, on the
+//! far side, as a laser moved away from the camera would. So far-side
+//! clusters beyond [`FAR_LIMIT_MM`] are not taken for the board: a laser
+//! moved that far the other way, or this far, still shows.
 
 use std::collections::VecDeque;
 
@@ -23,13 +30,19 @@ use serde::Deserialize;
 
 use crate::geom::{V3, dot};
 
-/// The share of a frame's stripe that must lie on the board itself for the
-/// frame to show where the laser is: the frame's offset is this quantile of
-/// its signed offsets (far side positive).
-pub const BOARD_QUANTILE: f64 = 0.15;
-
-/// Fewest stripe points a frame needs to count.
+/// Fewest stripe points on the board itself a frame needs to count.
 pub const MIN_POINTS: usize = 20;
+
+/// Width (mm) of the cluster of offsets the board's own pixels form: their
+/// noise is ~0.2–0.3 mm at scanning distance, plus a board printed not
+/// quite flat.
+pub const CLUSTER_MM: f64 = 1.5;
+
+/// Farthest on the far side (mm) a cluster is taken for the board. A flat
+/// object top `h` above the board clusters about h/3 beyond it: a top
+/// lower than ~18 mm with no board in the line can still read as a moved
+/// laser, and the window's median needs most frames to be such.
+pub const FAR_LIMIT_MM: f64 = 6.0;
 
 /// When the on-board stripe disagrees with the saved laser plane.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -106,12 +119,11 @@ impl PlaneCheck {
         // camera at the origin, is positive: along a ray X = t·r, n·X − d
         // grows with t when n·r > 0
         let mut signed: Vec<f64> = cam_pts.iter().map(|&p| (dot(n, p) - d) * dot(n, p).signum()).collect();
-        let k = ((signed.len() as f64 * BOARD_QUANTILE) as usize).min(signed.len() - 1);
-        let (_, nearest, _) = signed.select_nth_unstable_by(k, f64::total_cmp);
+        let Some(offset) = board_offset(&mut signed) else { return };
         if self.offsets.len() >= self.cfg.window {
             self.offsets.pop_front();
         }
-        self.offsets.push_back(nearest.abs());
+        self.offsets.push_back(offset.abs());
     }
 
     pub fn verdict(&self) -> PlaneVerdict {
@@ -121,6 +133,29 @@ impl PlaneCheck {
         let offset_mm = median(&mut Vec::from(self.offsets.clone()));
         if offset_mm > self.cfg.max_offset_mm { PlaneVerdict::Off { offset_mm } } else { PlaneVerdict::Holds { offset_mm } }
     }
+}
+
+/// The board's offset among a frame's signed offsets (far side positive,
+/// sorted in place): the median of the nearest [`CLUSTER_MM`]-wide cluster
+/// of at least [`MIN_POINTS`]. A few stray pixels nearer than the board
+/// (a speck, a reflection) form no such cluster; everything on the object
+/// lies beyond the board's. None when no cluster is that full, or the
+/// nearest lies beyond [`FAR_LIMIT_MM`].
+pub fn board_offset(signed: &mut [f64]) -> Option<f64> {
+    signed.sort_unstable_by(f64::total_cmp);
+    let mut end = 0;
+    for start in 0..signed.len() {
+        end = end.max(start);
+        while end < signed.len() && signed[end] <= signed[start] + CLUSTER_MM {
+            end += 1;
+        }
+        if end - start >= MIN_POINTS {
+            let cluster = &signed[start..end];
+            let offset = cluster[cluster.len() / 2];
+            return (offset <= FAR_LIMIT_MM).then_some(offset);
+        }
+    }
+    None
 }
 
 /// The median of `xs` (reordered in place); NaN when empty.
@@ -194,12 +229,17 @@ mod tests {
     /// check, with the stripe met with the board as the engine does, the
     /// laser moved by `shift_mm` along its normal since the plane was saved.
     fn replay(shapes: Vec<crate::bench::scene::Shape>, shift_mm: f64) -> (PlaneVerdict, usize) {
+        replay_at(shapes, shift_mm, crate::bench::BenchCfg::default().trajectory.distance_mm)
+    }
+
+    fn replay_at(shapes: Vec<crate::bench::scene::Shape>, shift_mm: f64, distance_mm: f64) -> (PlaneVerdict, usize) {
         use crate::bench::{self, BenchCfg};
         use crate::board_surface::BoardSurface;
         use crate::geom::{Intrinsics, Pose};
         let mut cfg = BenchCfg::default();
         cfg.trajectory.duration_s = 6.0;
         cfg.trajectory.azimuth_span_deg = 180.0;
+        cfg.trajectory.distance_mm = distance_mm;
         cfg.shapes = shapes;
         let syn = bench::simulate(&cfg).unwrap();
         let (n, d) = cfg.laser.plane();
@@ -213,7 +253,7 @@ mod tests {
             let pose: Pose = (*p).into();
             let px: Vec<[f32; 2]> = f.laser_px.iter().map(|q| [q[0], q[1]]).collect();
             if let Some(s) = crate::stripe::on_board(&px, &k, &pose, None, &BoardSurface::flat(), &vol) {
-                c.observe(&s.cam_pts, saved);
+                c.observe(&s.footprint_cam_pts, saved);
                 judged += 1;
             }
         }
@@ -247,5 +287,31 @@ mod tests {
             c.observe(&stripe(plane().0, plane().1, 9.0), plane());
         }
         assert_eq!(c.verdict(), PlaneVerdict::Unknown);
+    }
+
+    #[test]
+    fn an_object_taking_nearly_all_of_the_line_does_not_look_like_a_moved_laser() {
+        use crate::bench::scene::Shape;
+        // a 260 mm box on the 288 mm board: a tenth of the line or less is on the board
+        let huge = || vec![Shape::block_on_board(0.0, 0.0, 260.0, 260.0, 100.0)];
+        let (v, _) = replay_at(huge(), 0.0, 380.0);
+        assert!(!matches!(v, PlaneVerdict::Off { .. }), "{v:?}");
+        let (v, _) = replay_at(huge(), 4.0, 380.0);
+        assert!(matches!(v, PlaneVerdict::Off { offset_mm } if offset_mm > 2.0), "{v:?}");
+        // close in, the line never reaches the board: nothing to judge, no false alarm
+        let (v, _) = replay_at(vec![Shape::block_on_board(0.0, 0.0, 240.0, 240.0, 60.0)], 0.0, 250.0);
+        assert!(!matches!(v, PlaneVerdict::Off { .. }), "{v:?}");
+    }
+
+    #[test]
+    fn stray_pixels_nearer_than_the_board_do_not_set_its_offset() {
+        let mut signed: Vec<f64> = (0..5)
+            .map(|i| -8.0 + f64::from(i))
+            .chain((0..40).map(|i| 0.3 + 0.01 * f64::from(i)))
+            .chain((0..200).map(|i| 5.0 + 0.1 * f64::from(i)))
+            .collect();
+        let off = board_offset(&mut signed).unwrap();
+        assert!((off - 0.5).abs() < 0.1, "{off}");
+        assert_eq!(board_offset(&mut (0..19).map(f64::from).collect::<Vec<_>>()), None);
     }
 }
