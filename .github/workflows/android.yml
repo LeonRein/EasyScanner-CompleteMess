@@ -229,6 +229,11 @@ jobs:
             echo "-----BEGIN PANEL SCREENSHOTS (tar.gz, base64)-----"
             tar czf - -C app/build/screenshots-small . | base64 -w 120
             echo "-----END PANEL SCREENSHOTS-----"
+            # the calibration step's screens once more, last, so a reader
+            # fetching only the log's tail gets them whole
+            echo "-----BEGIN CALIBRATION SCREENSHOTS (tar.gz, base64)-----"
+            (cd app/build/screenshots-small && find . -name 'calibrate-*' -print0 | tar czf - --null -T -) | base64 -w 120
+            echo "-----END CALIBRATION SCREENSHOTS-----"
           fi
 
       - name: Unit test reports

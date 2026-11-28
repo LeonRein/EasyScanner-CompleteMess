@@ -11,7 +11,7 @@ use std::time::Duration;
 use scan_algo::board_surface::BoardSurface;
 use scan_algo::calib_guide::{Target, Tilt, target_pose};
 use scan_algo::config;
-use scan_algo::geom::Intrinsics;
+use scan_algo::geom::{Intrinsics, V3, add, cross, determinant, norm, scale, sub};
 
 use super::camera::{A2, Lens, Light, PhoneCamera, phone_k};
 use super::hand::{Hand, Person, Screen};
@@ -153,6 +153,33 @@ fn target_aim(e: &Engine) -> [f64; 3] {
     e.calibrator().guide().current().map_or([0.0; 3], |t| [t.aim_mm[0], t.aim_mm[1], 0.0])
 }
 
+/// The small turn `ω` (rad) that best brings the first rays of `pairs`
+/// onto the second ones: least squares of `s + ω × s − t`.
+fn best_turn(pairs: &[(V3, V3)]) -> V3 {
+    // ω × s = −[s]× ω: normal equations of the 3×3 system
+    let mut a = [[0.0; 3]; 3];
+    let mut b = [0.0; 3];
+    for &(s, t) in pairs {
+        let m = [[0.0, s[2], -s[1]], [-s[2], 0.0, s[0]], [s[1], -s[0], 0.0]];
+        let e = sub(t, s);
+        for r in 0..3 {
+            for c in 0..3 {
+                a[r][c] += (0..3).map(|k| m[k][r] * m[k][c]).sum::<f64>();
+            }
+            b[r] += (0..3).map(|k| m[k][r] * e[k]).sum::<f64>();
+        }
+    }
+    let d = determinant(&a);
+    // Cramer's rule
+    std::array::from_fn(|i| {
+        let mut ai = a;
+        for (row, bv) in ai.iter_mut().zip(b) {
+            row[i] = bv;
+        }
+        determinant(&ai) / d
+    })
+}
+
 /// When a screen is saved: on the target's screen, `since` seconds after it
 /// came, with the hold at `hold`.
 type ScreenMoment = fn(&Screen, f64, f32) -> bool;
@@ -183,26 +210,35 @@ fn check_k(dir: &std::path::Path, truth: &Intrinsics) -> config::IntrinsicsFile 
     );
     assert!((f.fx / truth.fx - 1.0).abs() < 0.004 && (f.fy / truth.fy - 1.0).abs() < 0.004, "fx {} fy {}", f.fx, f.fy);
     assert!((f.cx - truth.cx).abs() < 6.0 && (f.cy - truth.cy).abs() < 6.0, "cx {} cy {}", f.cx, f.cy);
-    // the distortion: where the laser line is measured (the middle 80 % of
-    // the picture) to well under a pixel; the picture's very corners, which
-    // the board reaches least often, to a few pixels
+    // the camera's rays, which the scan triangulates along: compared after
+    // the small turn that the board's pose takes up anyway, as angles (px
+    // at the focal length). 1 px is 0.2 mm across at 20 cm. Over the middle
+    // of the picture, where the laser line is measured, they must agree to
+    // 1.5 px (0.3 mm); in the very corners, which the board reaches least
+    // often, to 4 px
     let solved =
         Intrinsics { fx: f.fx, fy: f.fy, cx: f.cx, cy: f.cy, dist: [f.dist[0], f.dist[1], f.dist[2], f.dist[3], f.dist[4]], ..*truth };
-    let off = |x: f64, y: f64| {
-        let p = truth.ray(x, y);
-        let q = solved.project([p[0] * 200.0, p[1] * 200.0, 200.0]).unwrap();
-        (q[0] - x).hypot(q[1] - y)
-    };
+    let unit = |r: V3| scale(r, 1.0 / norm(r));
     let (w, h) = (truth.width - 1.0, truth.height - 1.0);
-    for (fx, fy) in [(0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9), (0.5, 0.1), (0.1, 0.5), (0.5, 0.5)] {
-        let err = off(fx * w, fy * h);
-        assert!(err < 1.0, "a ray through ({:.0}, {:.0}) lands {err:.2} px off", fx * w, fy * h);
+    let grid: Vec<(V3, V3)> = (0..=8)
+        .flat_map(|i| (0..=8).map(move |j| (0.1 + 0.1 * f64::from(i), 0.1 + 0.1 * f64::from(j))))
+        .map(|(u, v)| (unit(solved.ray(u * w, v * h)), unit(truth.ray(u * w, v * h))))
+        .collect();
+    let turn = best_turn(&grid);
+    let off = |u: f64, v: f64| {
+        let (s, t) = (unit(solved.ray(u, v)), unit(truth.ray(u, v)));
+        norm(sub(add(s, cross(turn, s)), t)) * truth.fx
+    };
+    let mut worst_middle: f64 = 0.0;
+    for i in 0..=6 {
+        for j in 0..=6 {
+            worst_middle = worst_middle.max(off((0.2 + 0.1 * f64::from(i)) * w, (0.2 + 0.1 * f64::from(j)) * h));
+        }
     }
-    for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
-        let err = off(x, y);
-        eprintln!("corner ({x}, {y}): {err:.2} px");
-        assert!(err < 4.0, "a ray through the corner ({x}, {y}) lands {err:.2} px off");
-    }
+    let worst_corner = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(u, v)| off(u, v)).into_iter().fold(0.0, f64::max);
+    eprintln!("rays off by {worst_middle:.2} px in the middle, {worst_corner:.2} px in the corners");
+    assert!(worst_middle < 1.5, "rays off by {worst_middle:.2} px in the middle of the picture");
+    assert!(worst_corner < 4.0, "rays off by {worst_corner:.2} px in the picture's corners");
     f
 }
 

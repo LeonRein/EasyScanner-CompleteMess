@@ -97,6 +97,10 @@ impl Person {
     };
 }
 
+/// How hard a person still corrects while holding a fitting pose still,
+/// against their usual effort.
+const HOLD_EFFORT: f64 = 0.2;
+
 /// The phone in the person's hand.
 pub(super) struct Hand {
     person: Person,
@@ -202,9 +206,14 @@ impl Hand {
         if s.phase == calib_phase::HOLDING {
             self.last_good = Some((self.r, self.c));
         }
-        // reading a new target, holding while it is green, or nothing to aim at
-        if t - self.target.1 < p.read_s || s.phase == calib_phase::HOLDING || s.phase == calib_phase::CAPTURED {
+        // reading a new target, or the view just taken
+        if t - self.target.1 < p.read_s || s.phase == calib_phase::CAPTURED {
             return ([0.0; 3], [0.0; 3]);
+        }
+        if s.phase == calib_phase::HOLDING {
+            // green: hold still, only nudging the drift back now and then
+            let (v, w) = self.toward(s);
+            return (scale(v, HOLD_EFFORT), scale(w, HOLD_EFFORT));
         }
         if s.phase == calib_phase::NO_BOARD {
             // the board is not found: as the panel says, the person goes
