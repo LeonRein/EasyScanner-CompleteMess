@@ -22,7 +22,7 @@ val localProps = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
-/** The Android runtime the Robolectric layout tests run on: SDK 34, see PanelLayoutTest. */
+/** The Android runtimes of the Robolectric layout tests (they run on SDK 34, see PanelLayoutTest). */
 val robolectricRuntime: Configuration by configurations.creating
 val robolectricRuntimeDir = layout.buildDirectory.dir("robolectric-runtime")
 val collectRobolectricRuntime by tasks.registering(Copy::class) {
@@ -118,7 +118,10 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // the panel layout tests (PanelLayoutTest): real layouts, measured and drawn on the JVM
     testImplementation("org.robolectric:robolectric:4.14.1")
-    robolectricRuntime("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7") { isTransitive = false }
+    // the SDK the tests run on, and Robolectric's newest one, which it reads the app's resources with
+    for (sdk in listOf("14-robolectric-10818077", "15-robolectric-12650502")) {
+        robolectricRuntime("org.robolectric:android-all-instrumented:$sdk-i7") { isTransitive = false }
+    }
 }
 
 // ── Rust core (../core) ─────────────────────────────────────────────────────
