@@ -101,7 +101,7 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
             let axis = pose.r[2];
             let hit = [c[0] - axis[0] * c[2] / axis[2], c[1] - axis[1] * c[2] / axis[2]];
             eprintln!(
-                "{name} {t:5.1} s: target {:?} phase {} fit {:#b} | phone {:.0} mm up, tilt {:.0}°, looks at ({:.0}, {:.0}) mm, corners {}",
+                "{name} {t:5.1} s: target {:?} phase {} fit {:#b} | phone {:.0} mm up, tilt {:.0}°, looks at ({:.0}, {:.0}) mm, corners {} | range {:.0} of {:.0}, aim {:?} hint {}",
                 s.target,
                 s.phase,
                 out[h::CALIB_FIT] as u32,
@@ -109,7 +109,11 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
                 axis[2].abs().acos().to_degrees(),
                 hit[0],
                 hit[1],
-                out[h::N_CORNERS]
+                out[h::N_CORNERS],
+                pose.to_cam(target_aim(&e)).iter().map(|v| v * v).sum::<f64>().sqrt(),
+                out[h::CALIB_RANGE_MM],
+                s.aim.map(|a| [(a[0] - s.centre[0]).round(), (a[1] - s.centre[1]).round()]),
+                s.range_hint,
             );
         }
         if events & ev::CALIB_CAPTURED != 0 {
@@ -142,6 +146,11 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
     }
     eprintln!("{name}: {run:?}\n{}", e.messages());
     (run, dir, e)
+}
+
+/// The current target's aimed point on the board (mm), for the log.
+fn target_aim(e: &Engine) -> [f64; 3] {
+    e.calibrator().guide().current().map_or([0.0; 3], |t| [t.aim_mm[0], t.aim_mm[1], 0.0])
 }
 
 /// When a screen is saved: on the target's screen, `since` seconds after it

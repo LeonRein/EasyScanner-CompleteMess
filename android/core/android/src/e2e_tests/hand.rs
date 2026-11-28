@@ -7,9 +7,9 @@
 //! moves a phone it watches, through the lag of the arm, with the tremor
 //! of a hand held still and a slow drift.
 
-use scan_algo::geom::{Pose, V3, add, cross, mat_mul, mat_t_vec, mat_vec, rodrigues, scale, sub};
+use scan_algo::geom::{Pose, V3, add, cross, mat_mul, mat_t_vec, mat_vec, norm, rodrigues, scale, sub, transpose};
 
-use crate::frame_out::{calib_phase, h};
+use crate::frame_out::{calib_fit, calib_phase, h};
 
 /// What the calibration's screen shows, read from one frame's header.
 #[derive(Clone, Copy, Debug)]
@@ -24,6 +24,8 @@ pub(super) struct Screen {
     pub ball_target: [f64; 2],
     /// −1 too close, 0 right, 1 too far.
     pub range_hint: f64,
+    /// The [`calib_fit`] bits.
+    pub fit: u32,
 }
 
 impl Screen {
@@ -39,6 +41,7 @@ impl Screen {
             ball: [f(h::CALIB_BALL_X), f(h::CALIB_BALL_Y)],
             ball_target: [f(h::CALIB_BALL_TARGET_X), f(h::CALIB_BALL_TARGET_Y)],
             range_hint: finite(f(h::CALIB_RANGE_HINT)).unwrap_or(0.0),
+            fit: finite(f(h::CALIB_FIT)).map_or(0, |v| v as u32),
         }
     }
 }
@@ -112,8 +115,9 @@ pub(super) struct Hand {
     seen: Vec<(f64, Screen)>,
     /// The target on screen when the person last noticed a change, and since when.
     target: (Option<usize>, f64),
-    /// The last screen that showed the board, for finding it again.
-    last_seen_board: Option<Screen>,
+    /// Where the phone was when the board was last found (orientation,
+    /// position), for finding it again.
+    last_seen_board: Option<([[f64; 3]; 3], V3)>,
     rng: u64,
     tremor_phase: [f64; 3],
 }
@@ -203,36 +207,38 @@ impl Hand {
             return ([0.0; 3], [0.0; 3]);
         }
         if s.phase == calib_phase::NO_BOARD {
-            // the board left the picture: the person sees in the preview
-            // where it went and brings it back, straightening the phone
-            return match self.last_seen_board {
-                Some(last) => self.toward(&Screen { ball_target: [0.0, 0.0], range_hint: 0.0, ..last }, 0.5),
-                None => ([0.0; 3], [0.0; 3]),
-            };
+            // the board left the picture: the person sees it in the preview
+            // and brings the phone back to where it was found
+            return self.last_seen_board.map_or(([0.0; 3], [0.0; 3]), |(r, c)| self.back_to(r, c));
         }
         if s.aim.is_some() {
-            self.last_seen_board = Some(*s);
+            self.last_seen_board = Some((self.r, self.c));
         }
         if s.phase != calib_phase::ALIGNING {
             return ([0.0; 3], [0.0; 3]);
         }
-        self.toward(s, 1.0)
+        self.toward(s)
     }
 
-    /// Move so `s`'s patch goes to its ring and its ball to its ring, at
-    /// `effort` of the person's usual gain.
-    fn toward(&self, s: &Screen, effort: f64) -> (V3, V3) {
-        let p = Person { gain: self.person.gain * effort, ..self.person };
+    /// Move the phone back toward orientation `r` and position `c`.
+    fn back_to(&self, r: [[f64; 3]; 3], c: V3) -> (V3, V3) {
+        let p = self.person;
+        // the turn from here to there, in the camera frame (small angles)
+        let e = mat_mul(&r, &transpose(&self.r));
+        let turn = [0.5 * (e[2][1] - e[1][2]), 0.5 * (e[0][2] - e[2][0]), 0.5 * (e[1][0] - e[0][1])];
+        let w = limit(scale(turn, -p.gain), p.max_turn_deg_s.to_radians());
+        let v = limit(scale(mat_vec(&self.r, sub(c, self.c)), p.gain), p.max_speed_mm_s);
+        (v, w)
+    }
+
+    /// Move so `s`'s patch goes to its ring and its ball to its ring.
+    fn toward(&self, s: &Screen) -> (V3, V3) {
+        let p = self.person;
         let Some(aim) = s.aim else { return ([0.0; 3], [0.0; 3]) };
         // tilt: turn so the ball rolls toward its ring; the ball is the
         // board's normal in the camera, which a turn ω moves by (−ω_y, ω_x)
         let e = [s.ball_target[0] - s.ball[0], s.ball_target[1] - s.ball[1]];
-        let mut w = [p.gain * e[1], -p.gain * e[0], 0.0];
-        let turn = (w[0] * w[0] + w[1] * w[1]).sqrt();
-        let max_turn = p.max_turn_deg_s.to_radians();
-        if turn > max_turn {
-            w = scale(w, max_turn / turn);
-        }
+        let w = limit([p.gain * e[1], -p.gain * e[0], 0.0], p.max_turn_deg_s.to_radians());
         // aim: slide so the patch moves to the ring; the ring's size tells
         // how many millimetres a pixel is at the board
         let mm_per_px = 45.0 / s.ring_px.max(1.0);
@@ -241,13 +247,12 @@ impl Hand {
         // turning about the aimed spot instead of the phone keeps the patch in place
         let pivot = scale(cross(w, [0.0, 0.0, range]), -p.pivot);
         let mut v = add([p.gain * e_px[0] * mm_per_px, p.gain * e_px[1] * mm_per_px, 0.0], pivot);
-        // distance: closer or farther, as the hint says
-        v[2] = 0.4 * p.max_speed_mm_s * s.range_hint;
-        let speed = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-        if speed > p.max_speed_mm_s {
-            v = scale(v, p.max_speed_mm_s / speed);
+        // distance: closer or farther once the square is in the circle, as
+        // the panel then says in words
+        if s.fit & calib_fit::AIM != 0 {
+            v[2] = 0.4 * p.max_speed_mm_s * s.range_hint;
         }
-        (v, w)
+        (limit(v, p.max_speed_mm_s), w)
     }
 
     fn gauss(&mut self) -> f64 {
@@ -257,4 +262,10 @@ impl Hand {
         };
         ((0..4).map(|_| u()).sum::<f64>() - 2.0) * 3f64.sqrt()
     }
+}
+
+/// `v`, shortened to at most `max` long.
+fn limit(v: V3, max: f64) -> V3 {
+    let n = norm(v);
+    if n > max { scale(v, max / n) } else { v }
 }

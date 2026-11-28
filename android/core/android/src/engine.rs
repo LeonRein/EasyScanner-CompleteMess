@@ -227,6 +227,12 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The calibration, for the end-to-end tests to look into.
+    #[cfg(test)]
+    pub(crate) fn calibrator(&self) -> &LiveCalibrator {
+        &self.calib
+    }
+
     pub fn new(dir: PathBuf) -> opencv::Result<Engine> {
         let cfg = Config::default();
         let tracker = BoardTracker::new(cfg.board, cfg.detector.aruco3, cfg.detector.roi_tracking)?;
