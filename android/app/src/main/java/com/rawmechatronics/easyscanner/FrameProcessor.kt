@@ -79,15 +79,18 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
         }
     }
 
-    fun command(cmd: Cmd, arg: String? = null, done: (String) -> Unit = {}) = handler.post {
-        if (handle == 0L) return@post
-        val msg = try {
-            NativeLib.nativeCommand(handle, cmd.code, arg)
-        } catch (e: RuntimeException) {
-            e.message ?: "command failed"
+    /** Run [cmd] on the core's thread; [done] gets its reply on the main thread. */
+    fun command(cmd: Cmd, arg: String? = null, done: (String) -> Unit = {}) {
+        handler.post {
+            if (handle == 0L) return@post
+            val msg = try {
+                NativeLib.nativeCommand(handle, cmd.code, arg)
+            } catch (e: RuntimeException) {
+                e.message ?: "command failed"
+            }
+            pullMessages()
+            main.post { done(msg) }
         }
-        pullMessages()
-        main.post { done(msg) }
     }
 
     override fun onImageAvailable(reader: ImageReader) {
