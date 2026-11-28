@@ -1,0 +1,288 @@
+# The scanning workflow
+
+This document is the specification of how the EasyScanner app guides a user
+from opening the app to a saved scan. It is the reference for the guided flow
+(`Wizard`, `SessionProgress`, `MainActivity`), the camera control
+(`CameraController`) and the core's state (`engine.rs`). When the code and this
+document disagree, one of them is a bug.
+
+Expert mode (the four tabs Viewfinder / Camera / Laser / Scan) is a tool for
+development. It shares the core with the guided flow but is not specified here,
+except where it must not corrupt the guided flow (section 7).
+
+## 1. Physical facts the flow is built on
+
+1. **The intrinsics depend on the focus.** Focus breathing changes the focal
+   length by about 0.3 % per 0.5 D on the Pixel 10 Pro. A camera calibration
+   holds only at the lens position it was taken at, and so does a laser plane
+   fitted through it.
+2. **The scan distance is set by the object.** The user holds the phone just
+   far enough away that the object fits fully into the picture. The focus is
+   locked there, and every later step happens at about that distance.
+3. **After the focus lock the whole board is never sharp at once.** At scan
+   distance only part of the board is in the picture or within the depth of
+   field. Every step after the lock works with ChArUco partial views; no step
+   may require the whole board in view or a different distance.
+4. **The board is not flat and lies differently every time.** Every user
+   prints their own board. Its shape is a property of one placement on the
+   table, measured anew in every session and re-measured when the board moves.
+5. **The gyro needs a calibration per run.** Its clock offset and mount are
+   estimated from board poses while the phone turns.
+6. **The laser is fixed in its holder, but the holder can be bumped.** Its plane
+   is expressed in the camera frame of one camera calibration.
+7. **The laser is powered over USB-C from the phone.** The app cannot switch it
+   or tell whether it is plugged in (until the ESP32 link is used); it only
+   sees whether a laser line is in the picture.
+
+## 2. Principles
+
+- **P1: Only this session counts.** A guided step counts as done only through
+  the user's action in the current app process. Nothing saved by an earlier
+  process finishes a step by itself. Saved values may be offered as a choice
+  where this document says so, never applied silently.
+- **P2: The camera starts on continuous autofocus.** Every app start opens the
+  camera in `CONTROL_AF_MODE_CONTINUOUS_VIDEO`, whatever lock an earlier
+  process left in the settings. The lens is locked only by the user in the
+  Focus step (or in expert mode / Settings).
+- **P3: The user is never stuck.** From every state there is an action on
+  screen that leads forward or to the step that blocks progress. In particular
+  the Focus step can always be opened, because a wrong focus can make the
+  board undetectable in any other step.
+- **P4: A step's result is invalidated by exactly the events listed in section
+  5**, and the flow moves back to the first step that is no longer done. No
+  other event may move the flow back, and none of these may be missed.
+- **P5: Every state the result depends on is visible without the debug
+  overlay**: board found / wrong board, focus locked or not, calibration
+  progress and result, board shape, gyro and rolling-shutter correction, laser
+  line seen, laser plane, scan gate, scan stop reasons.
+- **P6: The essential line of every step is visible without scrolling** on a
+  Pixel 10 Pro and on a 360 × 640 dp phone: title, the one-sentence
+  instruction, the live status (progress, focus state, warnings) and the
+  primary action. Longer explanations belong in Help.
+- **P7: No number the app has not measured.** The panel shows no distance in
+  centimetres that comes from the lens focus value (it is not calibrated). A
+  distance is shown only where it is measured from the board pose.
+
+## 3. Steps in order
+
+The guided flow has five steps, then the result:
+
+| # | Step | Purpose |
+|---|------|---------|
+| 1 | Board | Confirm which printed board lies on the table |
+| 2 | Focus | Lock the lens at the scan distance |
+| 3 | Calibrate | One combined pass: camera intrinsics, board shape, gyro |
+| 4 | Laser | Fit the laser plane |
+| 5 | Scan | Place the object, scan, finish |
+| – | Saved | The result, with Share and New scan |
+
+The step on screen is the first step that is not done (`Readiness.firstOpen`),
+unless the user opened an earlier step to redo it (section 4.7).
+
+### 3.1 Step 1: Board
+
+- **Known at entry:** the board in the settings (preset or custom), possibly
+  from an earlier process. The lens is on continuous autofocus (P2).
+- **Unknown:** whether that board is the one on the table.
+- **User does:** lays the board on the table, points the phone at it, checks
+  that the drawn grid lies on the printed squares, picks another board if not.
+- **Screen:** title, instruction, the board name, and a status line: board
+  found / no board in view / wrong board (markers seen but the board does not
+  match) / larger print than configured.
+- **Done when:** the user taps *Board is right* while the configured board is
+  detected with at least `MIN_BOARD_CORNERS` corners. The confirmation is
+  stored in `SessionProgress` for this process only.
+- **Exceptions:**
+  - Board not detected (too far, blurred, glare): the status says so; the
+    autofocus makes a close view sharp. *Board is right* stays disabled.
+  - Wrong board selected: the status says so; *Other board* opens the presets.
+  - A lock from Settings or expert mode makes the board blurry: the Focus step
+    is reachable from the step list (P3) and its autofocus action works there.
+  - Changing the board (here or in Settings) resets everything after step 1
+    (section 5).
+
+### 3.2 Step 2: Focus
+
+- **Known at entry:** the board. The lens is on continuous autofocus.
+- **Unknown:** the scan distance and the lens position.
+- **User does:** keeps the board empty, holds the phone just far enough that
+  the object will fit fully into the picture, waits until the picture is
+  sharp, taps *Lock focus*.
+- **Screen:** title, a short instruction, the focus state on one line that is
+  always visible: *Focusing…*, *Sharp* or *Locked*. No distance from the lens
+  value (P7).
+- **Done when:** the user locked the lens in this process (`SessionProgress.
+  confirmFocus`) and the camera runs with `CONTROL_AF_MODE_OFF` at that value.
+  On a camera without manual focus the step is done without action.
+- **Exceptions:**
+  - Autofocus never reports *settled* on a flat board: *Lock focus* is
+    enabled as soon as the lens reports any focus distance.
+  - The user wants another distance: *Autofocus* unlocks. If a calibration at
+    the locked focus exists in this session, the app asks first, because the
+    calibration and the laser plane are lost (section 5).
+  - The step is reachable from every other step (P3). Unlocking or locking a
+    different value invalidates steps 3 and 4.
+
+### 3.3 Step 3: Calibrate (camera, board shape, gyro in one pass)
+
+- **Known at entry:** board, locked focus.
+- **Unknown:** the intrinsics at this focus, the board's shape in this
+  placement, the gyro's clock offset and mount.
+- **User does:** presses *Start*, then moves the phone around the board at the
+  scan distance: a new angle or spot, hold still, repeat, so the board is seen
+  tilted from every side and reaches every part of the picture. Partial views
+  are enough.
+- **Screen:** progress (views of target, tilted sides, unseen image cells),
+  one live hint (hold still / board not found / out of focus), and a status
+  line each for the board shape and the gyro. After the solve: the result
+  (saved with error, or rejected with the reason and the next action).
+- **Done when all three hold:**
+  1. a camera calibration was solved and saved in this session at the locked
+     focus (`INTRINSICS_SAVED` with this focus; `K_OK`);
+  2. the board shape for this placement is measured through that calibration
+     (the shape from the joint solve, then confirmed or replaced by the
+     surface monitor through the new K), and
+  3. the gyro is calibrated, or the phone has no usable gyro (the state then
+     says so).
+  The step stays on screen with the same instruction until all three hold, so
+  for the user it is one pass. Each part's progress is shown.
+- **Saved values:** per Leon's decision of 2026-11-28 the camera and the board
+  are measured in every session. A saved calibration at the same focus is not
+  offered in the guided flow; it may seed the solve.
+- **Exceptions:**
+  - Phone moving: views are not taken; the hint says *hold still*.
+  - Board blurred (phone left the locked distance): the hint says *out of
+    focus, go back to the distance you locked at*; the Focus step stays
+    reachable.
+  - Solve rejected (too few views, RMS, implausible, focal not pinned,
+    failure): the reason is shown; *Add views* continues the same set; *Start
+    over* clears it; a full set allows only *Start over*. Never a loop that
+    asks for views it cannot take.
+  - App paused (Settings, home, screen off): collected views are kept; the
+    camera reopens at the same analysis size so the set stays valid.
+  - Focus, camera or board change: views are dropped and the user is told.
+  - Board moved during the pass: the shape is re-measured; the calibration
+    stays valid (it does not depend on the board placement).
+
+### 3.4 Step 4: Laser
+
+- **Known at entry:** board, focus, intrinsics, board shape, gyro.
+- **Unknown:** the laser plane in this calibration's camera frame.
+- **User does:** plugs the laser in, keeps the board empty, presses *Start*,
+  holds the line still on the board, changes the phone's height and tilt
+  between holds.
+- **Screen:** progress (lines of target), one live hint (no laser line seen:
+  is the laser plugged in and the colour setting right / board not found /
+  out of focus / hold still), and the fit's state when it is not good enough
+  yet.
+- **Done when:** a plane was fitted and saved in this session through this
+  session's calibration (`PLANE_SAVED`, `PLANE_OK`). It saves on its own when
+  the plane is pinned down; *Force fit* saves it early with enough lines.
+- **Saved values:** a plane is bound to the calibration it was fitted with.
+  Since step 3 always produces a new calibration, a plane from an earlier
+  session never fits and is not offered.
+- **Exceptions:**
+  - No laser line seen (not plugged in, wrong colour, detection off): the hint
+    names the cause to check.
+  - The fit is not good enough: the message says what to vary; the user may
+    *Force fit*.
+  - Something on the board (the object placed too early): the fit's inliers
+    drop; the message asks whether the board is empty.
+  - Focus or calibration change: lines are dropped, the plane is invalid.
+  - Board shape changed (board moved): lines collected so far are dropped
+    (they were met with the old shape); a saved plane stays valid.
+
+### 3.5 Step 5: Scan
+
+- **Known at entry:** everything above.
+- **User does:** places the object on the board without moving the board,
+  presses *Start*, sweeps the laser over the object while walking slowly
+  around it, keeping part of the board in view; *Pause* / *Resume*; *Finish*
+  saves; *Discard* throws away.
+- **Screen:** point count, one live hint (board not found / out of focus / no
+  laser line / points not kept and why), the motion correction state, the
+  board shape state, the laser-plane check, photo state when photos are on.
+- **Done when:** the user taps *Finish*; the session is written and copied to
+  Download/EasyScanner. The flow shows the Saved step.
+- **Exceptions:**
+  - Board moved (the shape changed): the core stops the scan and closes the
+    session (its points are in the old placement's frame); a note says so; the
+    session's files are copied to Download.
+  - Laser moved in its holder (on-board stripe off the plane): the scan pauses;
+    a note says so; the user re-calibrates the laser (step 4) or resumes.
+  - Cloud full: the scan stops; a note says so.
+  - Back while a scan session is open: asks *Finish / Discard / Keep scanning*.
+  - App paused: the scan pauses and its cloud is checkpointed to disk; it
+    resumes into the same session.
+  - Process killed: on the next start the unsaved sessions are offered for
+    copying to Download.
+
+### 3.6 Saved
+
+Shows where the scan was copied and what it holds, *Share PLY* and *New scan*.
+*New scan* returns to step 5 with an empty cloud; steps 1–4 stay done.
+
+## 4. Navigation
+
+1. The step on screen follows `Readiness.firstOpen`: a step that becomes done
+   moves the flow on; a step that becomes undone (section 5) moves it back.
+2. The step list (tap on the step label) shows all steps as done / current /
+   to do. A tap opens any done step, the first open step, and always the
+   Focus step (P3). Later steps say which step must be finished first.
+3. *Back* opens the previous step; on step 1 and on Saved it leaves the app
+   (except during an open scan session, see 3.5).
+4. Opening a done step to redo it keeps it on screen until it completes again
+   (the user is not pushed forward while redoing it).
+5. Leaving a step stops what it runs (calibration collection, plane
+   collection, scan) except the scan session, which only pauses.
+
+## 5. Invalidation
+
+| Event | Invalidates | The flow returns to |
+|---|---|---|
+| App process starts | everything (P1) | 1 |
+| Board changed (here or in Settings) | 1–5, open scan session closed | 1 |
+| Camera changed in Settings | 2–5, scan session closed | 2 |
+| Focus unlocked or changed | 3–5, scan session closed | 2 |
+| New camera calibration saved | board shape (re-measured through the new K), laser plane, scan session | 3 (shape part) |
+| Board moved (shape replaced) | shape re-measured automatically; laser lines in progress; scan session closed | stays (no step undone) |
+| Laser moved (plane check) | scan paused | 5, with a hint to redo 4 |
+| Laser plane re-fitted | scan session with points closed | 5 |
+| App paused and resumed | nothing | same step |
+
+## 6. Persistence
+
+| Value | Stored | Across app starts |
+|---|---|---|
+| Board selection | settings | kept, must be confirmed (step 1) |
+| Focus lock | settings | reset to autofocus at start (P2) |
+| Camera calibration (per camera and focus) | `intrinsics.json` | kept on disk, not used by the guided flow without a new solve |
+| Board shape | `board_surface.json` | kept on disk, re-measured every session |
+| Gyro calibration | memory | lost |
+| Laser plane (per calibration) | `plane.json` | kept, invalid after a new calibration |
+| Scan sessions | `sessions/` | unsaved ones offered for copying at start |
+
+## 7. Platform and lifecycle exceptions
+
+- **Camera permission denied:** a dialog explains why and opens the app's
+  settings; *Ask again* asks again. No retry loop from `onResume`.
+- **No back camera / camera service error:** a persistent note says so.
+- **Another app takes the camera:** a persistent note; the camera reopens when
+  free; the step's state is kept.
+- **Analysis size refused:** the next smaller size is used, with a note.
+- **Settings opened and closed:** the camera reopens with the new settings;
+  section 5 applies to what changed; the focus lock of this session is
+  re-applied, not reset (P2 applies to process starts only).
+- **Expert mode toggled:** leaving it returns to the guided flow at
+  `firstOpen`; calibrations saved in expert mode count as done in this
+  session (they are the user's action in this process).
+- **Laser not plugged in / ESP32 not connected:** only visible as *no laser
+  line seen* in steps 4 and 5.
+
+## 8. Tests
+
+Every transition in sections 3–5 has a unit test of the pure logic (`Wizard`,
+`SessionProgress`, focus decision, panel content) and, where the core decides,
+an engine test. Every panel state of every step is rendered in a screenshot
+test at Pixel 10 Pro size and at 360 × 640 dp, which fails if the essential
+line (P6) lies outside the visible panel.
