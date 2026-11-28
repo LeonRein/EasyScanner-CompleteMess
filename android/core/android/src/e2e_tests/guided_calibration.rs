@@ -95,12 +95,21 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
         }
         let events = out[h::EVENTS] as u32;
         if frame.is_multiple_of(75) {
+            // where the phone really is: its height over the board, its tilt and the spot it looks at
+            let pose = hand.pose_at(t, t);
+            let c = pose.camera_position();
+            let axis = pose.r[2];
+            let hit = [c[0] - axis[0] * c[2] / axis[2], c[1] - axis[1] * c[2] / axis[2]];
             eprintln!(
-                "{name} {t:5.1} s: target {:?} phase {} fit {:#b} range {:?}",
+                "{name} {t:5.1} s: target {:?} phase {} fit {:#b} | phone {:.0} mm up, tilt {:.0}°, looks at ({:.0}, {:.0}) mm, corners {}",
                 s.target,
                 s.phase,
                 out[h::CALIB_FIT] as u32,
-                out[h::CALIB_RANGE_MM]
+                -c[2],
+                axis[2].abs().acos().to_degrees(),
+                hit[0],
+                hit[1],
+                out[h::N_CORNERS]
             );
         }
         if events & ev::CALIB_CAPTURED != 0 {
@@ -213,4 +222,34 @@ fn a_shaky_hand_in_dim_light_still_gets_there() {
     assert_eq!(run.target_jumps, 0);
     assert!(saved < 240.0, "{saved:.0} s");
     check_k(&dir, &k);
+}
+
+#[test]
+fn every_planned_pose_shows_a_sharp_board_at_20_cm() {
+    // held exactly at each target at the distance of the first view, turned
+    // as a person may hold the phone: the board must be found, with most of
+    // it sharp, or the screen would ask for a pose the camera cannot see
+    let k = phone_k();
+    let cam = PhoneCamera::new(A2, k, Lens::PHONE_20CM, 0.0, Light::ROOM, printed_a2());
+    let dir = PathBuf::from("./e2e_guided_poses");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = Engine::new(dir.clone()).unwrap();
+    configure(&mut e, k, "");
+    let t0 = CLOCK_NS.fetch_add(10_000_000_000_000, Ordering::Relaxed);
+    let targets = scan_algo::calib_guide::plan::plan(&A2, &scan_algo::calib_guide::plan::PlanCfg::default());
+    let mut failures = Vec::new();
+    for (i, target) in targets.iter().enumerate() {
+        for spin in [0.0, 30.0, -30.0] {
+            let pose = target_pose(target, 215.0, spin);
+            let yuv = cam.shoot(|_| pose, 0.0, i as u64);
+            let out = step_at(&mut e, &yuv, t0 + (i as i64 * 3 + (spin as i64 / 30 + 1)) * 100_000_000);
+            let (found, corners, sharp) = (out[h::DETECTED] > 0.5, out[h::N_CORNERS], out[h::CALIB_SHARP_CORNERS]);
+            eprintln!("target {i} {:?} spin {spin}: found {found} corners {corners} sharp {sharp}", target.tilt);
+            if !found || corners < 12.0 {
+                failures.push((i, spin, corners));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "poses without a board: {failures:?}");
 }

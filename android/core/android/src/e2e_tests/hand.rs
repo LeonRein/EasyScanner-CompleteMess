@@ -112,6 +112,8 @@ pub(super) struct Hand {
     seen: Vec<(f64, Screen)>,
     /// The target on screen when the person last noticed a change, and since when.
     target: (Option<usize>, f64),
+    /// The last screen that showed the board, for finding it again.
+    last_seen_board: Option<Screen>,
     rng: u64,
     tremor_phase: [f64; 3],
 }
@@ -128,6 +130,7 @@ impl Hand {
             drift_w: [0.0; 3],
             seen: Vec::new(),
             target: (None, 0.0),
+            last_seen_board: None,
             rng: seed | 1,
             tremor_phase: [0.3 * seed as f64, 1.1 * seed as f64, 2.3 * seed as f64],
         }
@@ -199,7 +202,28 @@ impl Hand {
         if t - self.target.1 < p.read_s || s.phase == calib_phase::HOLDING || s.phase == calib_phase::CAPTURED {
             return ([0.0; 3], [0.0; 3]);
         }
-        let Some(aim) = s.aim.filter(|_| s.phase == calib_phase::ALIGNING) else { return ([0.0; 3], [0.0; 3]) };
+        if s.phase == calib_phase::NO_BOARD {
+            // the board left the picture: the person sees in the preview
+            // where it went and brings it back, straightening the phone
+            return match self.last_seen_board {
+                Some(last) => self.toward(&Screen { ball_target: [0.0, 0.0], range_hint: 0.0, ..last }, 0.5),
+                None => ([0.0; 3], [0.0; 3]),
+            };
+        }
+        if s.aim.is_some() {
+            self.last_seen_board = Some(*s);
+        }
+        if s.phase != calib_phase::ALIGNING {
+            return ([0.0; 3], [0.0; 3]);
+        }
+        self.toward(s, 1.0)
+    }
+
+    /// Move so `s`'s patch goes to its ring and its ball to its ring, at
+    /// `effort` of the person's usual gain.
+    fn toward(&self, s: &Screen, effort: f64) -> (V3, V3) {
+        let p = Person { gain: self.person.gain * effort, ..self.person };
+        let Some(aim) = s.aim else { return ([0.0; 3], [0.0; 3]) };
         // tilt: turn so the ball rolls toward its ring; the ball is the
         // board's normal in the camera, which a turn ω moves by (−ω_y, ω_x)
         let e = [s.ball_target[0] - s.ball[0], s.ball_target[1] - s.ball[1]];

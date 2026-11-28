@@ -143,7 +143,7 @@
     <string name="calib_check_square">Square</string>
     <string name="calib_check_distance">Distance</string>
     <string name="calib_check_tilt">Tilt</string>
-    <string name="calib_no_board">Point the phone at the board: it is not in the picture.</string>
+    <string name="calib_no_board">Board not found: hold the phone over it again, about as far away as at the first pose.</string>
     <string name="calib_blurred_first">The board is blurred: move closer or farther until it is sharp, as when you locked the focus.</string>
     <string name="calib_blurred">The board is blurred here: keep the distance of the first pose.</string>
     <string name="calib_hold_still">Hold the phone still.</string>
