@@ -22,6 +22,14 @@ val localProps = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
+/** The Android runtime the Robolectric layout tests run on: SDK 34, see PanelLayoutTest. */
+val robolectricRuntime: Configuration by configurations.creating
+val robolectricRuntimeDir = layout.buildDirectory.dir("robolectric-runtime")
+val collectRobolectricRuntime by tasks.registering(Copy::class) {
+    from(robolectricRuntime)
+    into(robolectricRuntimeDir)
+}
+
 android {
     namespace = "com.rawmechatronics.easyscanner"
     compileSdk = 36
@@ -76,6 +84,12 @@ android {
         // the layout tests inflate the real screens with their resources
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
+            // Robolectric's Android runtime comes from Gradle's cache, not from a
+            // download of its own in every test worker (Maven Central answers
+            // those parallel fetches with HTTP 429)
+            it.dependsOn(collectRobolectricRuntime)
+            it.systemProperty("robolectric.offline", "true")
+            it.systemProperty("robolectric.dependency.dir", robolectricRuntimeDir.get().asFile.absolutePath)
             // a failure's whole message and cause in the CI log, not only its type
             it.testLogging {
                 events("failed")
@@ -104,6 +118,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // the panel layout tests (PanelLayoutTest): real layouts, measured and drawn on the JVM
     testImplementation("org.robolectric:robolectric:4.14.1")
+    robolectricRuntime("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7") { isTransitive = false }
 }
 
 // ── Rust core (../core) ─────────────────────────────────────────────────────
