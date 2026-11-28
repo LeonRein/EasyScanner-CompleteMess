@@ -114,7 +114,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val SCAN_STOP_REASON = 68
         /** Markers in view that are not on the configured board: a larger printed board. */
         const val FOREIGN_MARKERS = 69
-        const val LEN = 70
+        /** While scanning: the on-board stripe's median distance (mm) from the saved laser plane; NaN until known. */
+        const val PLANE_CHECK_MM = 70
+        const val LEN = 71
     }
 
     /** States in [H.GYRO_STATE], mirroring `scan_algo::fusion::GyroState`. */

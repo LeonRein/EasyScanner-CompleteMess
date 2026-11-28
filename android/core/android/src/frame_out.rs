@@ -101,7 +101,10 @@ pub mod h {
     /// Markers in view that are not on the configured board: a larger
     /// printed board than the settings say.
     pub const FOREIGN_MARKERS: usize = 69;
-    pub const LEN: usize = 70;
+    /// While scanning: the median distance (mm) of the stripe on the board
+    /// from the saved laser plane, over the recent frames; NaN until known.
+    pub const PLANE_CHECK_MM: usize = 70;
+    pub const LEN: usize = 71;
 }
 
 /// One-shot event bits in `h::EVENTS`.

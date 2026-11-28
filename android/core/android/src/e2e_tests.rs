@@ -621,6 +621,7 @@ fn a_laser_that_left_its_saved_plane_pauses_the_scan() {
     calibrated(&mut e, &dir, k);
     let out = scan_for(&mut e, 45);
     assert_eq!(out[h::SCAN_ON], 1.0, "{}", e.messages());
+    assert!(out[h::PLANE_CHECK_MM] < 1.0, "the stripe is {} mm off its own plane", out[h::PLANE_CHECK_MM]);
 
     // the laser sits 5 mm off the plane it was calibrated at
     save(d_true + 5.0);

@@ -958,6 +958,13 @@ impl Engine {
         o.set(h::K_OK, k_ok as u8 as f64);
         o.set(h::N_MARKERS, n_markers as f64);
         o.set(h::FOREIGN_MARKERS, self.tracker.n_foreign_markers() as f64);
+        o.set(
+            h::PLANE_CHECK_MM,
+            match self.plane_check.verdict() {
+                PlaneVerdict::Holds { offset_mm } | PlaneVerdict::Off { offset_mm } => offset_mm,
+                PlaneVerdict::Unknown => f64::NAN,
+            },
+        );
         o.set(h::FX, k.fx);
         o.set(h::FY, k.fy);
         o.set(h::CX, k.cx);
