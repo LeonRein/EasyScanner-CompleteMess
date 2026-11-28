@@ -140,7 +140,10 @@ unless the user opened an earlier step to redo it (section 4.7).
 - **Plan:** the first pose is square-on over the middle of the board; its
   distance (where the board is sharp) becomes the distance of every other
   pose. Four more square-on poses move the square to the four quarters of the
-  board, so the board reaches every part of the picture. Eight poses are
+  board, so the board reaches every part of the picture. Aimed points stay at
+  least 110 mm (half the picture's short side at 20 cm) from the board's
+  edge, so the picture stays filled with the board and every pose yields
+  enough corners. Eight poses are
   tilted 30° toward eight directions (the phone's top, bottom, left and right
   edges and its four corners), always with the square in the middle of the
   picture, so the tilted strip near the centre stays in focus. Tilts stay well
@@ -157,8 +160,10 @@ unless the user opened an earlier step to redo it (section 4.7).
 - **Steadiness:** whether the square, the distance and the tilt fit uses
   hysteresis (a fit is entered at 0.35 ring radii, 7 % of the distance and
   about 6° of tilt, and only left at 0.6 radii, 11 % and about 9°), so hand
-  tremor never makes the screen flicker. Losing the board for less than
-  0.5 s does not reset the hold.
+  tremor never makes the screen flicker. A frame without the board changes
+  nothing on screen; *board not found* comes only after 0.15 s without it,
+  and losing the board for less than 0.5 s does not reset the hold. After a
+  pause the pose must be held anew.
 - **Done when all three hold:**
   1. a camera calibration was solved and saved in this session at the locked
      focus (`INTRINSICS_SAVED` with this focus; `K_OK`);
@@ -184,7 +189,10 @@ unless the user opened an earlier step to redo it (section 4.7).
   - Phone moving while the pose fits: the hold pauses and the notice says
     *hold the phone still*; the pose stays on screen.
   - Board blurred (phone left the locked distance): the view is not taken
-    and the notice says so. The Focus step stays reachable.
+    and the notice says so (only when everything else fits, so it is never
+    one of several messages). The Focus step stays reachable.
+  - Too few views because poses were skipped: the skipped poses come back
+    once before anything else is asked.
   - Solve rejected (too few views, RMS, implausible, focal not pinned): the
     calibration adds four more poses tilted 35° and says why; after two such
     rounds it stops with the reason and offers *Start over*. Never a loop

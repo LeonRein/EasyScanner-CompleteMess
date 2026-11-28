@@ -65,6 +65,10 @@ pub(super) struct Person {
     /// How well the person turns the phone about the aimed spot rather
     /// than about the phone itself, 0–1.
     pub pivot: f64,
+    /// On every other target, the person first tilts the wrong way
+    /// round for this long (s) before seeing the ball run off and turning
+    /// back: the screen-to-hand mapping is learnt, not known.
+    pub wrong_way_s: f64,
 }
 
 impl Person {
@@ -80,6 +84,7 @@ impl Person {
         drift_mm_s: 3.0,
         drift_deg_s: 0.8,
         pivot: 0.6,
+        wrong_way_s: 0.0,
     };
 
     /// Someone with a shakier hand who corrects less well.
@@ -94,6 +99,7 @@ impl Person {
         drift_mm_s: 6.0,
         drift_deg_s: 1.8,
         pivot: 0.3,
+        wrong_way_s: 1.0,
     };
 }
 
@@ -223,7 +229,13 @@ impl Hand {
         if s.phase != calib_phase::ALIGNING {
             return ([0.0; 3], [0.0; 3]);
         }
-        self.toward(s)
+        let (v, w) = self.toward(s);
+        let confused = s.target.is_some_and(|i| i % 2 == 1) && t - self.target.1 < p.read_s + p.wrong_way_s;
+        if confused {
+            // the ball read mirrored: the phone tilts away from its ring
+            return (v, scale(w, -1.0));
+        }
+        (v, w)
     }
 
     /// Move the phone back toward orientation `r` and position `c`.

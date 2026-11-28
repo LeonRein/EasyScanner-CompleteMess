@@ -112,8 +112,10 @@ const LENS_SIGMA: f64 = 0.8;
 /// The defocus levels the depths are interpolated between: diameters of
 /// the uniform blur disc (px), 0 for the sharp image.
 const DISCS: [f64; 10] = [0.0, 1.5, 2.5, 3.5, 5.0, 7.0, 10.0, 14.0, 20.0, 28.0];
-/// Instants the exposure is sampled at for the motion blur.
-const EXPOSURE_SAMPLES: usize = 6;
+/// The motion blur is sampled every this many pixels of image motion…
+const BLUR_STEP_PX: f64 = 0.75;
+/// …at up to this many instants of the exposure.
+const MAX_EXPOSURE_SAMPLES: usize = 12;
 /// The ISP's sharpening: an unsharp mask of this strength and radius
 /// (Gaussian σ, px), after the noise, so it sharpens the noise too.
 const SHARPEN: f64 = 0.6;
@@ -147,12 +149,13 @@ impl PhoneCamera {
         let (w, h) = (self.k.width as usize, self.k.height as usize);
         // motion blur: the board's image averaged over the exposure, each
         // row later than the one above it
+        let samples = self.exposure_samples(&pose_at(t - 0.5 * self.exposure_s), &pose_at(t + 0.5 * self.exposure_s));
         let mut sum = vec![0f32; w * h];
         let mut depth = Vec::new();
-        for i in 0..EXPOSURE_SAMPLES {
-            let s = (i as f64 + 0.5) / EXPOSURE_SAMPLES as f64 - 0.5;
+        for i in 0..samples {
+            let s = (i as f64 + 0.5) / samples as f64 - 0.5;
             let t_s = t + s * self.exposure_s;
-            let (img, z) = self.sample(|v| pose_at(t_s + (v / self.k.height - 0.5) * self.readout_s), i == EXPOSURE_SAMPLES / 2);
+            let (img, z) = self.sample(|v| pose_at(t_s + (v / self.k.height - 0.5) * self.readout_s), i == samples / 2);
             if let Some(z) = z {
                 depth = z;
             }
@@ -160,7 +163,7 @@ impl PhoneCamera {
                 *acc += f32::from(g);
             }
         }
-        let mean: Vec<f32> = sum.iter().map(|v| v / EXPOSURE_SAMPLES as f32).collect();
+        let mean: Vec<f32> = sum.iter().map(|v| v / samples as f32).collect();
         let raw = Mat::new_rows_cols_with_data(h as i32, w as i32, &mean).unwrap().try_clone().unwrap();
         let mut sharp = Mat::default();
         imgproc::gaussian_blur_def(&raw, &mut sharp, Size::new(0, 0), LENS_SIGMA).unwrap();
@@ -181,9 +184,7 @@ impl PhoneCamera {
                 if d == 0.0 {
                     return sharp.data_typed::<f32>().unwrap().to_vec();
                 }
-                let mut b = Mat::default();
-                imgproc::filter_2d_def(&sharp, &mut b, -1, &disc(d)).unwrap();
-                b.data_typed::<f32>().unwrap().to_vec()
+                defocus(&sharp, d).data_typed::<f32>().unwrap().to_vec()
             })
             .collect();
         let Light { black, white, vignette, gradient, noise } = self.light;
@@ -215,6 +216,22 @@ impl PhoneCamera {
             .collect();
         let c = vec![128u8; (w / 2) * (h / 2)];
         Yuv { w, h, y, u: c.clone(), v: c }
+    }
+
+    /// Instants to sample an exposure from pose `a` to pose `b` at: one per
+    /// [`BLUR_STEP_PX`] that the board moves in the picture (at its middle
+    /// and corners), so a still phone costs one and a sweep is smooth.
+    fn exposure_samples(&self, a: &Pose, b: &Pose) -> usize {
+        let (w, h) = (self.k.width, self.k.height);
+        let moved = [(0.5 * w, 0.5 * h), (0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
+            .into_iter()
+            .filter_map(|(u, v)| {
+                let (_, board) = self.surface.intersect(a, self.k.ray(u, v))?;
+                let p = self.k.project(b.to_cam(board))?;
+                Some((p[0] - u).hypot(p[1] - v))
+            })
+            .fold(0.0, f64::max);
+        ((moved / BLUR_STEP_PX).ceil() as usize).clamp(1, MAX_EXPOSURE_SAMPLES)
     }
 
     /// The board's image through the true camera model (its rays, so the
@@ -281,6 +298,31 @@ impl PhoneCamera {
         .unwrap();
         (img, z)
     }
+}
+
+/// `img` blurred by a disc of diameter `d` px. A wide disc leaves no fine
+/// detail, so it is applied at a reduced scale and scaled back: the same
+/// image at a fraction of the cost.
+fn defocus(img: &Mat, d: f64) -> Mat {
+    let shrink = if d < 6.0 {
+        1
+    } else if d < 12.0 {
+        2
+    } else {
+        4
+    };
+    if shrink == 1 {
+        let mut out = Mat::default();
+        imgproc::filter_2d_def(img, &mut out, -1, &disc(d)).unwrap();
+        return out;
+    }
+    let size = img.size().unwrap();
+    let (mut small, mut blurred, mut out) = (Mat::default(), Mat::default(), Mat::default());
+    let f = 1.0 / f64::from(shrink);
+    imgproc::resize(img, &mut small, Size::new(0, 0), f, f, imgproc::INTER_AREA).unwrap();
+    imgproc::filter_2d_def(&small, &mut blurred, -1, &disc(d * f)).unwrap();
+    imgproc::resize(&blurred, &mut out, size, 0.0, 0.0, imgproc::INTER_LINEAR).unwrap();
+    out
 }
 
 /// A normalised uniform disc of diameter `d` px, its edge pixels weighted
