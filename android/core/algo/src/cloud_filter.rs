@@ -34,10 +34,10 @@ impl Default for CleanCfg {
         // The stripe's noise is ~0.2–0.3 mm at scanning distance: a 0.4 mm
         // voxel averages repeated sweeps without blurring the surface. The
         // detector keeps up to 400 points of a line, 1–2 mm apart on a
-        // large object, and a surface swept once is a few such lines: three
-        // neighbours within 4 mm keep it (the bench's surfaces lose 0.1 %)
-        // and drop specks and short stray traces.
-        CleanCfg { voxel_mm: 0.4, radius_mm: 4.0, min_neighbours: 3 }
+        // large object (more on a steep one), and a brisk sweep leaves its
+        // lines up to ~5 mm apart: three neighbours within 6 mm keep such a
+        // surface swept once, and drop specks and short stray traces.
+        CleanCfg { voxel_mm: 0.4, radius_mm: 6.0, min_neighbours: 3 }
     }
 }
 
@@ -214,15 +214,18 @@ mod tests {
     #[test]
     fn a_surface_swept_once_at_the_detectors_spacing_is_kept_whole() {
         // what a handheld sweep gives on a large object: lines 1.7 mm apart,
-        // their points 1.6 mm apart along them, the outermost line included
-        let mut raw = PointCloud::new(10_000);
-        for l in 0..12 {
-            for i in 0..40 {
-                raw.push([f64::from(i) * 1.6, f64::from(l) * 1.7, -20.0], [90, 90, 90]);
+        // their points 1.6 mm apart along them; a brisk one on a steep
+        // surface: 5 mm and 2.2 mm. The outermost lines included.
+        for (along, across) in [(1.6, 1.7), (2.2, 5.0)] {
+            let mut raw = PointCloud::new(10_000);
+            for l in 0..12 {
+                for i in 0..40 {
+                    raw.push([f64::from(i) * along, f64::from(l) * across, -20.0], [90, 90, 90]);
+                }
             }
+            let (out, stats) = clean(&raw, &CleanCfg::default());
+            assert_eq!(stats.isolated, 0, "{along} × {across} mm: {stats:?}");
+            assert_eq!(out.len(), 480);
         }
-        let (out, stats) = clean(&raw, &CleanCfg::default());
-        assert_eq!(stats.isolated, 0, "{stats:?}");
-        assert_eq!(out.len(), 480);
     }
 }

@@ -18,11 +18,13 @@
 //! board, however much of the line it takes; a frame without such a cluster
 //! says nothing and is left out. A laser moved either way still shows.
 //!
-//! One case a single frame cannot tell apart: no board in the line at all,
-//! and a flat top of the object under it. Its pixels cluster too, on the
-//! far side, as a laser moved away from the camera would. So far-side
-//! clusters beyond [`FAR_LIMIT_MM`] are not taken for the board: a laser
-//! moved that far the other way, or this far, still shows.
+//! One case the offsets alone cannot tell apart: no board in the line at
+//! all, and a flat top of the object under it. Its pixels cluster too, on
+//! the far side, as a laser moved away from the camera would. The engine
+//! therefore hands in only the stripe pixels near the board corners the
+//! frame shows (`stripe::near_corners`): an object hides the corners under
+//! it. As a second guard, far-side clusters beyond [`FAR_LIMIT_MM`] are
+//! not taken for the board.
 
 use std::collections::VecDeque;
 
@@ -253,7 +255,11 @@ mod tests {
             let pose: Pose = (*p).into();
             let px: Vec<[f32; 2]> = f.laser_px.iter().map(|q| [q[0], q[1]]).collect();
             if let Some(s) = crate::stripe::on_board(&px, &k, &pose, None, &BoardSurface::flat(), &vol) {
-                c.observe(&s.footprint_cam_pts, saved);
+                // as the engine does: the stripe near the corners the frame shows
+                let corners: Vec<[f32; 2]> = f.corners.iter().map(|c| [c.u as f32, c.v as f32]).collect();
+                let near = crate::stripe::near_corners(&s.footprint_px, &corners);
+                let pts: Vec<V3> = s.footprint_cam_pts.iter().zip(&near).filter(|&(_, &b)| b).map(|(&p, _)| p).collect();
+                c.observe(&pts, saved);
                 judged += 1;
             }
         }
@@ -292,15 +298,24 @@ mod tests {
     #[test]
     fn an_object_taking_nearly_all_of_the_line_does_not_look_like_a_moved_laser() {
         use crate::bench::scene::Shape;
-        // a 260 mm box on the 288 mm board: a tenth of the line or less is on the board
+        // a 260 mm box on the 288 mm board: a tenth of the line or less is
+        // on the board, and too few of its corners show to judge by (a
+        // smaller box that leaves the board's rows of corners in view is
+        // judged, see a_laser_moved_either_way_shows_with_a_large_object_in_view)
         let huge = || vec![Shape::block_on_board(0.0, 0.0, 260.0, 260.0, 100.0)];
         let (v, _) = replay_at(huge(), 0.0, 380.0);
         assert!(!matches!(v, PlaneVerdict::Off { .. }), "{v:?}");
-        let (v, _) = replay_at(huge(), 4.0, 380.0);
-        assert!(matches!(v, PlaneVerdict::Off { offset_mm } if offset_mm > 2.0), "{v:?}");
         // close in, the line never reaches the board: nothing to judge, no false alarm
         let (v, _) = replay_at(vec![Shape::block_on_board(0.0, 0.0, 240.0, 240.0, 60.0)], 0.0, 250.0);
         assert!(!matches!(v, PlaneVerdict::Off { .. }), "{v:?}");
+        // a low flat object over the whole board: its top lines up like a
+        // board, but hides the board's corners
+        for h in [6.0, 9.0, 12.0, 15.0] {
+            for dist in [300.0, 380.0] {
+                let (v, _) = replay_at(vec![Shape::block_on_board(0.0, 0.0, 300.0, 300.0, h)], 0.0, dist);
+                assert!(!matches!(v, PlaneVerdict::Off { .. }), "{h} mm high at {dist} mm: {v:?}");
+            }
+        }
     }
 
     #[test]

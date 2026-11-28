@@ -781,7 +781,12 @@ impl Engine {
                 && scan_verdict == Some(Ok(()))
                 && let Some(s) = &board_stripe
             {
-                self.plane_check.observe(&s.footprint_cam_pts, (n, d));
+                // only the stripe the board shows its corners around: an
+                // object, however flat, hides the corners under it
+                let corners: Vec<[f32; 2]> = self.tracker.corners.iter().map(|c| [c.x, c.y]).collect();
+                let on_board = stripe::near_corners(&s.footprint_px, &corners);
+                let pts: Vec<V3> = s.footprint_cam_pts.iter().zip(&on_board).filter(|&(_, &b)| b).map(|(&p, _)| p).collect();
+                self.plane_check.observe(&pts, (n, d));
                 self.stop_if_laser_moved();
             }
         }
@@ -1333,6 +1338,7 @@ impl Engine {
                 self.preview.clear();
                 self.cloud_unsaved = false;
                 self.cloud_stale = false;
+                self.save_error = None;
                 self.laser_written = 0;
                 self.gate_stats = GateStats::default();
                 self.scan_on = false;
@@ -1580,6 +1586,10 @@ impl Engine {
             Ok(a) => a,
             Err(e) => return format!("bad photo session request: {e}"),
         };
+        if self.cloud_stale {
+            // closing it would drop its points, or carry them into the new setup's session
+            return "the open scan's points were measured before the setup changed — finish it first".to_string();
+        }
         self.close_photos("replaced");
         let vol = self.volume();
         let info = SessionInfo {

@@ -19,6 +19,8 @@ pub struct BoardStripe {
     /// of them may lie on the object, and the fit then follows the object:
     /// the laser-plane check (`plane_check`) reads these instead.
     pub footprint_cam_pts: Vec<V3>,
+    /// The image pixel of each of `footprint_cam_pts`.
+    pub footprint_px: Vec<[f32; 2]>,
     /// Board frame, mm, on the board surface.
     pub board_pts: Vec<V3>,
     pub fit_a: [f64; 2],
@@ -49,14 +51,16 @@ pub fn on_board(
 ) -> Option<BoardStripe> {
     let mut cam_pts = Vec::with_capacity(pixels.len());
     let mut board_pts = Vec::with_capacity(pixels.len());
-    for &[u, v] in pixels {
-        let (u, v) = (f64::from(u), f64::from(v));
+    let mut footprint_px = Vec::with_capacity(pixels.len());
+    for &[pu, pv] in pixels {
+        let (u, v) = (f64::from(pu), f64::from(pv));
         let row_pose = corr.map_or(*pose, |c| c.pose_at_row(pose, v));
         if let Some((x, b)) = surface.intersect(&row_pose, k.ray(u, v))
             && vol.in_footprint(b)
         {
             cam_pts.push(x);
             board_pts.push(b);
+            footprint_px.push([pu, pv]);
         }
     }
     if board_pts.len() < 2 {
@@ -94,8 +98,36 @@ pub fn on_board(
         plane_rms_mm,
         cam_pts,
         footprint_cam_pts,
+        footprint_px,
         board_pts,
     })
+}
+
+/// How close to a detected board corner (in its image square sizes) a
+/// stripe pixel must be for [`near_corners`] to take it as on the board.
+pub const CORNER_REACH: f32 = 0.4;
+
+/// Which of the stripe `pixels` lie on the board itself, as far as the
+/// image shows: within [`CORNER_REACH`] of a detected ChArUco corner. An
+/// object on the board hides the corners under it, so its pixels are not
+/// taken for the board however flat and low it is; the board's own pixels
+/// near the corners it shows are. The square size is the median distance
+/// from a corner to its nearest neighbour. All false with fewer than two
+/// corners.
+pub fn near_corners(pixels: &[[f32; 2]], corners: &[[f32; 2]]) -> Vec<bool> {
+    let d2 = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2);
+    let mut nearest: Vec<f32> = corners
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &c)| corners.iter().enumerate().filter(|&(j, _)| j != i).map(|(_, &o)| d2(c, o)).min_by(f32::total_cmp))
+        .collect();
+    if nearest.is_empty() {
+        return vec![false; pixels.len()];
+    }
+    let mid = nearest.len() / 2;
+    let (_, square2, _) = nearest.select_nth_unstable_by(mid, f32::total_cmp);
+    let reach2 = CORNER_REACH * CORNER_REACH * *square2;
+    pixels.iter().map(|&p| corners.iter().any(|&c| d2(p, c) <= reach2)).collect()
 }
 
 /// Principal direction of the points' XY (closed-form 2x2 PCA).
@@ -193,5 +225,17 @@ mod tests {
             assert!((dot(n, x) - d).abs() < 1e-9);
             assert!(x[2] > 0.0);
         }
+    }
+
+    #[test]
+    fn pixels_near_shown_corners_count_as_board() {
+        // a 50 px grid of corners with the middle hidden under an object
+        let corners: Vec<[f32; 2]> = (0..6)
+            .flat_map(|i| (0..6).map(move |j| [i as f32 * 50.0, j as f32 * 50.0]))
+            .filter(|c| !(c[0] > 60.0 && c[0] < 190.0 && c[1] > 60.0 && c[1] < 190.0))
+            .collect();
+        let near = near_corners(&[[2.0, 3.0], [25.0, 25.0], [100.0, 104.0], [248.0, 150.0]], &corners);
+        assert_eq!(near, [true, false, false, true]);
+        assert_eq!(near_corners(&[[0.0, 0.0]], &[[0.0, 0.0]]), [false]);
     }
 }
