@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use crate::atomic_file::write_bytes_atomic;
 
 use crate::fusion::FusionCfg;
-use crate::gate::{MotionLimits, ScanGateCfg};
+use crate::gate::ScanGateCfg;
 use crate::geom::{Intrinsics, M3, V3, normalize};
 use crate::keyframe::KeyframeCfg;
 use crate::laser::LaserColor;
@@ -175,9 +175,6 @@ pub struct Config {
     pub keyframes: KeyframeCfg,
     /// Which frames may add points to the scan.
     pub scan_gate: ScanGateCfg,
-    /// How still the camera must be for a view that measures it or the
-    /// board's shape (camera calibration, board-shape fit).
-    pub still_view: MotionLimits,
     /// When a laser-plane fit is good enough to save.
     pub plane_fit: PlaneFitCfg,
     /// When the stripe on the board, while scanning, says the laser moved.
@@ -207,7 +204,6 @@ impl Default for Config {
             camera: CameraCfg::default(),
             keyframes: KeyframeCfg::default(),
             scan_gate: ScanGateCfg::default(),
-            still_view: MotionLimits::STILL,
             plane_fit: PlaneFitCfg::default(),
             plane_check: PlaneCheckCfg::default(),
             fusion: FusionCfg::default(),
@@ -426,8 +422,7 @@ mod tests {
         assert_eq!(cfg.calib_views, 64);
         assert_eq!(cfg.scan_gate, ScanGateCfg::default());
         let cfg: Config = serde_json::from_str(r#"{"scan_gate":{"max_speed_mm_s":60},"plane_fit":{"max_rms_mm":0.8}}"#).unwrap();
-        assert_eq!(cfg.scan_gate.motion.max_speed_mm_s, 60.0);
-        assert_eq!(cfg.still_view, MotionLimits::STILL);
+        assert_eq!(cfg.scan_gate.max_speed_mm_s, 60.0);
         assert_eq!(cfg.scan_gate.min_corners, ScanGateCfg::default().min_corners);
         assert_eq!(cfg.plane_fit.max_rms_mm, 0.8);
     }

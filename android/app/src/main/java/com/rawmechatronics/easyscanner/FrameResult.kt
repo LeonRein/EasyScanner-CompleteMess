@@ -120,11 +120,12 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val CALIB_CELLS_MISSING = 71
         /** The calibration's image grid as `cols + 16 * rows`. */
         const val CALIB_GRID = 72
+        // 73 and 74 belong to the calibration view-speed slots
         /** Markers in view that are not on the configured board: a larger printed board. */
-        const val FOREIGN_MARKERS = 73
+        const val FOREIGN_MARKERS = 75
         /** While scanning: the on-board stripe's median distance (mm) from the saved laser plane; NaN until known. */
-        const val PLANE_CHECK_MM = 74
-        const val LEN = 75
+        const val PLANE_CHECK_MM = 76
+        const val LEN = 77
     }
 
     /** States in [H.GYRO_STATE], mirroring `scan_algo::fusion::GyroState`. */

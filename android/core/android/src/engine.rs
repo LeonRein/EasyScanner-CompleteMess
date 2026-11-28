@@ -501,7 +501,7 @@ impl Engine {
         let t_s = ts_ns as f64 * 1e-9;
         // not the scan verdict: its RMS is computed with the shape in use, so
         // a board laid down with another shape would starve its own re-measurement
-        let view_ok = quality.as_ref().is_some_and(|q| gate.check_view(q, &self.cfg.still_view).is_ok());
+        let view_ok = quality.as_ref().is_some_and(|q| gate.check_view(q).is_ok());
         if let Some(p) = pose_res.as_ref().filter(|_| self.k_ok() && view_ok) {
             self.surface.offer(t_s, || p.surface_view());
         }
@@ -511,12 +511,12 @@ impl Engine {
 
         // ── live intrinsics calibration: every genuinely new, steady view ──
         // (blur and the rolling shutter's shear would go into K)
-        let steady = self.cfg.still_view.check(speed).is_ok();
+        let steady = self.cfg.scan_gate.check_motion(speed).is_ok();
         if self.calib.collecting()
             && let Some(p) = &pose_res
         {
             let msg = if !steady {
-                Some(format!("hold the phone still for a moment — {}/{} views", self.calib.count(), self.calib.target()))
+                Some(format!("hold the phone steadier — {}/{} views", self.calib.count(), self.calib.target()))
             } else {
                 match self.calib.offer(&self.tracker.corners, &self.tracker.ids, (w, hgt), &p.pose) {
                     Capture::Added | Capture::NotNeeded => Some(self.calib_progress()),

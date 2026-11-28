@@ -50,9 +50,8 @@ calibrated; the plane fit's RMS shows how flat it is.
    on, and it does not need to: the camera calibration and the board
    shape work from part of the board.
 3. **Camera**: Start, then move the phone around the board at varied tilts
-   within the focus range, and hold it still for a moment at each one: a
-   view only counts while the phone moves less than about 20 mm/s and
-   4 °/s, because the rolling shutter would otherwise shear the corners into
+   within the focus range, and hold it steady for a moment at each one: a
+   moving phone blurs the corners, and the rolling shutter shears them into
    the calibration. The wizard moves on by itself once it is saved.
    Tilt the phone about 30° to each side: the solve waits until the board was
    seen from the left, the right, above and below, and the panel names the

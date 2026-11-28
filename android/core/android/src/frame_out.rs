@@ -109,13 +109,14 @@ pub mod h {
     /// the frame), and the grid as `cols + 16 * rows`.
     pub const CALIB_CELLS_MISSING: usize = 71;
     pub const CALIB_GRID: usize = 72;
+    // 73 and 74 belong to the calibration view-speed slots
     /// Markers in view that are not on the configured board: a larger
     /// printed board than the settings say.
-    pub const FOREIGN_MARKERS: usize = 73;
+    pub const FOREIGN_MARKERS: usize = 75;
     /// While scanning: the median distance (mm) of the stripe on the board
     /// from the saved laser plane, over the recent frames; NaN until known.
-    pub const PLANE_CHECK_MM: usize = 74;
-    pub const LEN: usize = 75;
+    pub const PLANE_CHECK_MM: usize = 76;
+    pub const LEN: usize = 77;
 }
 
 /// One-shot event bits in `h::EVENTS`.
