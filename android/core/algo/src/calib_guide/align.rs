@@ -20,9 +20,9 @@ pub fn ball(pose: &Pose) -> [f64; 2] {
 /// The camera against one target, in one frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Alignment {
-    /// The aimed point in the picture (px); `None` when it is behind the
-    /// camera or too far off-axis to project.
-    pub aim_px: Option<[f64; 2]>,
+    /// The aimed point in the picture (px), also when it is outside it
+    /// (then only its direction from the centre is meaningful).
+    pub aim_px: [f64; 2],
     /// The patch around the aimed point (px, corners in order), when all
     /// four project.
     pub patch_px: Option<[[f64; 2]; 4]>,
@@ -50,14 +50,14 @@ pub fn align(pose: &Pose, k: &Intrinsics, target: &Target, half_mm: f64, target_
     let aim_cam = pose.to_cam([ax, ay, 0.0]);
     let range_mm = norm(aim_cam);
     let reference = target_range_mm.unwrap_or(range_mm).max(1.0);
-    let aim_px = k.project(aim_cam);
+    let aim_px = guide_pixel(k, aim_cam);
     let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .map(|(sx, sy)| k.project(pose.to_cam([ax + sx * half_mm, ay + sy * half_mm, 0.0])));
     let patch_px = corners.iter().all(Option::is_some).then(|| corners.map(|c| c.unwrap_or_default()));
     let f = 0.5 * (k.fx + k.fy);
     let ring_px = f * half_mm / reference;
     let centre = [0.5 * k.width, 0.5 * k.height];
-    let aim_err = aim_px.map_or(f64::INFINITY, |p| (p[0] - centre[0]).hypot(p[1] - centre[1]) / ring_px);
+    let aim_err = (aim_px[0] - centre[0]).hypot(aim_px[1] - centre[1]) / ring_px;
     let b = ball(pose);
     let tb = target.tilt.ball();
     Alignment {
@@ -70,6 +70,23 @@ pub fn align(pose: &Pose, k: &Intrinsics, target: &Target, half_mm: f64, target_
         ball: b,
         tilt_err: (b[0] - tb[0]).hypot(b[1] - tb[1]),
     }
+}
+
+/// Where the camera-frame point `p` is in the frame, for pointing at it:
+/// through the lens model where that is valid (within about 45° of the
+/// axis), else the pinhole's direction, which far off the axis is still
+/// the right way to turn while the distortion polynomial no longer is;
+/// a point behind the camera lies far out in its direction.
+fn guide_pixel(k: &Intrinsics, p: [f64; 3]) -> [f64; 2] {
+    if p[2] > 1e-6 {
+        let (x, y) = (p[0] / p[2], p[1] / p[2]);
+        if let Some(px) = k.project(p).filter(|_| x * x + y * y <= 1.0) {
+            return px;
+        }
+        return [k.cx + k.fx * x, k.cy + k.fy * y];
+    }
+    let n = p[0].hypot(p[1]).max(1e-9);
+    [k.cx + 10.0 * k.fx * p[0] / n, k.cy + 10.0 * k.fy * p[1] / n]
 }
 
 /// The camera pose that holds `target` exactly: the aimed point on the

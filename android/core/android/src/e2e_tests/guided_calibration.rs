@@ -183,14 +183,25 @@ fn check_k(dir: &std::path::Path, truth: &Intrinsics) -> config::IntrinsicsFile 
     );
     assert!((f.fx / truth.fx - 1.0).abs() < 0.004 && (f.fy / truth.fy - 1.0).abs() < 0.004, "fx {} fy {}", f.fx, f.fy);
     assert!((f.cx - truth.cx).abs() < 6.0 && (f.cy - truth.cy).abs() < 6.0, "cx {} cy {}", f.cx, f.cy);
-    // the distortion, where it matters: the image's corners
+    // the distortion: where the laser line is measured (the middle 80 % of
+    // the picture) to well under a pixel; the picture's very corners, which
+    // the board reaches least often, to a few pixels
     let solved =
         Intrinsics { fx: f.fx, fy: f.fy, cx: f.cx, cy: f.cy, dist: [f.dist[0], f.dist[1], f.dist[2], f.dist[3], f.dist[4]], ..*truth };
-    for (x, y) in [(0.0, 0.0), (1279.0, 0.0), (0.0, 959.0), (1279.0, 959.0), (640.0, 0.0), (0.0, 480.0)] {
+    let off = |x: f64, y: f64| {
         let p = truth.ray(x, y);
         let q = solved.project([p[0] * 200.0, p[1] * 200.0, 200.0]).unwrap();
-        let err = (q[0] - x).hypot(q[1] - y);
-        assert!(err < 2.5, "a ray through ({x}, {y}) lands {err:.2} px off");
+        (q[0] - x).hypot(q[1] - y)
+    };
+    let (w, h) = (truth.width - 1.0, truth.height - 1.0);
+    for (fx, fy) in [(0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9), (0.5, 0.1), (0.1, 0.5), (0.5, 0.5)] {
+        let err = off(fx * w, fy * h);
+        assert!(err < 1.0, "a ray through ({:.0}, {:.0}) lands {err:.2} px off", fx * w, fy * h);
+    }
+    for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+        let err = off(x, y);
+        eprintln!("corner ({x}, {y}): {err:.2} px");
+        assert!(err < 4.0, "a ray through the corner ({x}, {y}) lands {err:.2} px off");
     }
     f
 }

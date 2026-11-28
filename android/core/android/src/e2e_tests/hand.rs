@@ -9,7 +9,7 @@
 
 use scan_algo::geom::{Pose, V3, add, cross, mat_mul, mat_t_vec, mat_vec, norm, rodrigues, scale, sub, transpose};
 
-use crate::frame_out::{calib_fit, calib_phase, h};
+use crate::frame_out::{calib_phase, h};
 
 /// What the calibration's screen shows, read from one frame's header.
 #[derive(Clone, Copy, Debug)]
@@ -24,8 +24,6 @@ pub(super) struct Screen {
     pub ball_target: [f64; 2],
     /// −1 too close, 0 right, 1 too far.
     pub range_hint: f64,
-    /// The [`calib_fit`] bits.
-    pub fit: u32,
 }
 
 impl Screen {
@@ -41,7 +39,6 @@ impl Screen {
             ball: [f(h::CALIB_BALL_X), f(h::CALIB_BALL_Y)],
             ball_target: [f(h::CALIB_BALL_TARGET_X), f(h::CALIB_BALL_TARGET_Y)],
             range_hint: finite(f(h::CALIB_RANGE_HINT)).unwrap_or(0.0),
-            fit: finite(f(h::CALIB_FIT)).map_or(0, |v| v as u32),
         }
     }
 }
@@ -115,9 +112,9 @@ pub(super) struct Hand {
     seen: Vec<(f64, Screen)>,
     /// The target on screen when the person last noticed a change, and since when.
     target: (Option<usize>, f64),
-    /// Where the phone was when the board was last found (orientation,
-    /// position), for finding it again.
-    last_seen_board: Option<([[f64; 3]; 3], V3)>,
+    /// Where the phone was when a pose last fitted (orientation,
+    /// position): the person goes back there when the board is lost.
+    last_good: Option<([[f64; 3]; 3], V3)>,
     rng: u64,
     tremor_phase: [f64; 3],
 }
@@ -134,7 +131,7 @@ impl Hand {
             drift_w: [0.0; 3],
             seen: Vec::new(),
             target: (None, 0.0),
-            last_seen_board: None,
+            last_good: None,
             rng: seed | 1,
             tremor_phase: [0.3 * seed as f64, 1.1 * seed as f64, 2.3 * seed as f64],
         }
@@ -202,17 +199,17 @@ impl Hand {
         if self.target.0 != s.target {
             self.target = (s.target, t);
         }
+        if s.phase == calib_phase::HOLDING {
+            self.last_good = Some((self.r, self.c));
+        }
         // reading a new target, holding while it is green, or nothing to aim at
         if t - self.target.1 < p.read_s || s.phase == calib_phase::HOLDING || s.phase == calib_phase::CAPTURED {
             return ([0.0; 3], [0.0; 3]);
         }
         if s.phase == calib_phase::NO_BOARD {
-            // the board left the picture: the person sees it in the preview
-            // and brings the phone back to where it was found
-            return self.last_seen_board.map_or(([0.0; 3], [0.0; 3]), |(r, c)| self.back_to(r, c));
-        }
-        if s.aim.is_some() {
-            self.last_seen_board = Some((self.r, self.c));
+            // the board is not found: as the panel says, the person goes
+            // back to where it was, at the distance of the poses before
+            return self.last_good.map_or(([0.0; 3], [0.0; 3]), |(r, c)| self.back_to(r, c));
         }
         if s.phase != calib_phase::ALIGNING {
             return ([0.0; 3], [0.0; 3]);
@@ -246,13 +243,13 @@ impl Hand {
         let e_px = [aim[0] - s.centre[0], aim[1] - s.centre[1]];
         // turning about the aimed spot instead of the phone keeps the patch in place
         let pivot = scale(cross(w, [0.0, 0.0, range]), -p.pivot);
-        let mut v = add([p.gain * e_px[0] * mm_per_px, p.gain * e_px[1] * mm_per_px, 0.0], pivot);
-        // distance: closer or farther once the square is in the circle, as
-        // the panel then says in words
-        if s.fit & calib_fit::AIM != 0 {
-            v[2] = 0.4 * p.max_speed_mm_s * s.range_hint;
-        }
-        (limit(v, p.max_speed_mm_s), w)
+        let v = add([p.gain * e_px[0] * mm_per_px, p.gain * e_px[1] * mm_per_px, 0.0], pivot);
+        // distance: the person sees the square larger or smaller than the
+        // circle (and, once it is in the circle, the panel says so in words);
+        // sliding sideways while tilted changes the distance, so this goes on all along
+        let mut v = limit(v, p.max_speed_mm_s);
+        v[2] = 0.6 * p.max_speed_mm_s * s.range_hint;
+        (v, w)
     }
 
     fn gauss(&mut self) -> f64 {
@@ -268,4 +265,31 @@ impl Hand {
 fn limit(v: V3, max: f64) -> V3 {
     let n = norm(v);
     if n > max { scale(v, max / n) } else { v }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scan_algo::calib_guide::{Target, Tilt, target_pose};
+
+    #[test]
+    fn turning_about_the_aimed_spot_keeps_its_distance() {
+        let aim = [180.0, 225.0, 0.0];
+        let start = target_pose(&Target { aim_mm: [aim[0], aim[1]], tilt: Tilt { deg: 0.0, toward_deg: 0.0 } }, 224.0, 0.0);
+        let still = Person { tremor_deg: 0.0, drift_mm_s: 0.0, drift_deg_s: 0.0, lag_s: 0.001, ..Person::CAREFUL };
+        let mut hand = Hand::new(still, start, 1);
+        let w = [0.3, 0.2, 0.0];
+        let v = scale(cross(w, [0.0, 0.0, 224.0]), -1.0);
+        for _ in 0..100 {
+            hand.v = v;
+            hand.w = w;
+            let pose = hand.pose_at(0.0, 0.01);
+            hand.c = pose.camera_position();
+            hand.r = mat_mul(&rodrigues(scale(w, -0.01)), &hand.r);
+        }
+        let pose = Hand::pose_of(&hand.r, hand.c);
+        let d = pose.to_cam(aim);
+        eprintln!("aim in camera after the turn: {d:?}");
+        assert!((norm(d) - 224.0).abs() < 3.0 && d[0].abs() < 5.0 && d[1].abs() < 5.0, "{d:?}");
+    }
 }

@@ -1843,8 +1843,8 @@ fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>)
         o.set(h::CALIB_BALL_RING, if t.tilt.is_square_on() { cfg.square_on_enter } else { cfg.tilt_enter });
     }
     if let Some(a) = g.alignment() {
-        o.set(h::CALIB_AIM_X, a.aim_px.map_or(f64::NAN, |p| p[0]));
-        o.set(h::CALIB_AIM_Y, a.aim_px.map_or(f64::NAN, |p| p[1]));
+        o.set(h::CALIB_AIM_X, a.aim_px[0]);
+        o.set(h::CALIB_AIM_Y, a.aim_px[1]);
         o.set(h::CALIB_RING_PX, a.ring_px);
         o.set(h::CALIB_BALL_X, a.ball[0]);
         o.set(h::CALIB_BALL_Y, a.ball[1]);
