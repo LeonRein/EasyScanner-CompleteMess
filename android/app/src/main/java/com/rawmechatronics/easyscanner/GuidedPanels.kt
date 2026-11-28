@@ -5,7 +5,9 @@ import android.net.Uri
 import com.rawmechatronics.easyscanner.FrameResult.Calib
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.FrameResult.Photo
+import com.rawmechatronics.easyscanner.FrameResult.PlaneAdvice
 import com.rawmechatronics.easyscanner.FrameResult.ScanStop
+import java.text.DecimalFormat
 
 /** The lens as the camera reports it. */
 data class LensState(
@@ -45,7 +47,6 @@ data class GuidedScreen(
     /** A scan session is open (started, maybe paused). */
     val sessionOpen: Boolean,
     /** The laser-plane calibration's own account of its last line or fit. */
-    val planeMessage: String?,
     /** The camera calibration's own account, when it stopped for a reason the user did not give. */
     val calibStopped: String?,
     /** The board shape's fits disagree and it is being measured again. */
@@ -206,7 +207,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             // the guidance: one pose at a time, drawn over the picture and said in words here
             return PanelContent(
                 title = title,
-                instruction = c?.let { calib.instruction(it) } ?: ctx.getString(R.string.instr_calibrate),
+                instruction = c?.let { calib.instruction(it) }
+                    ?: ctx.getString(if (c?.state == Calib.REJECTED) R.string.instr_calibrate_rejected else R.string.instr_calibrate),
                 help = help,
                 progress = c?.let { calib.progress(it) },
                 status = c?.let { calib.status(it) } ?: status,
@@ -276,8 +278,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             instruction = ctx.getString(if (started) R.string.instr_laser_running else R.string.instr_laser),
             help = ctx.getString(R.string.help_laser),
             progress = countProgress(lines, s.f(H.PLANE_TARGET), R.string.laser_progress),
-            // the plane calibration's own account of why a fit is not saved yet
-            notice = s.planeMessage?.takeIf { s.planeActive }?.let { planeAdvice(it) }?.let { Notice(it, Notice.Level.INFO) },
+            // what to change, once a fit over the lines so far was not saved
+            notice = planeAdvice(s.f(H.PLANE_ADVICE).toInt())?.let { Notice(it, Notice.Level.INFO) },
             primary = PanelAction(
                 ctx.getString(
                     when {
@@ -294,15 +296,11 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         )
     }
 
-    /**
-     * The laser calibration's account (engine.rs) in the user's words: only
-     * what asks for something; the line count is in the progress already.
-     */
-    private fun planeAdvice(msg: String): String? = when {
-        msg.startsWith("laser lines: ") || msg.startsWith("SAVED") -> null
-        "inliers" in msg -> ctx.getString(R.string.laser_not_flat)
-        "higher and lower" in msg || "height and tilt" in msg -> ctx.getString(R.string.laser_need_tilt)
-        else -> msg.replaceFirstChar { it.uppercase() }
+    /** The laser calibration's advice ([H.PLANE_ADVICE]) in the user's words. */
+    private fun planeAdvice(advice: Int): String? = when (advice) {
+        PlaneAdvice.NEED_TILT -> ctx.getString(R.string.laser_need_tilt)
+        PlaneAdvice.NOT_FLAT -> ctx.getString(R.string.laser_not_flat)
+        else -> null
     }
 
     private fun scan(s: GuidedScreen): PanelContent {
@@ -328,7 +326,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val calibrateLaser = PanelAction(ctx.getString(R.string.act_calibrate_laser)) { actions.openStep(Step.LASER) }
         val instruction = when {
             !s.sessionOpen -> ctx.getString(R.string.instr_scan_place)
-            s.settings.photos.withScan -> ctx.getString(R.string.instr_scan) + " " + ctx.getString(R.string.instr_scan_photos)
+            !s.scanOn -> ctx.getString(R.string.instr_scan_paused)
             else -> ctx.getString(R.string.instr_scan)
         }
         return PanelContent(
@@ -343,6 +341,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                     ctx.resources.getQuantityString(R.plurals.photos, s.f(H.PHOTO_COUNT).toInt(), s.f(H.PHOTO_COUNT).toInt()),
                     text.photoState(photoState),
                 ) else null,
+                // the photo tip goes with the photos' own line
+                if (photos && s.scanOn) ctx.getString(R.string.instr_scan_photos) else null,
             ).joinToString("\n"),
             // the numbers behind the checks, for whoever wants them
             detail = listOfNotNull(r?.let { text.planeCheck(it, s.scanOn) }, r?.let { text.surface(it) }, text.motion(s.motion))
@@ -390,7 +390,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
 
     private fun boardName(board: AppSettings.Board) =
         AppSettings.BOARD_PRESETS.firstOrNull { it.board == board }?.label
-            ?: ctx.getString(R.string.board_custom, board.squaresX, board.squaresY, board.squareMm)
+            ?: ctx.getString(R.string.board_custom, board.squaresX, board.squaresY, DecimalFormat("0.##").format(board.squareMm))
 
     companion object {
         /** The steps the step list and the step bar show, in order. */

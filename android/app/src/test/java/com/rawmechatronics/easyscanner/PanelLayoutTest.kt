@@ -80,7 +80,10 @@ abstract class PanelLayoutTest(
         length = H.LEN
     }
 
-    private val board = arrayOf(H.DETECTED to 1f, H.N_CORNERS to 42f, H.N_MARKERS to 24f, H.FOREIGN_MARKERS to 0f, H.CAM_Z to -262f)
+    private val board = arrayOf(
+        H.DETECTED to 1f, H.N_CORNERS to 42f, H.N_MARKERS to 24f, H.FOREIGN_MARKERS to 0f, H.CAM_Z to -262f,
+        H.SURFACE_STATE to Surface.VERIFIED.toFloat(), H.SURFACE_PV_MM to 0.8f,
+    )
 
     private fun screen(step: Step, readiness: Readiness, frame: FrameResult?, motion: State = State.FULL) = GuidedScreen(
         step = step,
@@ -94,7 +97,6 @@ abstract class PanelLayoutTest(
         planeActive = false,
         scanOn = false,
         sessionOpen = false,
-        planeMessage = null,
         calibStopped = null,
         result = SavedResult(""),
     )
@@ -186,7 +188,17 @@ abstract class PanelLayoutTest(
     fun laserRunning() = check(
         "laser-running",
         screen(Step.LASER, ready.copy(planeReady = false), frame(*board, H.PLANE_LINES to 5f, H.PLANE_TARGET to 12f))
-            .copy(planeActive = true, planeMessage = "5 lines — change the phone's height and tilt between holds"),
+            .copy(planeActive = true),
+    )
+
+    @Test
+    fun laserNeedsMoreTilt() = check(
+        "laser-need-tilt",
+        screen(
+            Step.LASER,
+            ready.copy(planeReady = false),
+            frame(*board, H.PLANE_LINES to 12f, H.PLANE_TARGET to 12f, H.PLANE_ADVICE to FrameResult.PlaneAdvice.NEED_TILT.toFloat()),
+        ).copy(planeActive = true),
     )
 
     @Test
@@ -423,6 +435,6 @@ abstract class PanelLayoutTest(
 @Config(sdk = [34], qualifiers = "w410dp-h838dp-port-xxhdpi")
 class Pixel10ProPanelLayoutTest : PanelLayoutTest("pixel10pro", 410, 838, whole = true)
 
-/** A small phone with three-button navigation. */
-@Config(sdk = [34], qualifiers = "w360dp-h568dp-port-xhdpi")
-class SmallPhonePanelLayoutTest : PanelLayoutTest("small", 360, 568, whole = false)
+/** A small phone (360 × 640 dp, docs/workflow.md P6) below its status bar and three-button navigation bar. */
+@Config(sdk = [34], qualifiers = "w360dp-h592dp-port-xhdpi")
+class SmallPhonePanelLayoutTest : PanelLayoutTest("small", 360, 592, whole = false)

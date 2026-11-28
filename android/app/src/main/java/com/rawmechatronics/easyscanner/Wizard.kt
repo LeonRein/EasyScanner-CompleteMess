@@ -120,6 +120,15 @@ class Wizard {
         update(r)
     }
 
+    /**
+     * Back from expert mode: the flow picks up at the first open step, not
+     * at a step that was being redone before; a finished scan's result stays.
+     */
+    fun resume(r: Readiness) {
+        redoing = false
+        update(r)
+    }
+
     /** The scan is finished and saved. */
     fun finished() {
         step = Step.DONE

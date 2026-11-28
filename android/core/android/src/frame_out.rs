@@ -119,35 +119,37 @@ pub mod h {
     /// While scanning: the median distance (mm) of the stripe on the board
     /// from the saved laser plane, over the recent frames; NaN until known.
     pub const PLANE_CHECK_MM: usize = 76;
+    /// While the laser plane calibration runs: what to change, a `plane_advice` value.
+    pub const PLANE_ADVICE: usize = 77;
     /// While calibrating: the corners of this frame sharp enough to count.
-    pub const CALIB_SHARP_CORNERS: usize = 77;
+    pub const CALIB_SHARP_CORNERS: usize = 78;
     /// How far the hold on the current target has come, 0–1.
-    pub const CALIB_HOLD: usize = 78;
+    pub const CALIB_HOLD: usize = 79;
     /// Which way the distance is off: −1 too close, 0 right, 1 too far.
-    pub const CALIB_RANGE_HINT: usize = 79;
+    pub const CALIB_RANGE_HINT: usize = 80;
     /// The aimed point of the board in the frame (px; NaN when it does not
     /// project), and the radius of the ring it belongs in, centred in the
     /// frame (px).
-    pub const CALIB_AIM_X: usize = 80;
-    pub const CALIB_AIM_Y: usize = 81;
-    pub const CALIB_RING_PX: usize = 82;
+    pub const CALIB_AIM_X: usize = 81;
+    pub const CALIB_AIM_Y: usize = 82;
+    pub const CALIB_RING_PX: usize = 83;
     /// The tilt ball now and its target, in the frame's axes (sin of the
     /// tilt; `calib_guide::ball`), and the radius of the target ring.
-    pub const CALIB_BALL_X: usize = 83;
-    pub const CALIB_BALL_Y: usize = 84;
-    pub const CALIB_BALL_TARGET_X: usize = 85;
-    pub const CALIB_BALL_TARGET_Y: usize = 86;
-    pub const CALIB_BALL_RING: usize = 87;
+    pub const CALIB_BALL_X: usize = 84;
+    pub const CALIB_BALL_Y: usize = 85;
+    pub const CALIB_BALL_TARGET_X: usize = 86;
+    pub const CALIB_BALL_TARGET_Y: usize = 87;
+    pub const CALIB_BALL_RING: usize = 88;
     /// The current target's tilt (degrees) and the side of the phone it
     /// lowers, in the frame's axes (degrees, 0 = +x, 90 = +y).
-    pub const CALIB_TILT_DEG: usize = 88;
-    pub const CALIB_TILT_TOWARD_DEG: usize = 89;
+    pub const CALIB_TILT_DEG: usize = 89;
+    pub const CALIB_TILT_TOWARD_DEG: usize = 90;
     /// The distance the first view set (mm from the aimed point; NaN before).
-    pub const CALIB_RANGE_MM: usize = 90;
+    pub const CALIB_RANGE_MM: usize = 91;
     /// Why the targets added since were needed: the rejection code of the
     /// last solve (`calib::Rejection::code`), 0 when none was rejected.
-    pub const CALIB_RETRY_REASON: usize = 91;
-    pub const LEN: usize = 92;
+    pub const CALIB_RETRY_REASON: usize = 92;
+    pub const LEN: usize = 93;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -157,8 +159,11 @@ pub mod ev {
     pub const PLANE_SAVED: u32 = 4;
     /// take a photo keyframe now (the app requests a still)
     pub const PHOTO_DUE: u32 = 8;
+    /// a saved calibration became this session's (`cmd::ADOPT_SAVED`):
+    /// like `INTRINSICS_SAVED`, what was measured through the old one is redone
+    pub const CALIBRATION_ADOPTED: u32 = 16;
     /// a calibration view was taken (the app confirms it with a haptic)
-    pub const CALIB_CAPTURED: u32 = 16;
+    pub const CALIB_CAPTURED: u32 = 32;
 }
 
 /// Values of `h::CALIB_PHASE`.
@@ -212,8 +217,21 @@ pub mod scan_stop {
     /// The stripe on the board left the saved laser plane: the laser moved.
     pub const LASER_MOVED: f64 = 3.0;
     /// The board, camera, lens focus, camera calibration or laser plane
-    /// changed: the cloud so far was measured through the old setup.
+    /// changed: the cloud so far was measured through the old setup, and
+    /// went into the session's files.
     pub const SETUP_CHANGED: f64 = 4.0;
+    /// As `SETUP_CHANGED`, with no session open: the points were dropped.
+    pub const SETUP_DISCARDED: f64 = 5.0;
+}
+
+/// Values of `h::PLANE_ADVICE`.
+pub mod plane_advice {
+    /// Collecting, or nothing tried yet.
+    pub const NONE: f64 = 0.0;
+    /// The last fit was too uncertain: the lines need more height and tilt between them.
+    pub const NEED_TILT: f64 = 1.0;
+    /// The lines do not lie on one plane: something other than the empty board is in the stripe.
+    pub const NOT_FLAT: f64 = 2.0;
 }
 
 /// Values of `h::PHOTO_STATE`.

@@ -133,30 +133,32 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val FOREIGN_MARKERS = 75
         /** While scanning: the on-board stripe's median distance (mm) from the saved laser plane; NaN until known. */
         const val PLANE_CHECK_MM = 76
+        /** While the laser plane calibration runs: what to change, a [PlaneAdvice] value. */
+        const val PLANE_ADVICE = 77
         /** While calibrating: the corners of this frame sharp enough to count. */
-        const val CALIB_SHARP_CORNERS = 77
+        const val CALIB_SHARP_CORNERS = 78
         /** How far the hold on the current target has come, 0–1. */
-        const val CALIB_HOLD = 78
+        const val CALIB_HOLD = 79
         /** Which way the distance is off: −1 too close, 0 right, 1 too far. */
-        const val CALIB_RANGE_HINT = 79
+        const val CALIB_RANGE_HINT = 80
         /** The aimed point of the board in the frame (px, NaN when it does not project), and the radius of its ring, centred in the frame. */
-        const val CALIB_AIM_X = 80
-        const val CALIB_AIM_Y = 81
-        const val CALIB_RING_PX = 82
+        const val CALIB_AIM_X = 81
+        const val CALIB_AIM_Y = 82
+        const val CALIB_RING_PX = 83
         /** The tilt ball now and its target, in the frame's axes (sin of the tilt), and the target ring's radius. */
-        const val CALIB_BALL_X = 83
-        const val CALIB_BALL_Y = 84
-        const val CALIB_BALL_TARGET_X = 85
-        const val CALIB_BALL_TARGET_Y = 86
-        const val CALIB_BALL_RING = 87
+        const val CALIB_BALL_X = 84
+        const val CALIB_BALL_Y = 85
+        const val CALIB_BALL_TARGET_X = 86
+        const val CALIB_BALL_TARGET_Y = 87
+        const val CALIB_BALL_RING = 88
         /** The current target's tilt (degrees) and the side of the phone it lowers, in the frame's axes (degrees, 0 = +x, 90 = +y). */
-        const val CALIB_TILT_DEG = 88
-        const val CALIB_TILT_TOWARD_DEG = 89
+        const val CALIB_TILT_DEG = 89
+        const val CALIB_TILT_TOWARD_DEG = 90
         /** The distance the first view set (mm); NaN before. */
-        const val CALIB_RANGE_MM = 90
+        const val CALIB_RANGE_MM = 91
         /** Why the targets added since were needed: the last rejection's [Calib] reason, 0 when none. */
-        const val CALIB_RETRY_REASON = 91
-        const val LEN = 92
+        const val CALIB_RETRY_REASON = 92
+        const val LEN = 93
     }
 
     /** States in [H.GYRO_STATE], mirroring `scan_algo::fusion::GyroState`. */
@@ -220,8 +222,19 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val INTRINSICS_SAVED = 2
         const val PLANE_SAVED = 4
         const val PHOTO_DUE = 8
+        /** A saved calibration became the session's (expert "Use saved"). */
+        const val CALIBRATION_ADOPTED = 16
         /** A calibration view was taken. */
-        const val CALIB_CAPTURED = 16
+        const val CALIB_CAPTURED = 32
+    }
+
+    /** Values of [H.PLANE_ADVICE], mirroring `frame_out::plane_advice`. */
+    object PlaneAdvice {
+        const val NONE = 0
+        /** The last fit was too uncertain: more height and tilt between the lines. */
+        const val NEED_TILT = 1
+        /** The lines do not lie on one plane: something other than the empty board is in the stripe. */
+        const val NOT_FLAT = 2
     }
 
     /** Values of [H.CALIB_PHASE], mirroring `frame_out::calib_phase`. */
@@ -295,6 +308,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val LASER_MOVED = 3
         /** The board, camera, focus, camera calibration or laser plane changed. */
         const val SETUP_CHANGED = 4
+        /** As [SETUP_CHANGED], with no session open: the points were discarded. */
+        const val SETUP_DISCARDED = 5
     }
 
     /** Calibration states in [H.CALIB_STATE], mirroring `calib::CalibState`. */

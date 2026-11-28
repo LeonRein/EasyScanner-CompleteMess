@@ -95,6 +95,7 @@
     <string name="instr_focus_fixed">This camera has no adjustable focus: nothing to lock.</string>
     <string name="scan_laser_moved_notice">The laser line left its calibration. If the laser moved, calibrate it again: that ends and saves this scan.</string>
     <string name="act_calibrate_laser">Calibrate the laser again</string>
+    <string name="scan_stopped_setup_discarded">The scan ended: the board, camera, focus or a calibration changed. Its points were measured with the old setup and were discarded; start a new scan.</string>
     <string name="scan_stopped_setup_changed">The scan ended: the board, camera, focus or a calibration changed. Its points were saved with the session; start a new scan.</string>
     <string name="camera_failed">The camera stopped (%1$s). It is opened again as soon as it is available.</string>
     <string name="act_adopt_saved">Use the saved calibration</string>
@@ -175,7 +176,7 @@
     <string name="laser_progress">%1$d of %2$d lines</string>
 
     <string name="title_scan">Scan the object</string>
-    <string name="instr_scan">Sweep the laser over the object and walk slowly around it. Keep part of the board in view.</string>
+    <string name="instr_scan">Sweep the laser over the object and walk slowly around it, with part of the board in view.</string>
     <string name="instr_scan_photos">Hold still now and then for a photo.</string>
     <string name="help_scan">Press Start, then sweep the laser line over the object while you walk slowly around it; the board must stay in the picture. Pause stops collecting points, Finish saves the scan to Download/EasyScanner.\n\nWith photos on, the app takes a sharp photo whenever you hold still for a moment; together with the points they make a session for photogrammetry.</string>
     <string name="scan_points">%1$s points</string>
@@ -263,4 +264,6 @@
     <string name="laser_not_flat">The lines do not lie on one plane. Keep the board empty and vary the tilt, or tap Save now.</string>
     <string name="check_laser">Laser</string>
     <string name="check_motion">Motion</string>
+    <string name="instr_calibrate_rejected">Not saved yet. Do what the note below says.</string>
+    <string name="instr_scan_paused">Paused. Resume to scan on, or Finish to save the scan.</string>
 </resources>

@@ -83,9 +83,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private var calibActive = false
     private var planeActive = false
     private var scanOn = false
+    /** Whether the panel shows expert mode, to notice leaving it. */
+    private var shownExpert = false
+    /** The scan stop reason of the latest frame: a note is shown when one first appears. */
+    private var stopReasonShown = ScanStop.NONE
 
-    /** The open photo session's directory (set on the UI thread, read on the still thread). */
-    /** Back while a scan session is open asks first instead of leaving it behind. */
     /** Back in the guided flow goes to the previous step before it leaves the app. */
     private val stepBack = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -93,9 +95,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             renderWizard()
         }
     }
+
+    /** Back while a scan session is open asks first instead of leaving it behind. */
     private val leaveScanGuard = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = confirmLeaveScan()
     }
+
+    /** The open photo session's directory (set on the UI thread, read on the still thread). */
     @Volatile private var photoDir: File? = null
         set(value) {
             field = value
@@ -361,6 +367,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 }
             }
         }
+        if (r.events() and Ev.CALIBRATION_ADOPTED != 0) {
+            // as for a solve: the shape so far was seen through the old calibration
+            main.post { session.newCalibration() }
+        }
         val saved = r.events() and (Ev.INTRINSICS_SAVED or Ev.PLANE_SAVED)
         if (saved != 0) {
             val rms = r[if (saved and Ev.INTRINSICS_SAVED != 0) H.CALIB_RMS else H.PLANE_RMS]
@@ -487,8 +497,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             // its files are kept: hand them to Download right away rather than at the next start
             dir?.let { exportClosed(it, stopReasonText(stopReason)) }
         }
+        // a cloud dropped while paused ends no running scan, but its points are gone all the same
+        val discarded = stopReason == ScanStop.SETUP_DISCARDED && stopReasonShown != ScanStop.SETUP_DISCARDED
+        stopReasonShown = stopReason
+        if (!closedByCore && (scanOn && !newScan || discarded)) stopReasonText(stopReason)?.let { showNote(it) }
         if (newCalib != calibActive || newPlane != planeActive || newScan != scanOn) {
-            if (scanOn && !newScan && !closedByCore) stopReasonText(stopReason)?.let { showNote(it) }
             calibActive = newCalib
             planeActive = newPlane
             scanOn = newScan
@@ -592,6 +605,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** Guided steps or the expert mode toggle, and the debug overlay, as the settings say. */
     private fun applyInterface() {
         val e = expert
+        if (shownExpert && !e) wizard.resume(currentReadiness())
+        shownExpert = e
         b.modes.showIf(e)
         b.hud.showIf(settings?.debugOverlay == true)
         if (e) {
@@ -795,7 +810,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         planeActive = planeActive,
         scanOn = scanOn,
         sessionOpen = photoDir != null,
-        planeMessage = messages.optString("plane", "").ifEmpty { null },
         // engine.rs: a calibration the core ended by itself (the setup changed under it)
         calibStopped = messages.optString("calib", "").takeIf { it.startsWith("camera calibration stopped") },
         // engine.rs surface_settled: a fit that disagreed, measured again
@@ -930,6 +944,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         ScanStop.BOARD_MOVED -> getString(R.string.scan_stopped_board_moved)
         ScanStop.LASER_MOVED -> getString(R.string.scan_stopped_laser_moved)
         ScanStop.SETUP_CHANGED -> getString(R.string.scan_stopped_setup_changed)
+        ScanStop.SETUP_DISCARDED -> getString(R.string.scan_stopped_setup_discarded)
         else -> null
     }
 
