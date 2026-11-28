@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use opencv::core::{CV_8UC1, Mat};
 use scan_algo::atomic_file::write_atomic;
+use scan_algo::calib_coverage::{ImageGrid, ViewSide};
 use scan_algo::cloud::PointCloud;
 use scan_algo::config::{self, Config, IntrinsicsFile, SavedPlane};
 use scan_algo::focus::laplacian_variance;
@@ -317,7 +318,7 @@ impl Engine {
         self.close_photos(why);
         self.plane_cal.reset();
         self.plane_solved_at = 0;
-        self.surface.restart_views();
+        self.surface.camera_changed();
     }
 
     /// The laser plane, when it was fitted with the current camera model and
@@ -514,11 +515,10 @@ impl Engine {
         if self.calib.collecting()
             && let Some(p) = &pose_res
         {
-            let side = self.calib.side(&p.pose, &self.cfg.board);
             let msg = if !steady {
                 Some(format!("hold the phone still for a moment — {}/{} views", self.calib.count(), self.calib.target()))
             } else {
-                match self.calib.offer(&self.tracker.corners, &self.tracker.ids, (w, hgt), side) {
+                match self.calib.offer(&self.tracker.corners, &self.tracker.ids, (w, hgt), &p.pose) {
                     Capture::Added | Capture::NotNeeded => Some(self.calib_progress()),
                     _ => None,
                 }
@@ -707,12 +707,12 @@ impl Engine {
     fn calib_progress(&self) -> String {
         let c = &self.calib;
         let (n, t) = (c.count(), c.target());
-        let missing = c.missing();
+        let tilted: Vec<String> = ViewSide::TILTED.iter().map(|&s| format!("{s} {}/{}", c.side_count(s), c.per_side())).collect();
+        let coverage = format!("tilted from {}; {} of {} image cells unseen", tilted.join(", "), c.missing_cells().len(), ImageGrid::CELLS);
         if n < t {
-            format!("collecting {n}/{t} — move the phone around the board")
-        } else if !missing.is_empty() && !c.exhausted() {
-            let sides: Vec<String> = missing.sides().map(|s| s.to_string()).collect();
-            format!("{n} views — still missing views tilted from: {}", sides.join(", "))
+            format!("collecting {n}/{t} — {coverage}")
+        } else if !(c.missing().is_empty() && c.missing_cells().is_empty()) && !c.exhausted() {
+            format!("{n} views — still missing views: {coverage}")
         } else {
             format!("{n} views — {} more before the next try", c.views_to_go())
         }
@@ -787,6 +787,7 @@ impl Engine {
             Verdict::Undetermined => return,
             Verdict::Inconsistent { rms_px } => format!("board shape: views disagree ({rms_px:.2} px) — measuring again"),
             Verdict::First => format!("board shape measured: {pv:.1} mm off flat"),
+            Verdict::StandIn => format!("board shape from the calibration ({pv:.1} mm off flat) — measuring it again through the new K"),
             Verdict::Confirmed { refined: false, .. } => {
                 if self.msgs.surface.starts_with("board shape verified") {
                     return;
@@ -942,6 +943,10 @@ impl Engine {
         o.set(h::CALIB_REJECTION, self.calib.rejection().map_or(0.0, |r| f64::from(r.code())));
         o.set(h::CALIB_MISSING_SIDES, f64::from(self.calib.missing().bits()));
         o.set(h::CALIB_EXHAUSTED, self.calib.exhausted() as u8 as f64);
+        o.set(h::CALIB_SIDE_VIEWS, f64::from(self.calib.side_counts()));
+        o.set(h::CALIB_SIDE_NEED, self.calib.per_side() as f64);
+        o.set(h::CALIB_CELLS_MISSING, f64::from(self.calib.missing_cells().bits()));
+        o.set(h::CALIB_GRID, (ImageGrid::COLS + 16 * ImageGrid::ROWS) as f64);
         o.set(h::PLANE_ACTIVE, self.plane_active as u8 as f64);
         o.set(h::PLANE_LINES, self.plane_cal.n_lines() as f64);
         o.set(h::PLANE_TARGET, self.plane_cal.min_lines as f64);
@@ -1042,16 +1047,13 @@ impl Engine {
             }
             cmd::CALIB_CAPTURE => match self.track.latest().map(|p| p.pose) {
                 // the newest frame's pose, which the newest corners belong to
-                Some(pose) if !solving => {
-                    let side = self.calib.side(&pose, &self.cfg.board);
-                    match self.calib.offer(&self.tracker.corners, &self.tracker.ids, self.last_wh, side) {
-                        Capture::Added => format!("captured {}/{}", self.calib.count(), self.calib.target()),
-                        Capture::NotCollecting => "start the calibration first".to_string(),
-                        Capture::Full => "the set is full — reset and start over".to_string(),
-                        Capture::NotNeeded => "view not needed — tilt the phone to the missing sides".to_string(),
-                        Capture::TooFewCorners | Capture::Duplicate => "view rejected (too few corners or a near-duplicate)".to_string(),
-                    }
-                }
+                Some(pose) if !solving => match self.calib.offer(&self.tracker.corners, &self.tracker.ids, self.last_wh, &pose) {
+                    Capture::Added => format!("captured {}/{}", self.calib.count(), self.calib.target()),
+                    Capture::NotCollecting => "start the calibration first".to_string(),
+                    Capture::Full => "the set is full — reset and start over".to_string(),
+                    Capture::NotNeeded => "view not needed — tilt the phone to the missing sides".to_string(),
+                    Capture::TooFewCorners | Capture::Duplicate => "view rejected (too few corners or a near-duplicate)".to_string(),
+                },
                 _ => "no board to capture".to_string(),
             },
             cmd::CALIB_RESET => {

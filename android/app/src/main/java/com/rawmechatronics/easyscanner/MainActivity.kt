@@ -82,6 +82,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     /** The open photo session's directory (set on the UI thread, read on the still thread). */
     /** Back while a scan session is open asks first instead of leaving it behind. */
+    /** Back in the guided flow goes to the previous step before it leaves the app. */
+    private val stepBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            wizard.back(currentReadiness())
+            renderWizard()
+        }
+    }
     private val leaveScanGuard = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = confirmLeaveScan()
     }
@@ -98,7 +105,15 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private var photoSerial = 0
 
     private val wizard = Wizard()
-    private var readiness = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, planeReady = false)
+    /** The board ([AppSettings.Board.key]) the user confirmed in view since the app started. */
+    private var confirmedBoard: String? = null
+    /**
+     * The board's shape was measured through the camera calibration in use
+     * since the board was confirmed. Latched: a fit that doubts the shape
+     * later (the board may have moved) must not pull a running scan back.
+     */
+    private var shapeMeasured = false
+    private var readiness = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, shapeMeasured = false, planeReady = false)
     private lateinit var panel: PanelView
     private lateinit var calibPanel: CameraCalibrationPanel
     /** The last copy to Download, for the Saved step, and the session it is of. */
@@ -150,7 +165,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
+        // the last one added goes first: an open scan asks before anything else
+        onBackPressedDispatcher.addCallback(this, stepBack)
         onBackPressedDispatcher.addCallback(this, leaveScanGuard)
+        // the confirmation lived in the settings once; it is per app start now
+        prefs().edit().remove(LEGACY_BOARD_CONFIRMED).apply()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mgr = getSystemService(CameraManager::class.java)
         processor = FrameProcessor(filesDir.absolutePath, this)
@@ -325,8 +344,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             }
         }
         val saved = r.events() and (Ev.INTRINSICS_SAVED or Ev.PLANE_SAVED)
+        if (saved and Ev.INTRINSICS_SAVED != 0) {
+            // the shape so far was seen through the old calibration: the core measures it again
+            main.post { shapeMeasured = false }
+        }
         if (saved != 0) {
-            val rms = r[H.CALIB_RMS]
+            val rms = r[if (saved and Ev.INTRINSICS_SAVED != 0) H.CALIB_RMS else H.PLANE_RMS]
             main.post {
                 // a calibration step is complete: say so, as the guided flow moves on to the next step
                 showNote(savedNote(saved, rms))
@@ -342,13 +365,17 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
     }
 
-    /** What a calibration that was just saved ([events] bits) means, and what comes next. */
+    /**
+     * What a calibration that was just saved ([events] bits) means, and what
+     * comes next; [rms] is its error, in px for the camera, in mm for the laser.
+     */
     private fun savedNote(events: Int, rms: Float): String {
         val camera = events and Ev.INTRINSICS_SAVED != 0
-        val what = if (camera) {
-            if (rms.isNaN()) getString(R.string.note_camera_saved) else getString(R.string.note_camera_saved_rms, rms)
-        } else {
-            getString(R.string.note_laser_saved)
+        val what = when {
+            camera && rms.isNaN() -> getString(R.string.note_camera_saved)
+            camera -> getString(R.string.note_camera_saved_rms, rms)
+            rms.isNaN() -> getString(R.string.note_laser_saved)
+            else -> getString(R.string.note_laser_saved_rms, rms)
         }
         val next = when {
             expert -> null
@@ -469,7 +496,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             Mode.VIEW -> false
         }
         if (!running) return null
-        if (!r.flag(H.DETECTED)) return getString(R.string.stall_no_board)
+        // with a locked lens, a board out of sight is mostly a board out of
+        // focus: the phone left the distance the focus was locked at
+        val locked = if (st.manualFocus && info?.manualFocus == true) focusText(st.focusDiopters) else null
+        if (!r.flag(H.DETECTED)) {
+            return locked?.let { getString(R.string.stall_no_board_locked, it) } ?: getString(R.string.stall_no_board)
+        }
+        if (locked != null && r[H.FOCUS_PCT] < BLURRED_FOCUS_PCT) return getString(R.string.stall_blurred, locked)
         if (mode == Mode.CAMERA) return null
         when (r[H.LASER_STATE].toInt()) {
             FrameResult.Laser.OFF -> return getString(R.string.stall_laser_off)
@@ -548,7 +581,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     /** The bottom panel: the guided step, or the expert mode's tools. */
     private fun renderPanel() {
-        if (expert) panel.render(expertPanel()) else renderWizard()
+        if (expert) {
+            stepBack.isEnabled = false
+            panel.render(expertPanel())
+        } else {
+            renderWizard()
+        }
     }
 
     /** A short note at the bottom of the screen, above the actions. */
@@ -673,10 +711,17 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private fun readinessOf(r: FrameResult): Readiness {
         val st = settings
+        val boardConfirmed = st != null && confirmedBoard == st.board.key
+        val calibrated = r.flag(H.K_OK)
+        val surface = r[H.SURFACE_STATE].toInt()
+        if (boardConfirmed && calibrated && (surface == FrameResult.Surface.VERIFIED || surface == FrameResult.Surface.REPLACED)) {
+            shapeMeasured = true
+        }
         return Readiness(
-            boardConfirmed = st != null && st.boardConfirmed == st.board.key,
+            boardConfirmed = boardConfirmed,
             focusLocked = info?.manualFocus != true || st?.manualFocus == true,
-            calibrated = r.flag(H.K_OK),
+            calibrated = calibrated,
+            shapeMeasured = shapeMeasured,
             planeReady = r.flag(H.PLANE_OK),
         )
     }
@@ -690,7 +735,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         Step.CAMERA -> Mode.CAMERA
         Step.LASER -> Mode.LASER
         Step.SCAN -> Mode.SCAN
-        Step.BOARD, Step.FOCUS, Step.DONE -> Mode.VIEW
+        Step.BOARD, Step.FOCUS, Step.SHAPE, Step.DONE -> Mode.VIEW
     }
 
     private fun openStep(s: Step) {
@@ -706,6 +751,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         Step.BOARD -> R.string.step_board
         Step.FOCUS -> R.string.step_focus
         Step.CAMERA -> R.string.step_camera
+        Step.SHAPE -> R.string.step_shape
         Step.LASER -> R.string.step_laser
         Step.SCAN, Step.DONE -> R.string.step_scan
     }
@@ -735,6 +781,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val rd = r?.let { readinessOf(it) } ?: readiness
         readiness = rd
         val step = wizard.update(rd)
+        stepBack.isEnabled = step != Step.BOARD && step != Step.DONE
         if (modeFor(step) != mode) {
             // setMode renders the panel itself, from a newer frame than r
             setMode(modeFor(step), keepSession = true)
@@ -798,6 +845,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                         d?.let { lockFocus(it) }
                     },
                     secondary = when {
+                        // unlocking drops the calibrations taken at this focus: ask first
+                        st.manualFocus && !kFocus.isNaN() -> destructive(R.string.act_focus_auto, R.string.confirm_focus_auto) { unlockFocus() }
                         st.manualFocus -> PanelAction(getString(R.string.act_focus_auto)) { unlockFocus() }
                         !kFocus.isNaN() -> PanelAction(getString(R.string.act_focus_calibrated)) { lockFocus(kFocus) }
                         else -> null
@@ -809,12 +858,25 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 val send: (Cmd) -> Unit = { processor.command(it) }
                 PanelContent(
                     title = getString(R.string.title_camera),
-                    instruction = getString(R.string.instr_camera),
+                    instruction = if (st.manualFocus) getString(R.string.instr_camera_at, focusText(st.focusDiopters))
+                    else getString(R.string.instr_camera),
                     help = getString(R.string.help_camera),
                     progress = s?.let { calibPanel.progress(it) },
                     notice = s?.let { calibPanel.notice(it) },
                     primary = s?.let { calibPanel.primary(it, send) } ?: startPauseAction(false) { send(Cmd.CALIB_START) },
                     overflow = listOfNotNull(s?.let { calibPanel.reset(it, send) }),
+                )
+            }
+            Step.SHAPE -> {
+                val (views, needed) = (f(H.SURFACE_VIEWS), f(H.SURFACE_VIEWS_MIN))
+                PanelContent(
+                    title = getString(R.string.title_shape),
+                    instruction = if (st.manualFocus) getString(R.string.instr_shape_at, focusText(st.focusDiopters))
+                    else getString(R.string.instr_shape),
+                    help = getString(R.string.help_shape),
+                    progress = if (shapeMeasured) Progress(1f, getString(R.string.shape_done))
+                    else countProgress(views, needed, R.string.shape_progress),
+                    detail = r?.let { surfaceText(it) },
                 )
             }
             Step.LASER -> {
@@ -825,6 +887,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     help = getString(R.string.help_laser),
                     progress = countProgress(f(H.PLANE_LINES), f(H.PLANE_TARGET), R.string.laser_progress),
                     notice = if (stale) Notice(getString(R.string.laser_stale), Notice.Level.WARNING) else null,
+                    // the plane calibration's own account: lines held, why one was not taken
+                    detail = messages.optString("plane", "").takeIf { planeActive && it.isNotEmpty() },
                     primary = startPauseAction(planeActive, idle = if (f(H.PLANE_LINES) > 0f) R.string.act_resume else R.string.act_start) {
                         if (planeActive) processor.command(Cmd.PLANE_STOP) else {
                             ensureLaserOn()
@@ -925,8 +989,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private fun confirmBoard() {
         val st = settings ?: return
-        prefs().edit().putString("board_confirmed", st.board.key).apply()
-        settings = AppSettings.load(this)
+        confirmedBoard = st.board.key
+        // the board on the table is measured anew, whatever was measured before
+        shapeMeasured = false
         wizard.completed(currentReadiness())
     }
 
@@ -1263,7 +1328,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         const val HUD_PERIOD_MS = 100L
         /** No registered PLY type; a generic one keeps MediaStore from renaming the file. */
         const val PLY_MIME = "application/octet-stream"
-        val STEPS = listOf(Step.BOARD, Step.FOCUS, Step.CAMERA, Step.LASER, Step.SCAN)
+        val STEPS = listOf(Step.BOARD, Step.FOCUS, Step.CAMERA, Step.SHAPE, Step.LASER, Step.SCAN)
         /** ArUco markers in view without a board: the settings name another board. */
         const val MISMATCH_MARKERS = 4f
 
@@ -1274,5 +1339,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         /** Laser lines needed for an early plane fit. */
         const val MIN_PLANE_LINES = 3f
         const val SNACKBAR_LINES = 4
+        /** Sharpness (% of the sharpest frame at this size) below which a locked lens is out of focus. */
+        const val BLURRED_FOCUS_PCT = 40f
+        /** Where the board confirmation was kept before it became per app start. */
+        const val LEGACY_BOARD_CONFIRMED = "board_confirmed"
     }
 }

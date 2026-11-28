@@ -12,13 +12,15 @@ not match the print), Focus (lock the lens where autofocus settled, or at the
 saved calibration's focus), Camera, Laser plane, Scan, Saved — each one done
 when its state holds (`Wizard.kt`: a confirmed board, a locked focus, a
 calibration at that focus, a plane fitted with that calibration), so a step
-whose prerequisite breaks comes back by itself. Settings → Expert mode shows
+whose prerequisite breaks comes back by itself. The board is confirmed anew
+at every app start (another print may lie on the table); Back, or the step
+label's menu, opens an earlier step again. Settings → Expert mode shows
 the four tool modes underneath instead:
 
 | mode | does |
 |------|------|
 | **View** | ChArUco pose overlay (grid, outline, axes, working volume) + 6-DOF pose, reprojection RMS, pose-flip margin, focus |
-| **Camera** | live intrinsics calibration from steady board views tilted to every side (`calib_coverage`), solved in the background, gated on RMS, plausibility and focal-length uncertainty; a rejection stops with its reason |
+| **Camera** | live intrinsics calibration from steady board views turned toward every side and covering every part of the image (`calib_coverage`; partial views count), solved in the background, gated on RMS, plausibility and focal-length uncertainty; a rejection stops with its reason |
 | **Laser** | laser-plane calibration: on-board stripes at varied tilts → RANSAC plane `n·X = d` (camera frame) |
 | **Scan** | triangulate the stripe against the plane, keep points inside the working volume, accumulate in the board frame, export PLY; **Photos** takes posed full-resolution keyframes for the photogrammetry pass |
 

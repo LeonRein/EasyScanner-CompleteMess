@@ -1,19 +1,24 @@
 //! Which viewing angles a camera calibration's views cover.
 //!
-//! Views of a plane seen square-on cannot tell the focal length from the
-//! distance: shrinking f and moving closer give the same picture. Only views
-//! with foreshortening, the board seen from the side, pin f down. A set of
-//! views collected while the phone moves parallel to the board is therefore
-//! diverse by position but useless for K, and the solve's focal-uncertainty
-//! gate rejects it however many such views it holds.
+//! Views of a plane parallel to the sensor cannot tell the focal length
+//! from the distance: shrinking f and moving closer give the same picture.
+//! Only views with foreshortening, the board's plane turned against the
+//! sensor, pin f down. A set of views collected while the phone moves
+//! parallel to the board is therefore diverse by position but useless for
+//! K, and the solve's focal-uncertainty gate rejects it however many such
+//! views it holds.
 //!
-//! So every view is binned by the side of the board's normal the camera
-//! looks from, and the calibration waits until each side holds a few views
-//! tilted at least [`CoverageCfg::min_tilt_deg`]. Sides are named in the
-//! camera image (x right, y down): "left" means the camera looks at the
-//! board from the left of its normal.
+//! So every view is binned by how the board's plane is turned in the
+//! camera: the direction its normal leans away from the optical axis. It
+//! is the orientation that matters, not where the camera stands: a phone
+//! held over the board and turned 30° to look at one of its edges sees as
+//! much foreshortening as one moved aside to look at the centre. The
+//! calibration waits until each side holds a few views tilted at least
+//! [`CoverageCfg::min_tilt_deg`]. Sides are named in the camera image
+//! (x right, y down): "left" means the camera looks at the board as from
+//! the left of its normal, its left edge nearer.
 
-use crate::geom::{Pose, V3, mat_vec, norm, sub};
+use crate::geom::{Pose, V3};
 
 /// Where the camera looks at the board from, relative to its normal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,23 +93,27 @@ impl CoverageCfg {
         CoverageCfg { min_tilt_deg: 20.0, per_side: (target / 16).max(1) }
     }
 
-    /// The side `pose` sees the board from: the way the camera centre is
-    /// displaced from the line through the board's `centre` (board frame,
-    /// mm) along its normal, in image directions.
-    pub fn side(&self, pose: &Pose, centre: V3) -> ViewSide {
-        let c = sub(pose.camera_position(), centre);
-        let tilt = (c[2].abs() / norm(c).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0).acos().to_degrees();
+    /// The side `pose` sees the board from: the way the board's normal
+    /// leans away from the optical axis, in image directions.
+    pub fn side(&self, pose: &Pose) -> ViewSide {
+        let n = board_normal(pose);
+        let tilt = n[2].abs().clamp(0.0, 1.0).acos().to_degrees();
         if tilt < self.min_tilt_deg {
             return ViewSide::Frontal;
         }
-        let off = mat_vec(&pose.r, [c[0], c[1], 0.0]);
-        match (off[0].abs() >= off[1].abs(), off[0] < 0.0, off[1] < 0.0) {
+        match (n[0].abs() >= n[1].abs(), n[0] < 0.0, n[1] < 0.0) {
             (true, true, _) => ViewSide::Left,
             (true, false, _) => ViewSide::Right,
             (false, _, true) => ViewSide::Above,
             (false, _, false) => ViewSide::Below,
         }
     }
+}
+
+/// The board's normal (its +Z, pointing away from the viewer) in camera
+/// coordinates: (0, 0, 1) for a board parallel to the sensor.
+pub fn board_normal(pose: &Pose) -> V3 {
+    [pose.r[0][2], pose.r[1][2], pose.r[2][2]]
 }
 
 /// The tilted views collected per side.
@@ -124,6 +133,17 @@ impl Coverage {
         self.counts = [0; 4];
     }
 
+    /// The tilted views collected from `side`; 0 for [`ViewSide::Frontal`].
+    pub fn count(&self, side: ViewSide) -> usize {
+        ViewSide::TILTED.iter().position(|&s| s == side).map_or(0, |i| self.counts[i])
+    }
+
+    /// The per-side counts for the app, four bits each (capped at 15) in
+    /// the order of [`ViewSide::TILTED`], left in the lowest.
+    pub fn packed(&self) -> u16 {
+        self.counts.iter().enumerate().fold(0, |m, (i, &n)| m | (n.min(15) as u16) << (4 * i))
+    }
+
     /// The sides with fewer than `cfg.per_side` views.
     pub fn missing(&self, cfg: &CoverageCfg) -> SideSet {
         let bits = self.counts.iter().enumerate().filter(|&(_, &n)| n < cfg.per_side).fold(0, |m, (i, _)| m | 1 << i);
@@ -136,10 +156,91 @@ impl Coverage {
     }
 }
 
+/// Which parts of the image a calibration's corners cover. The lens
+/// distortion and the principal point are measured where corners were
+/// seen: a set whose board always sat in the middle of the picture leaves
+/// the image edges, where distortion is largest, unmeasured.
+///
+/// The image is split into [`ImageGrid::COLS`] × [`ImageGrid::ROWS`]
+/// cells; a view counts for a cell when at least
+/// [`ImageGrid::CORNERS_PER_VIEW`] of its corners fall in it, and a cell
+/// is covered after [`ImageGrid::VIEWS_PER_CELL`] such views. Partial views
+/// count like any other: the ChArUco markers name every corner seen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImageGrid {
+    counts: [usize; ImageGrid::CELLS],
+}
+
+/// A set of [`ImageGrid`] cells as a bit mask, row by row from the top
+/// left: bit `row * COLS + col`. The app reads it from a header slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CellSet(u16);
+
+impl CellSet {
+    pub fn bits(self) -> u16 {
+        self.0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn len(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    /// Whether the two sets share a cell.
+    pub fn meets(self, other: CellSet) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
+impl ImageGrid {
+    pub const COLS: usize = 4;
+    pub const ROWS: usize = 3;
+    pub const CELLS: usize = Self::COLS * Self::ROWS;
+    pub const CORNERS_PER_VIEW: usize = 4;
+    pub const VIEWS_PER_CELL: usize = 2;
+
+    /// The cells a view's `corners` (pixels in a `wh` frame) count for.
+    pub fn cells_of(corners: impl IntoIterator<Item = (f32, f32)>, wh: (u32, u32)) -> CellSet {
+        let mut per_cell = [0usize; Self::CELLS];
+        let (w, h) = (wh.0.max(1) as f32, wh.1.max(1) as f32);
+        for (x, y) in corners {
+            if !(0.0..w).contains(&x) || !(0.0..h).contains(&y) {
+                continue;
+            }
+            let col = ((x / w * Self::COLS as f32) as usize).min(Self::COLS - 1);
+            let row = ((y / h * Self::ROWS as f32) as usize).min(Self::ROWS - 1);
+            per_cell[row * Self::COLS + col] += 1;
+        }
+        let bits = per_cell.iter().enumerate().filter(|&(_, &n)| n >= Self::CORNERS_PER_VIEW).fold(0, |m, (i, _)| m | 1 << i);
+        CellSet(bits)
+    }
+
+    pub fn add(&mut self, cells: CellSet) {
+        for (i, n) in self.counts.iter_mut().enumerate() {
+            if cells.0 & 1 << i != 0 {
+                *n += 1;
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.counts = [0; Self::CELLS];
+    }
+
+    /// The cells still short of views.
+    pub fn missing(&self) -> CellSet {
+        let bits = self.counts.iter().enumerate().filter(|&(_, &n)| n < Self::VIEWS_PER_CELL).fold(0, |m, (i, _)| m | 1 << i);
+        CellSet(bits)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geom::{mat_mul, rodrigues, scale};
+    use crate::geom::{mat_mul, mat_vec, norm, rodrigues, scale};
 
     /// The camera at `c` (board frame, mm; the board's +Z points away from
     /// the viewer, so c[2] < 0) looking at the board centre, its image x
@@ -162,9 +263,9 @@ mod tests {
     #[test]
     fn square_on_is_frontal() {
         let cfg = CoverageCfg::for_target(64);
-        assert_eq!(cfg.side(&looking_from([0.0, 0.0, -400.0]), [0.0; 3]), ViewSide::Frontal);
+        assert_eq!(cfg.side(&looking_from([0.0, 0.0, -400.0])), ViewSide::Frontal);
         // 10° off the normal
-        assert_eq!(cfg.side(&looking_from([70.0, 0.0, -400.0]), [0.0; 3]), ViewSide::Frontal);
+        assert_eq!(cfg.side(&looking_from([70.0, 0.0, -400.0])), ViewSide::Frontal);
     }
 
     #[test]
@@ -173,10 +274,10 @@ mod tests {
         // 30° off the normal to each side; the image x runs along the board's x,
         // and the image y (down) along the board's y
         let d = 400.0 * 30f64.to_radians().tan();
-        assert_eq!(cfg.side(&looking_from([-d, 0.0, -400.0]), [0.0; 3]), ViewSide::Left);
-        assert_eq!(cfg.side(&looking_from([d, 0.0, -400.0]), [0.0; 3]), ViewSide::Right);
-        assert_eq!(cfg.side(&looking_from([0.0, -d, -400.0]), [0.0; 3]), ViewSide::Above);
-        assert_eq!(cfg.side(&looking_from([0.0, d, -400.0]), [0.0; 3]), ViewSide::Below);
+        assert_eq!(cfg.side(&looking_from([-d, 0.0, -400.0])), ViewSide::Left);
+        assert_eq!(cfg.side(&looking_from([d, 0.0, -400.0])), ViewSide::Right);
+        assert_eq!(cfg.side(&looking_from([0.0, -d, -400.0])), ViewSide::Above);
+        assert_eq!(cfg.side(&looking_from([0.0, d, -400.0])), ViewSide::Below);
     }
 
     #[test]
@@ -188,16 +289,52 @@ mod tests {
         let p = looking_from([d, 0.0, -400.0]);
         let quarter = rodrigues([0.0, 0.0, std::f64::consts::FRAC_PI_2]);
         let turned = Pose { r: mat_mul(&quarter, &p.r), t: mat_vec(&quarter, p.t) };
-        assert!(matches!(cfg.side(&turned, [0.0; 3]), ViewSide::Above | ViewSide::Below));
+        assert!(matches!(cfg.side(&turned), ViewSide::Above | ViewSide::Below));
     }
 
     #[test]
     fn the_board_off_centre_but_square_on_is_frontal() {
-        // the board parallel to the sensor at the image edge
+        // the board parallel to the sensor at the image edge: off the optical
+        // axis, but without foreshortening
         let cfg = CoverageCfg::for_target(64);
         let pose = Pose { r: rodrigues([0.0, 0.0, 0.0]), t: [120.0, 0.0, 400.0] };
-        // 16.7° off the normal: below the tilt threshold
-        assert_eq!(cfg.side(&pose, [0.0; 3]), ViewSide::Frontal);
+        assert_eq!(cfg.side(&pose), ViewSide::Frontal);
+    }
+
+    #[test]
+    fn a_phone_turned_in_place_over_the_board_is_tilted() {
+        // held over the board's centre and turned 30° to look at an edge:
+        // the camera stands on the normal, but the board is foreshortened as
+        // much as from 30° aside; this is how a hand tilts a phone
+        let cfg = CoverageCfg::for_target(64);
+        let a = 30f64.to_radians();
+        let over = |r: [f64; 3]| {
+            let r = rodrigues(r);
+            Pose { r, t: scale(mat_vec(&r, [0.0, 0.0, -400.0]), -1.0) }
+        };
+        // turned about the image's y axis one way: seen as from the board's left
+        assert_eq!(cfg.side(&over([0.0, -a, 0.0])), ViewSide::Left);
+        assert_eq!(cfg.side(&over([0.0, a, 0.0])), ViewSide::Right);
+        assert_eq!(cfg.side(&over([a, 0.0, 0.0])), ViewSide::Above);
+        assert_eq!(cfg.side(&over([-a, 0.0, 0.0])), ViewSide::Below);
+        // the same turn seen from 30° aside, looking at the centre, agrees
+        let d = 400.0 * a.tan();
+        assert_eq!(cfg.side(&looking_from([-d, 0.0, -400.0])), cfg.side(&over([0.0, -a, 0.0])));
+    }
+
+    #[test]
+    fn side_counts_pack_into_four_bits_each() {
+        let mut c = Coverage::default();
+        for _ in 0..3 {
+            c.add(ViewSide::Left);
+        }
+        c.add(ViewSide::Below);
+        for _ in 0..20 {
+            c.add(ViewSide::Above);
+        }
+        assert_eq!(c.count(ViewSide::Left), 3);
+        assert_eq!(c.count(ViewSide::Frontal), 0);
+        assert_eq!(c.packed(), 3 | 15 << 8 | 1 << 12);
     }
 
     #[test]
@@ -222,5 +359,27 @@ mod tests {
         assert!(c.missing(&cfg).is_empty());
         c.clear();
         assert_eq!(c.missing(&cfg).bits(), 0b1111);
+    }
+
+    #[test]
+    fn image_cells_fill_from_views_in_every_part_of_the_picture() {
+        let wh = (1280, 960);
+        // a 4×4 patch of corners around (x, y)
+        let patch = |x: f32, y: f32| (0..16).map(move |i| (x + (i % 4) as f32 * 20.0, y + (i / 4) as f32 * 20.0));
+        assert_eq!(ImageGrid::cells_of(patch(20.0, 20.0), wh).bits(), 1, "top left");
+        assert_eq!(ImageGrid::cells_of(patch(1180.0, 860.0), wh).bits(), 1 << 11, "bottom right");
+        // straddling two cells, four corners on each side: both count
+        assert_eq!(ImageGrid::cells_of(patch(290.0, 20.0), wh).bits(), 0b11);
+        // corners off the frame count nowhere
+        assert!(ImageGrid::cells_of(patch(-200.0, -200.0), wh).is_empty());
+        let mut g = ImageGrid::default();
+        assert_eq!(g.missing().len(), ImageGrid::CELLS);
+        g.add(ImageGrid::cells_of(patch(20.0, 20.0), wh));
+        assert!(g.missing().meets(CellSet(1)), "one view is not enough");
+        g.add(ImageGrid::cells_of(patch(30.0, 30.0), wh));
+        assert!(!g.missing().meets(CellSet(1)));
+        assert_eq!(g.missing().len(), ImageGrid::CELLS - 1);
+        g.clear();
+        assert_eq!(g.missing().len(), ImageGrid::CELLS);
     }
 }

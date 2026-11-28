@@ -6,8 +6,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WizardTest {
-    private val none = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, planeReady = false)
-    private val ready = Readiness(boardConfirmed = true, focusLocked = true, calibrated = true, planeReady = true)
+    private val none = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, shapeMeasured = false, planeReady = false)
+    private val ready = Readiness(boardConfirmed = true, focusLocked = true, calibrated = true, shapeMeasured = true, planeReady = true)
 
     @Test
     fun followsTheFirstOpenStep() {
@@ -58,5 +58,37 @@ class WizardTest {
         w.finished()
         w.newScan(ready.copy(planeReady = false))
         assertEquals(Step.LASER, w.step)
+    }
+
+    @Test
+    fun backOpensThePreviousStepUntilTheFirst() {
+        val w = Wizard()
+        val calibrated = ready.copy(planeReady = false)
+        assertEquals(Step.LASER, w.update(calibrated))
+        assertTrue(w.back(calibrated))
+        assertEquals(Step.CAMERA, w.update(calibrated))
+        assertTrue(w.back(calibrated))
+        assertTrue(w.back(calibrated))
+        assertEquals(Step.BOARD, w.update(calibrated))
+        // the first step: Back leaves the app instead
+        assertFalse(w.back(calibrated))
+        // confirming it again goes on to the first open step
+        w.completed(calibrated)
+        assertEquals(Step.LASER, w.step)
+    }
+
+    @Test
+    fun aFreshStartAsksForTheBoardEvenWithEverythingElseSaved() {
+        // focus, calibration and plane are saved; the board on the table is not known yet
+        assertEquals(Step.BOARD, Wizard().update(ready.copy(boardConfirmed = false)))
+    }
+
+    @Test
+    fun theBoardIsMeasuredAfterTheCameraAndBeforeTheLaser() {
+        val w = Wizard()
+        // calibrated in an earlier session: this session's board still needs measuring
+        assertEquals(Step.SHAPE, w.update(ready.copy(shapeMeasured = false)))
+        assertEquals(Step.SHAPE, w.update(ready.copy(shapeMeasured = false, planeReady = false)))
+        assertEquals(Step.SCAN, w.update(ready))
     }
 }

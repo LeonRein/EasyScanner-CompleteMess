@@ -112,11 +112,19 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val CALIB_EXHAUSTED = 67
         /** Why the core ended the scan by itself, a [ScanStop] reason. */
         const val SCAN_STOP_REASON = 68
+        /** Tilted calibration views per side, four bits each: left lowest, then right, above, below. */
+        const val CALIB_SIDE_VIEWS = 69
+        /** Tilted views each side needs. */
+        const val CALIB_SIDE_NEED = 70
+        /** The image cells still short of calibration views, row by row from the frame's top left. */
+        const val CALIB_CELLS_MISSING = 71
+        /** The calibration's image grid as `cols + 16 * rows`. */
+        const val CALIB_GRID = 72
         /** Markers in view that are not on the configured board: a larger printed board. */
-        const val FOREIGN_MARKERS = 69
+        const val FOREIGN_MARKERS = 73
         /** While scanning: the on-board stripe's median distance (mm) from the saved laser plane; NaN until known. */
-        const val PLANE_CHECK_MM = 70
-        const val LEN = 71
+        const val PLANE_CHECK_MM = 74
+        const val LEN = 75
     }
 
     /** States in [H.GYRO_STATE], mirroring `scan_algo::fusion::GyroState`. */
@@ -243,6 +251,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val SIDE_RIGHT = 2
         const val SIDE_ABOVE = 4
         const val SIDE_BELOW = 8
+
+        /** The sides in the order of their bits and of [H.CALIB_SIDE_VIEWS]'s nibbles. */
+        val SIDES = listOf(SIDE_LEFT, SIDE_RIGHT, SIDE_ABOVE, SIDE_BELOW)
     }
 }
 

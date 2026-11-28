@@ -98,13 +98,24 @@ pub mod h {
     /// Why the core ended the scan by itself (`scan_stop`); 0 while it runs
     /// or when the app stopped it.
     pub const SCAN_STOP_REASON: usize = 68;
+    /// Tilted calibration views per side, four bits each (capped at 15):
+    /// left in the lowest, then right, above, below
+    /// (`calib_coverage::Coverage::packed`).
+    pub const CALIB_SIDE_VIEWS: usize = 69;
+    /// Tilted views each side needs.
+    pub const CALIB_SIDE_NEED: usize = 70;
+    /// The image cells still short of calibration views
+    /// (`calib_coverage::CellSet` bits, row by row from the top left of
+    /// the frame), and the grid as `cols + 16 * rows`.
+    pub const CALIB_CELLS_MISSING: usize = 71;
+    pub const CALIB_GRID: usize = 72;
     /// Markers in view that are not on the configured board: a larger
     /// printed board than the settings say.
-    pub const FOREIGN_MARKERS: usize = 69;
+    pub const FOREIGN_MARKERS: usize = 73;
     /// While scanning: the median distance (mm) of the stripe on the board
     /// from the saved laser plane, over the recent frames; NaN until known.
-    pub const PLANE_CHECK_MM: usize = 70;
-    pub const LEN: usize = 71;
+    pub const PLANE_CHECK_MM: usize = 74;
+    pub const LEN: usize = 75;
 }
 
 /// One-shot event bits in `h::EVENTS`.

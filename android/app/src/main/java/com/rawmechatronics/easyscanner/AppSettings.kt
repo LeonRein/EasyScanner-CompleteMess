@@ -38,8 +38,6 @@ data class AppSettings(
     val expertMode: Boolean,
     /** The core's numbers over the camera picture. */
     val debugOverlay: Boolean,
-    /** [board] as last confirmed in the guided Board step, or null. */
-    val boardConfirmed: String?,
 ) {
     data class Board(val squaresX: Int, val squaresY: Int, val squareMm: Double, val markerMm: Double, val dict: Int) {
         /** Identifies the board, so changing any number un-confirms it. */
@@ -181,7 +179,6 @@ data class AppSettings(
                 recordSessions = p.getBoolean("record_sessions", true),
                 expertMode = p.getBoolean("expert_mode", false),
                 debugOverlay = p.getBoolean(KEY_DEBUG_OVERLAY, false),
-                boardConfirmed = p.getString("board_confirmed", null),
             )
         }
 
