@@ -185,7 +185,8 @@
             android:textColor="?attr/colorOnSurface"
             tools:text="Calibrate the camera" />
 
-        <!-- expert mode: the four tool modes -->
+        <!-- expert mode: the four tool modes (MaterialButtons by name: the
+             group only takes those, whichever inflater builds the screen) -->
         <com.google.android.material.button.MaterialButtonToggleGroup
             android:id="@+id/modes"
             android:layout_width="match_parent"
@@ -193,7 +194,7 @@
             app:selectionRequired="true"
             app:singleSelection="true">
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/modeView"
                 style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="0dp"
@@ -201,7 +202,7 @@
                 android:layout_weight="1"
                 android:text="@string/mode_view" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/modeCamera"
                 style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="0dp"
@@ -209,7 +210,7 @@
                 android:layout_weight="1"
                 android:text="@string/mode_camera" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/modeLaser"
                 style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="0dp"
@@ -217,7 +218,7 @@
                 android:layout_weight="1"
                 android:text="@string/mode_laser" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/modeScan"
                 style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="0dp"
