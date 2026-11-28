@@ -22,14 +22,64 @@ pub struct ScanGateCfg {
     /// the tilt can flip. A pose from the iterative fallback (no margin) is
     /// rejected too while this check is on.
     pub min_ippe_margin: f64,
-    /// Camera moving faster than this (mm/s) rejects the frame: motion blur,
+    /// How fast the camera may move while a frame adds points: motion blur,
     /// and the rolling shutter shears the stripe against the board.
+    #[serde(flatten)]
+    pub motion: MotionLimits,
+}
+
+/// How fast the camera may move (and turn) for a frame to count. 0 (or a
+/// non-finite value) disables a limit.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct MotionLimits {
+    /// Camera moving faster than this (mm/s) rejects the frame.
     pub max_speed_mm_s: f64,
     /// … or turning faster than this (deg/s).
     pub max_turn_deg_s: f64,
     /// Without a speed estimate (the board was just (re)acquired) the frame
     /// is rejected rather than trusted; only while a speed limit is set.
     pub require_speed: bool,
+}
+
+impl MotionLimits {
+    /// What a scan frame may move: a slow hand sweep is ~20–60 mm/s; at
+    /// 120 mm/s and 30 fps the camera moves 4 mm per frame.
+    pub const SCAN: MotionLimits = MotionLimits { max_speed_mm_s: 120.0, max_turn_deg_s: 25.0, require_speed: true };
+
+    /// What a view that measures the camera or the board's shape may move.
+    /// Its corners go into the solve as seen, so the rolling shutter's shear
+    /// becomes error in K or the shape: at 25 °/s, fx ≈ 1400 px and a 15 ms
+    /// readout the image shears by ~9 px, against a target RMS of 0.5 px.
+    /// At 4 °/s it is ~1.5 px, much of which the per-view pose absorbs, and
+    /// a phone held still by hand stays well inside both limits.
+    pub const STILL: MotionLimits = MotionLimits { max_speed_mm_s: 20.0, max_turn_deg_s: 4.0, require_speed: true };
+
+    /// Camera `speed` (mm/s, deg/s) within the limits.
+    pub fn check(&self, speed: Option<(f64, f64)>) -> Result<(), Reject> {
+        if !on(self.max_speed_mm_s) && !on(self.max_turn_deg_s) {
+            return Ok(());
+        }
+        match speed {
+            None if self.require_speed => Err(Reject::Settling),
+            None => Ok(()),
+            Some((v, w)) => {
+                if (on(self.max_speed_mm_s) && !at_most(v, self.max_speed_mm_s))
+                    || (on(self.max_turn_deg_s) && !at_most(w, self.max_turn_deg_s))
+                {
+                    Err(Reject::Moving)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+impl Default for MotionLimits {
+    fn default() -> Self {
+        Self::SCAN
+    }
 }
 
 impl Default for ScanGateCfg {
@@ -44,11 +94,7 @@ impl Default for ScanGateCfg {
             // board.rs already treats < 3 as ambiguous and disambiguates
             // against the previous pose; below 1.5 that guess is weak
             min_ippe_margin: 1.5,
-            // a slow hand sweep is ~20–60 mm/s; at 120 mm/s and 30 fps the
-            // camera moves 4 mm per frame
-            max_speed_mm_s: 120.0,
-            max_turn_deg_s: 25.0,
-            require_speed: true,
+            motion: MotionLimits::SCAN,
         }
     }
 }
@@ -104,38 +150,18 @@ impl ScanGateCfg {
         if !self.enabled {
             return Ok(());
         }
-        self.check_motion(q.speed)
+        self.motion.check(q.speed)
     }
 
     /// What a view that measures something (the board's shape, the camera)
-    /// needs: enough corners, an unambiguous pose and a steady camera. It
-    /// applies whether or not the gate is enabled, which only decides what
-    /// a scan keeps. The reprojection RMS is left out: it is computed with
-    /// the board shape in use, the very thing such a view may correct.
-    pub fn check_view(&self, q: &FrameQuality) -> Result<(), Reject> {
+    /// needs: enough corners, an unambiguous pose and a camera within the
+    /// `still` limits. It applies whether or not the gate is enabled, which
+    /// only decides what a scan keeps. The reprojection RMS is left out: it
+    /// is computed with the board shape in use, the very thing such a view
+    /// may correct.
+    pub fn check_view(&self, q: &FrameQuality, still: &MotionLimits) -> Result<(), Reject> {
         self.check_geometry(q)?;
-        self.check_motion(q.speed)
-    }
-
-    /// The motion limits alone: camera `speed` (mm/s, deg/s) within them.
-    /// Applied whether or not the gate is enabled.
-    pub fn check_motion(&self, speed: Option<(f64, f64)>) -> Result<(), Reject> {
-        if !on(self.max_speed_mm_s) && !on(self.max_turn_deg_s) {
-            return Ok(());
-        }
-        match speed {
-            None if self.require_speed => Err(Reject::Settling),
-            None => Ok(()),
-            Some((v, w)) => {
-                if (on(self.max_speed_mm_s) && !at_most(v, self.max_speed_mm_s))
-                    || (on(self.max_turn_deg_s) && !at_most(w, self.max_turn_deg_s))
-                {
-                    Err(Reject::Moving)
-                } else {
-                    Ok(())
-                }
-            }
-        }
+        still.check(q.speed)
     }
 
     /// Corners and IPPE margin.
@@ -216,14 +242,31 @@ mod tests {
     #[test]
     fn a_measuring_view_needs_no_good_fit_but_a_steady_camera_always() {
         let g = ScanGateCfg::default();
+        let still = MotionLimits::STILL;
+        let held = FrameQuality { speed: Some((8.0, 1.5)), ..good() };
         // a fit off because the board's shape in use is wrong: still a view
-        assert_eq!(g.check_view(&FrameQuality { reproj_rms: 4.0, ..good() }), Ok(()));
-        assert_eq!(g.check_view(&FrameQuality { corners: 10, ..good() }), Err(Reject::FewCorners));
-        assert_eq!(g.check_view(&FrameQuality { margin: 1.1, ..good() }), Err(Reject::Ambiguous));
+        assert_eq!(g.check_view(&FrameQuality { reproj_rms: 4.0, ..held }, &still), Ok(()));
+        assert_eq!(g.check_view(&FrameQuality { corners: 10, ..held }, &still), Err(Reject::FewCorners));
+        assert_eq!(g.check_view(&FrameQuality { margin: 1.1, ..held }, &still), Err(Reject::Ambiguous));
         // switching the scan gate off keeps every scan frame, not every view
         let off = ScanGateCfg { enabled: false, ..g };
-        assert_eq!(off.check_view(&FrameQuality { speed: Some((300.0, 5.0)), ..good() }), Err(Reject::Moving));
-        assert_eq!(off.check_motion(None), Err(Reject::Settling));
+        assert_eq!(off.check_view(&FrameQuality { speed: Some((300.0, 5.0)), ..held }, &still), Err(Reject::Moving));
+        assert_eq!(off.check_view(&FrameQuality { speed: None, ..held }, &still), Err(Reject::Settling));
+    }
+
+    #[test]
+    fn a_scan_sweep_is_too_fast_for_a_measuring_view() {
+        let sweep = FrameQuality { speed: Some((60.0, 12.0)), ..good() };
+        assert_eq!(ScanGateCfg::default().check(&sweep), Ok(()));
+        assert_eq!(ScanGateCfg::default().check_view(&sweep, &MotionLimits::STILL), Err(Reject::Moving));
+    }
+
+    #[test]
+    fn motion_limits_stay_flat_in_the_gate_json() {
+        let g: ScanGateCfg = serde_json::from_str(r#"{"max_speed_mm_s":60,"min_corners":9}"#).unwrap();
+        assert_eq!((g.motion.max_speed_mm_s, g.motion.max_turn_deg_s, g.min_corners), (60.0, 25.0, 9));
+        let json = serde_json::to_value(g).unwrap();
+        assert_eq!(json["max_speed_mm_s"], 60.0);
     }
 
     #[test]
@@ -233,13 +276,12 @@ mod tests {
             max_reproj_px: 0.0,
             min_corners: 0,
             min_ippe_margin: 0.0,
-            max_speed_mm_s: 0.0,
-            max_turn_deg_s: 0.0,
+            motion: MotionLimits { max_speed_mm_s: 0.0, max_turn_deg_s: 0.0, require_speed: true },
             ..ScanGateCfg::default()
         };
         assert_eq!(all_off.check(&bad), Ok(()));
         assert_eq!(ScanGateCfg { enabled: false, ..ScanGateCfg::default() }.check(&bad), Ok(()));
-        let no_require = ScanGateCfg { require_speed: false, ..ScanGateCfg::default() };
+        let no_require = ScanGateCfg { motion: MotionLimits { require_speed: false, ..MotionLimits::SCAN }, ..ScanGateCfg::default() };
         assert_eq!(no_require.check(&FrameQuality { speed: None, ..good() }), Ok(()));
     }
 

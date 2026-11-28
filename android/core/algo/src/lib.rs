@@ -27,6 +27,7 @@ pub mod linalg;
 pub mod overlay;
 pub mod photo_session;
 pub mod plane;
+pub mod plane_check;
 pub mod pnp;
 pub mod recording;
 pub mod rolling;

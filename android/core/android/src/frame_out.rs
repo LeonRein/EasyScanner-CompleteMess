@@ -98,7 +98,10 @@ pub mod h {
     /// Why the core ended the scan by itself (`scan_stop`); 0 while it runs
     /// or when the app stopped it.
     pub const SCAN_STOP_REASON: usize = 68;
-    pub const LEN: usize = 69;
+    /// Markers in view that are not on the configured board: a larger
+    /// printed board than the settings say.
+    pub const FOREIGN_MARKERS: usize = 69;
+    pub const LEN: usize = 70;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -126,6 +129,8 @@ pub mod scan_stop {
     pub const CLOUD_FULL: f64 = 1.0;
     /// The board was laid down anew: the cloud is in the old placement's frame.
     pub const BOARD_MOVED: f64 = 2.0;
+    /// The stripe on the board left the saved laser plane: the laser moved.
+    pub const LASER_MOVED: f64 = 3.0;
 }
 
 /// Values of `h::PHOTO_STATE`.

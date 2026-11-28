@@ -209,8 +209,8 @@
         <SeekBarPreference
             android:key="plane_views"
             android:title="Laser plane distinct lines"
-            android:defaultValue="10"
-            android:max="32"
+            android:defaultValue="30"
+            android:max="64"
             app:min="3"
             app:showSeekBarValue="true" />
     </PreferenceCategory>

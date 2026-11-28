@@ -41,6 +41,11 @@ impl PoseResult {
 pub struct BoardTracker {
     pub spec: BoardSpec,
     board: objdetect::CharucoBoard,
+    /// The ids of the board's markers, sorted.
+    board_ids: Vec<i32>,
+    /// Markers off the board in the latest full-frame detection (a tracking
+    /// window may crop them away), or more seen since.
+    foreign: usize,
     detector: objdetect::CharucoDetector,
     roi_tracking: bool,
     prev_r: Option<M3>,
@@ -60,6 +65,8 @@ pub struct BoardTracker {
 impl BoardTracker {
     pub fn new(spec: BoardSpec, aruco3: bool, roi_tracking: bool) -> opencv::Result<Self> {
         let board = make_board(&spec)?;
+        let mut board_ids = board.get_ids()?.to_vec();
+        board_ids.sort_unstable();
         let mut params = objdetect::DetectorParameters::default()?;
         // sub-pixel marker corners feed the ChArUco interpolation and the pose
         params.set_corner_refinement_method(objdetect::CornerRefineMethod::CORNER_REFINE_SUBPIX as i32);
@@ -73,6 +80,8 @@ impl BoardTracker {
         Ok(BoardTracker {
             spec,
             board,
+            board_ids,
+            foreign: 0,
             detector,
             roi_tracking,
             prev_r: None,
@@ -105,12 +114,14 @@ impl BoardTracker {
                     self.corners.set(i, p)?;
                 }
                 self.frames_since_full += 1;
+                self.foreign = self.foreign.max(self.count_foreign());
                 self.update_search(w, h)?;
                 return Ok(self.corners.len());
             }
         }
         self.detect_in(gray)?;
         self.frames_since_full = 0;
+        self.foreign = self.count_foreign();
         self.update_search(w, h)?;
         Ok(self.corners.len())
     }
@@ -155,6 +166,20 @@ impl BoardTracker {
     /// the board settings do not match the printed board.
     pub fn n_markers(&self) -> usize {
         self.marker_ids.len()
+    }
+
+    /// Markers in view that are not on the configured board, as of the
+    /// latest full-frame detection.
+    /// The detector reports every marker of the dictionary, so a printed
+    /// board larger than the one in the settings shows up here: its first
+    /// rows are the smaller board's very layout and are found as that
+    /// board, while its further rows carry the ids past the smaller board's.
+    pub fn n_foreign_markers(&self) -> usize {
+        self.foreign
+    }
+
+    fn count_foreign(&self) -> usize {
+        self.marker_ids.iter().filter(|id| self.board_ids.binary_search(id).is_err()).count()
     }
 
     /// Board→camera pose from the current detection, with the board's

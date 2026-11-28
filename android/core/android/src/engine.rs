@@ -28,6 +28,7 @@ use scan_algo::laser::{LaserDetector, LaserParams, Roi, YuvFrame};
 use scan_algo::overlay;
 use scan_algo::photo_session::{Cylinder, PhotoSession, SessionInfo};
 use scan_algo::plane::{PlaneCalibrator, PlaneFit};
+use scan_algo::plane_check::{PlaneCheck, PlaneVerdict};
 use scan_algo::recording::session::SessionRecorder;
 use scan_algo::recording::{CornerRec, FrameRec, Header, PlaneRec, PoseObs, ScanOutcome, Setup};
 use scan_algo::rolling::RowClock;
@@ -152,6 +153,8 @@ pub struct Engine {
     calib: LiveCalibrator,
     plane: Option<SavedPlane>,
     plane_cal: PlaneCalibrator,
+    /// Whether the saved plane still matches the stripe on the board.
+    plane_check: PlaneCheck,
     plane_active: bool,
     plane_solved_at: usize,
     /// The board's measured shape, kept current from steady frames.
@@ -203,6 +206,7 @@ impl Engine {
             surface,
             calib: LiveCalibrator::new(cfg.calib_views),
             plane_cal: PlaneCalibrator::new(cfg.plane_views),
+            plane_check: PlaneCheck::new(cfg.plane_check),
             cloud: PointCloud::new(cfg.max_cloud_points),
             dir,
             tracker,
@@ -257,10 +261,16 @@ impl Engine {
             self.restart_calibrations("the board changed");
             self.close_photos("board changed");
         }
-        if cfg.camera.id != self.cfg.camera.id || cfg.camera.focus_diopters != self.cfg.camera.focus_diopters {
+        let focus_changed = cfg.camera.focus_diopters != self.cfg.camera.focus_diopters;
+        if cfg.camera.id != self.cfg.camera.id || focus_changed {
             // views and lines (and a solve in flight) were taken through the
             // old camera or focus; they must not end up in the new one's files
             self.restart_calibrations("the camera or its focus changed");
+        }
+        if focus_changed && cfg.camera.id == self.cfg.camera.id {
+            // focus breathing: the session's photos and points so far were
+            // taken through another lens model than the ones that follow
+            self.close_photos("focus changed");
         }
         if cfg.camera.id != self.cfg.camera.id {
             self.close_photos("camera changed");
@@ -272,6 +282,7 @@ impl Engine {
         self.calib.set_target(cfg.calib_views);
         self.plane_cal.min_lines = cfg.plane_views.max(3);
         self.plane_cal.fit = cfg.plane_fit;
+        self.plane_check.set_cfg(cfg.plane_check);
         self.cloud.max_points = cfg.max_cloud_points;
         self.surface.configure(&self.dir, cfg.board, cfg.board_surface);
         self.cfg = cfg;
@@ -309,9 +320,12 @@ impl Engine {
         self.surface.restart_views();
     }
 
-    /// The laser plane, when it was fitted with the current camera model.
+    /// The laser plane, when it was fitted with the current camera model and
+    /// that model was calibrated at the focus in use: at another focus the
+    /// lens is another model, and the plane fitted through the old one
+    /// would triangulate every point with it.
     fn usable_plane(&self) -> Option<(V3, f64)> {
-        self.plane.filter(|p| p.fits(&self.k_base)).map(|p| (p.n, p.d))
+        self.plane.filter(|p| self.k_ok() && p.fits(&self.k_base)).map(|p| (p.n, p.d))
     }
 
     /// A saved camera calibration taken at the lens focus in use now.
@@ -326,6 +340,7 @@ impl Engine {
     /// camera's factory estimate, else the desktop prototype's default guess.
     fn reload_calibrations(&mut self) {
         self.plane = config::load_plane(&self.dir, &self.cfg.camera.id);
+        self.plane_check.reset();
         self.k_file = config::load_intrinsics(&self.dir, &self.cfg.camera.id);
         self.k_base = match (&self.k_file, self.cfg.camera.guess) {
             (Some(f), _) => f.intrinsics(),
@@ -485,7 +500,7 @@ impl Engine {
         let t_s = ts_ns as f64 * 1e-9;
         // not the scan verdict: its RMS is computed with the shape in use, so
         // a board laid down with another shape would starve its own re-measurement
-        let view_ok = quality.as_ref().is_some_and(|q| gate.check_view(q).is_ok());
+        let view_ok = quality.as_ref().is_some_and(|q| gate.check_view(q, &self.cfg.still_view).is_ok());
         if let Some(p) = pose_res.as_ref().filter(|_| self.k_ok() && view_ok) {
             self.surface.offer(t_s, || p.surface_view());
         }
@@ -495,13 +510,13 @@ impl Engine {
 
         // ── live intrinsics calibration: every genuinely new, steady view ──
         // (blur and the rolling shutter's shear would go into K)
-        let steady = self.cfg.scan_gate.check_motion(speed).is_ok();
+        let steady = self.cfg.still_view.check(speed).is_ok();
         if self.calib.collecting()
             && let Some(p) = &pose_res
         {
             let side = self.calib.side(&p.pose, &self.cfg.board);
             let msg = if !steady {
-                Some(format!("hold the phone steadier — {}/{} views", self.calib.count(), self.calib.target()))
+                Some(format!("hold the phone still for a moment — {}/{} views", self.calib.count(), self.calib.target()))
             } else {
                 match self.calib.offer(&self.tracker.corners, &self.tracker.ids, (w, hgt), side) {
                     Capture::Added | Capture::NotNeeded => Some(self.calib_progress()),
@@ -560,20 +575,12 @@ impl Engine {
             // readable until the next line is in
             if n_lines != before {
                 self.events |= ev::MESSAGES;
-                self.msgs.plane = format!("{n_lines} lines — vary the phone's tilt between sweeps");
+                self.msgs.plane = format!("{n_lines} lines — change the phone's height and tilt between holds");
                 if self.plane_cal.ready() && n_lines != self.plane_solved_at {
                     self.plane_solved_at = n_lines;
                     match self.plane_cal.solve(false) {
                         Some(fit) => self.accept_plane(fit, false),
-                        None => {
-                            self.msgs.plane = format!(
-                                "{n_lines} lines — fit {:.1}mm, {:.0}% inliers (need ≤ {:.1}mm, ≥ {:.0}%): vary the tilt, or force the fit",
-                                self.plane_cal.last_rms.unwrap_or(f64::NAN),
-                                100.0 * self.plane_cal.last_inlier_frac.unwrap_or(f64::NAN),
-                                self.cfg.plane_fit.max_rms_mm,
-                                100.0 * self.cfg.plane_fit.min_inlier_frac,
-                            );
-                        }
+                        None => self.msgs.plane = self.plane_not_yet(n_lines),
                     }
                 }
             }
@@ -622,6 +629,14 @@ impl Engine {
             }
             for (q, ins) in self.laser_px.iter().zip(&inside) {
                 if *ins { self.pts_in.push(*q) } else { self.pts_out.push(*q) }
+            }
+            // ── is the saved plane still where the laser is? ──
+            if self.scan_on
+                && scan_verdict == Some(Ok(()))
+                && let Some(s) = &board_stripe
+            {
+                self.plane_check.observe(&s.cam_pts, (n, d));
+                self.stop_if_laser_moved();
             }
         }
         if self.cloud.is_empty() {
@@ -803,7 +818,48 @@ impl Engine {
         self.events |= ev::MESSAGES;
     }
 
+    /// Why the plane fit over `n_lines` lines is not saved yet, and what to do.
+    fn plane_not_yet(&self, n_lines: usize) -> String {
+        let (cal, cfg) = (&self.plane_cal, &self.cfg.plane_fit);
+        let rms = cal.last_rms.unwrap_or(f64::NAN);
+        let inliers = cal.last_inlier_frac.unwrap_or(f64::NAN);
+        if !(rms <= cfg.max_rms_mm && inliers >= cfg.min_inlier_frac) {
+            return format!(
+                "{n_lines} lines — fit {rms:.1}mm, {:.0}% inliers (need ≤ {:.1}mm, ≥ {:.0}%): is the board empty? Vary the tilt, or force the fit",
+                100.0 * inliers,
+                cfg.max_rms_mm,
+                100.0 * cfg.min_inlier_frac,
+            );
+        }
+        match cal.last_uncertainty {
+            Some(u) => format!(
+                "{n_lines} lines — plane tilt ±{:.2}°, offset ±{:.2}mm (need ≤ {:.2}°, ≤ {:.2}mm): hold the phone higher and lower, and tilted more, between holds",
+                u.tilt_deg, u.offset_mm, cfg.max_tilt_sigma_deg, cfg.max_offset_sigma_mm,
+            ),
+            None => format!("{n_lines} lines — hold the phone higher and lower, and tilted more, between holds"),
+        }
+    }
+
+    /// The on-board stripe has left the saved plane: the laser moved in its
+    /// holder (or another module is in), and the points from here on would
+    /// be triangulated with a plane it no longer sweeps. The scan pauses
+    /// with the points so far; the user re-calibrates the laser plane, or
+    /// resumes when the check was wrong.
+    fn stop_if_laser_moved(&mut self) {
+        if let PlaneVerdict::Off { offset_mm } = self.plane_check.verdict() {
+            self.scan_on = false;
+            self.scan_stop = scan_stop::LASER_MOVED;
+            self.plane_check.reset();
+            self.events |= ev::MESSAGES;
+            self.msgs.scan = format!(
+                "scan paused: the stripe on the board is {offset_mm:.1} mm off the laser plane — did the laser move in its holder? Calibrate the laser plane again"
+            );
+            log::warn!("{}", self.msgs.scan);
+        }
+    }
+
     fn accept_plane(&mut self, fit: PlaneFit, forced: bool) {
+        let uncertainty = self.plane_cal.last_uncertainty;
         if !self.cloud.is_empty() {
             // the points so far are triangulated with the old plane: they end that scan
             self.close_photos("laser plane re-fitted");
@@ -811,13 +867,17 @@ impl Engine {
         let plane = SavedPlane { n: fit.n, d: fit.d, k: Some(self.k_base) };
         let saved = config::save_plane(&self.dir, &self.cfg.camera.id, &plane, fit.rms_mm, self.plane_cal.count());
         self.plane = Some(plane);
+        self.plane_check.reset();
         self.announce_setup();
         self.plane_active = false;
         self.plane_cal.reset();
         self.plane_solved_at = 0;
         let tag = if forced { " (forced)" } else { "" };
         self.msgs.plane = match saved {
-            Ok(()) => format!("SAVED plane{tag} | rms {:.2} mm", fit.rms_mm),
+            Ok(()) => match uncertainty {
+                Some(u) => format!("SAVED plane{tag} | rms {:.2} mm, tilt ±{:.2}°, offset ±{:.2} mm", fit.rms_mm, u.tilt_deg, u.offset_mm),
+                None => format!("SAVED plane{tag} | rms {:.2} mm", fit.rms_mm),
+            },
             Err(e) => format!("plane fitted{tag} but NOT saved: {e}"),
         };
         self.events |= ev::MESSAGES | ev::PLANE_SAVED;
@@ -897,6 +957,7 @@ impl Engine {
         o.set(h::K_CALIBRATED, self.k_file.is_some() as u8 as f64);
         o.set(h::K_OK, k_ok as u8 as f64);
         o.set(h::N_MARKERS, n_markers as f64);
+        o.set(h::FOREIGN_MARKERS, self.tracker.n_foreign_markers() as f64);
         o.set(h::FX, k.fx);
         o.set(h::FY, k.fy);
         o.set(h::CX, k.cx);
@@ -990,6 +1051,10 @@ impl Engine {
                 self.calib.reset();
                 "calibration reset".to_string()
             }
+            cmd::PLANE_START if !self.k_ok() => {
+                // lines met through an uncalibrated lens would be saved with it
+                "calibrate the camera at this focus first".to_string()
+            }
             cmd::PLANE_START => {
                 // lines collected before a pause are kept: a fitted plane
                 // or anything that invalidates them clears them already
@@ -997,8 +1062,9 @@ impl Engine {
                 self.calib.pause();
                 self.scan_on = false;
                 match self.plane_cal.n_lines() {
-                    0 => "sweep the laser across the board at varied tilts".to_string(),
-                    n => format!("{n} lines kept — sweep on at other tilts"),
+                    // sliding the phone over the board repeats the same line: only height and tilt add one
+                    0 => "hold the stripe on the empty board, changing the phone's height and tilt between holds".to_string(),
+                    n => format!("{n} lines kept — go on at other heights and tilts"),
                 }
             }
             cmd::PLANE_STOP => {
@@ -1018,12 +1084,15 @@ impl Engine {
             cmd::SCAN_START => {
                 if self.plane.is_none() {
                     "calibrate the laser plane first".to_string()
+                } else if !self.k_ok() {
+                    "the camera calibration was taken at another focus — calibrate the camera again, or go back to its focus".to_string()
                 } else if self.usable_plane().is_none() {
                     "the laser plane was fitted with another camera calibration — calibrate it again".to_string()
                 } else {
                     self.scan_on = true;
                     self.scan_stop = scan_stop::NONE;
                     self.gate_stats = GateStats::default();
+                    self.plane_check.reset();
                     self.plane_active = false;
                     self.calib.pause();
                     "scanning…".to_string()
@@ -1401,6 +1470,7 @@ impl Engine {
             "k_focus": self.k_file.as_ref().and_then(|f| f.focus_diopters),
             "plane_file": match (self.plane, self.usable_plane()) {
                 (None, _) => "no laser plane",
+                (Some(_), None) if !self.k_ok() => "laser plane unused: the camera is not calibrated at this focus",
                 (Some(_), None) => "laser plane fitted with another camera calibration",
                 (Some(_), Some(_)) => "laser plane loaded",
             },

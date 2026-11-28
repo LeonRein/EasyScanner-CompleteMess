@@ -112,7 +112,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val CALIB_EXHAUSTED = 67
         /** Why the core ended the scan by itself, a [ScanStop] reason. */
         const val SCAN_STOP_REASON = 68
-        const val LEN = 69
+        /** Markers in view that are not on the configured board: a larger printed board. */
+        const val FOREIGN_MARKERS = 69
+        const val LEN = 70
     }
 
     /** States in [H.GYRO_STATE], mirroring `scan_algo::fusion::GyroState`. */
@@ -213,6 +215,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val NONE = 0
         const val CLOUD_FULL = 1
         const val BOARD_MOVED = 2
+        /** The stripe on the board left the saved laser plane: the laser moved. */
+        const val LASER_MOVED = 3
     }
 
     /** Calibration states in [H.CALIB_STATE], mirroring `calib::CalibState`. */

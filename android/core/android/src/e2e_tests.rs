@@ -23,7 +23,7 @@ use scan_algo::rolling::RowClock;
 
 use crate::board::make_board;
 use crate::engine::{Engine, cmd};
-use crate::frame_out::{ev, h, photo_state};
+use crate::frame_out::{ev, h, photo_state, scan_stop};
 use scan_algo::surface_monitor::SurfaceState;
 
 const W: usize = 1280;
@@ -287,6 +287,9 @@ fn laser_plane_calibration_recovers_the_plane_and_scan_classifies() {
     let (n_true, d_true) = truth_plane();
     let (mut e, dir) = engine("plane", k);
     let r = Renderer::new();
+    // lines are only met through a calibrated lens
+    assert!(e.command(cmd::PLANE_START, "").contains("calibrate the camera"), "{}", e.messages());
+    calibrated(&mut e, &dir, k);
     e.command(cmd::PLANE_START, "");
     let mut saved = false;
     for (i, p) in viewpoints(40).iter().enumerate() {
@@ -558,6 +561,7 @@ fn scan_gate_keeps_steady_frames_and_rejects_fast_motion() {
     let (mut e, dir) = engine("gate", k);
     let plane = config::SavedPlane { n: n_true, d: d_true, k: Some(k) };
     config::save_plane(&dir, "test", &plane, 0.3, 1000).unwrap();
+    calibrated(&mut e, &dir, k);
     e.configure(&format!(
         r#"{{"camera":{{"id":"test","guess":{{"fx":{},"fy":{},"cx":{},"cy":{},"dist":[0,0,0,0,0],"width":{},"height":{}}}}}}}"#,
         k.fx, k.fy, k.cx, k.cy, k.width, k.height
@@ -596,6 +600,101 @@ fn scan_gate_keeps_steady_frames_and_rejects_fast_motion() {
 }
 
 #[test]
+fn a_laser_that_left_its_saved_plane_pauses_the_scan() {
+    let k = truth_k();
+    let (n_true, d_true) = truth_plane();
+    let (mut e, dir) = engine("laser_moved", k);
+    let save = |d: f64| config::save_plane(&dir, "test", &config::SavedPlane { n: n_true, d, k: Some(k) }, 0.3, 1000).unwrap();
+    let r = Renderer::new();
+    let still = r.render(&k, &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), Some((n_true, d_true)));
+    let scan_for = |e: &mut Engine, frames: usize| {
+        assert!(e.command(cmd::SCAN_START, "").starts_with("scanning"), "{}", e.messages());
+        let mut out = Vec::new();
+        for _ in 0..frames {
+            out = step(e, &still);
+        }
+        out
+    };
+
+    // the saved plane is the laser's: the scan goes on
+    save(d_true);
+    calibrated(&mut e, &dir, k);
+    let out = scan_for(&mut e, 45);
+    assert_eq!(out[h::SCAN_ON], 1.0, "{}", e.messages());
+
+    // the laser sits 5 mm off the plane it was calibrated at
+    save(d_true + 5.0);
+    configure(&mut e, k, "");
+    let out = scan_for(&mut e, 45);
+    assert_eq!(out[h::SCAN_ON], 0.0, "{}", e.messages());
+    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::LASER_MOVED);
+    assert!(e.messages().contains("off the laser plane"), "{}", e.messages());
+}
+
+#[test]
+fn a_printed_board_larger_than_the_configured_one_is_noticed() {
+    let k = truth_k();
+    let (mut e, _dir) = engine("foreign", k);
+    let r = Renderer::new();
+    let yuv = r.render(&k, &pose(450.0, 0.2, -0.2, 0.1, [0.0, 0.0]), None);
+    let out = step(&mut e, &yuv);
+    assert_eq!(out[h::DETECTED], 1.0);
+    assert_eq!(out[h::FOREIGN_MARKERS], 0.0, "every marker is on the right board");
+
+    // the settings name a board two rows shorter than the print
+    let b = spec();
+    let smaller = format!(
+        r#","board":{{"squares_x":{},"squares_y":{},"square_mm":{},"marker_mm":{},"dict":{}}}"#,
+        b.squares_x,
+        b.squares_y - 2,
+        b.square_mm,
+        b.marker_mm,
+        b.dict
+    );
+    configure(&mut e, k, &smaller);
+    let out = step(&mut e, &yuv);
+    assert!(out[h::FOREIGN_MARKERS] >= 2.0, "{} foreign markers", out[h::FOREIGN_MARKERS]);
+}
+
+/// The test camera at lens focus `focus` (diopters).
+fn configure_focus(e: &mut Engine, k: Intrinsics, focus: f64) {
+    let cfg = format!(
+        r#"{{"camera":{{"id":"test","focus_diopters":{focus},"guess":{{"fx":{},"fy":{},"cx":{},"cy":{},"dist":[0,0,0,0,0],"width":{},"height":{}}}}}}}"#,
+        k.fx, k.fy, k.cx, k.cy, k.width, k.height
+    );
+    e.configure(&cfg).unwrap();
+}
+
+#[test]
+fn another_focus_retires_the_laser_plane_until_the_calibrated_one_is_back() {
+    let k = truth_k();
+    let (n_true, d_true) = truth_plane();
+    let (mut e, dir) = engine("focus", k);
+    save_truth_intrinsics(&dir, k, Some(3.0));
+    config::save_plane(&dir, "test", &config::SavedPlane { n: n_true, d: d_true, k: Some(k) }, 0.3, 1000).unwrap();
+    configure_focus(&mut e, k, 3.0);
+    let r = Renderer::new();
+    let yuv = r.render(&k, &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), Some((n_true, d_true)));
+    let out = step(&mut e, &yuv);
+    assert_eq!((out[h::K_OK], out[h::PLANE_OK]), (1.0, 1.0), "{}", e.messages());
+
+    // the lens refocused: its calibration, and the plane met through it, no longer hold
+    configure_focus(&mut e, k, 2.0);
+    let out = step(&mut e, &yuv);
+    assert_eq!((out[h::K_OK], out[h::PLANE_OK]), (0.0, 0.0), "{}", e.messages());
+    let msg = e.command(cmd::SCAN_START, "");
+    assert!(msg.contains("another focus"), "{msg}");
+    assert!(e.command(cmd::PLANE_START, "").contains("calibrate the camera"), "{}", e.messages());
+    assert_eq!(step(&mut e, &yuv)[h::SCAN_ON], 0.0);
+
+    // back at the calibrated focus, both are in use again
+    configure_focus(&mut e, k, 3.0);
+    let out = step(&mut e, &yuv);
+    assert_eq!((out[h::K_OK], out[h::PLANE_OK]), (1.0, 1.0), "{}", e.messages());
+    assert!(e.command(cmd::SCAN_START, "").starts_with("scanning"), "{}", e.messages());
+}
+
+#[test]
 fn gyro_and_row_timing_reach_the_pose() {
     use scan_algo::imu::GyroSample;
     let k = truth_k();
@@ -628,6 +727,12 @@ fn gyro_and_row_timing_reach_the_pose() {
 
 /// The truth K saved as this camera's calibration, so the engine trusts it.
 fn calibrated(e: &mut Engine, dir: &std::path::Path, k: Intrinsics) {
+    save_truth_intrinsics(dir, k, None);
+    configure(e, k, "");
+}
+
+/// `k` saved as this camera's calibration, taken at lens focus `focus`.
+fn save_truth_intrinsics(dir: &std::path::Path, k: Intrinsics, focus: Option<f64>) {
     let file = IntrinsicsFile {
         fx: k.fx,
         fy: k.fy,
@@ -638,12 +743,11 @@ fn calibrated(e: &mut Engine, dir: &std::path::Path, k: Intrinsics) {
         width: k.width as u32,
         height: k.height as u32,
         camera_id: Some("test".into()),
-        focus_diopters: None,
+        focus_diopters: focus,
         rms_px: Some(0.1),
         sigma_px: None,
     };
     config::save_intrinsics(dir, &file).unwrap();
-    configure(e, k, "");
 }
 
 /// Steady views of the board from a ring of directions, each held long

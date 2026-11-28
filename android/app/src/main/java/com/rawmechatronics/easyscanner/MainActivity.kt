@@ -61,6 +61,14 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     @Volatile private var info: CameraInfo? = null
     @Volatile private var governor: ResolutionGovernor? = null
+
+    /**
+     * The analysis size the core's held calibration views or open photo
+     * session were taken at, on which camera; null while nothing pins it.
+     * A camera reopened after a pause starts there, not at the largest size:
+     * a new size would start the calibration set over.
+     */
+    @Volatile private var pinnedSize: Pair<String, android.util.Size>? = null
     private var settings: AppSettings? = null
     private var mode = Mode.VIEW
     private var messages = JSONObject()
@@ -259,10 +267,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (inf.gyroClockShared) gyro.start() else gyro.stop()
         val sizes = inf.analysisSizes
         // a size the camera refused before is not tried again on every resume
-        val first = sizes.indexOfFirst { it !in refusedSizes }.takeIf { it >= 0 } ?: sizes.lastIndex
+        val largest = sizes.indexOfFirst { it !in refusedSizes }.takeIf { it >= 0 } ?: sizes.lastIndex
+        val pinned = pinnedSize?.takeIf { it.first == inf.id }?.second
+        val first = sizes.indexOf(pinned).takeIf { it >= 0 && pinned !in refusedSizes } ?: largest
         governor = if (st.autoResolution) {
             ResolutionGovernor(sizes.map { FrameSize(it.width, it.height) }, st.targetFps, first)
-                .also { it.limitTo(first, System.nanoTime()) }
+                .also { it.limitTo(largest, System.nanoTime()) }
         } else null
         camera.open(inf, b.texture.surfaceTexture!!, sizes[first], st)
         renderPanel()
@@ -304,6 +314,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             // photo session (its stills share one K)
             g.frozen = CalibrationStatus.of(r).holdsViews || (photos != Photo.OFF && photos != Photo.NO_PHOTOS)
             val from = g.size
+            pinnedSize = info?.takeIf { g.frozen }?.let { it.id to android.util.Size(r[H.FRAME_W].toInt(), r[H.FRAME_H].toInt()) }
             // frames still in flight from before a switch say nothing about the new size
             if (r[H.FRAME_W].toInt() != from.width || r[H.FRAME_H].toInt() != from.height) return@let
             g.onFrame(r.procMs, System.nanoTime())?.let { idx ->
@@ -438,6 +449,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         messages.keys().asSequence().mapNotNull { messages.opt(it) as? String }.filter { it.isNotEmpty() }.toList()
 
     private fun boardStatusOf(r: FrameResult) = when {
+        r[H.FOREIGN_MARKERS] >= FOREIGN_MARKERS -> BoardStatus(getString(R.string.board_status_mismatch), BoardStatus.Kind.MISMATCH)
         r.flag(H.DETECTED) -> BoardStatus(getString(R.string.board_status_found), BoardStatus.Kind.FOUND)
         r[H.N_MARKERS] >= MISMATCH_MARKERS -> BoardStatus(getString(R.string.board_status_mismatch), BoardStatus.Kind.MISMATCH)
         else -> BoardStatus(getString(R.string.board_status_none), BoardStatus.Kind.NONE)
@@ -746,6 +758,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     ?: "${board.squaresX}×${board.squaresY} · ${board.squareMm} / ${board.markerMm} mm · dict ${board.dict}"
                 val seen = r?.flag(H.DETECTED) == true
                 val mismatch = !seen && f(H.N_MARKERS) >= MISMATCH_MARKERS
+                // found, yet markers beyond its rows: the print is a larger board
+                val larger = f(H.FOREIGN_MARKERS) >= FOREIGN_MARKERS
                 PanelContent(
                     title = getString(R.string.title_board),
                     instruction = getString(R.string.instr_board),
@@ -754,6 +768,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                         .joinToString("\n"),
                     notice = when {
                         mismatch -> Notice(getString(R.string.board_mismatch), Notice.Level.WARNING)
+                        larger -> Notice(getString(R.string.board_larger), Notice.Level.WARNING)
                         else -> r?.let { surfaceNotice(it) }
                     },
                     primary = PanelAction(
@@ -966,6 +981,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val why = when (reason) {
             ScanStop.CLOUD_FULL -> R.string.scan_stopped_full
             ScanStop.BOARD_MOVED -> R.string.scan_stopped_board_moved
+            ScanStop.LASER_MOVED -> R.string.scan_stopped_laser_moved
             else -> return
         }
         showNote(getString(why))
@@ -1250,6 +1266,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val STEPS = listOf(Step.BOARD, Step.FOCUS, Step.CAMERA, Step.LASER, Step.SCAN)
         /** ArUco markers in view without a board: the settings name another board. */
         const val MISMATCH_MARKERS = 4f
+
+        /** Markers off the configured board that make it the wrong one (one can be a misread). */
+        const val FOREIGN_MARKERS = 2f
         /** Board corners needed before the guided flow trusts the board. */
         const val MIN_BOARD_CORNERS = 12f
         /** Laser lines needed for an early plane fit. */

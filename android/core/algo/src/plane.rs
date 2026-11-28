@@ -19,6 +19,14 @@ pub struct PlaneFitCfg {
     /// Fewer than this share of the points inside the band rejects the fit:
     /// many outliers mean bad poses or a wrong stripe, not a plane.
     pub min_inlier_frac: f64,
+    /// The plane's tilt may be this uncertain (degrees, one sigma) at most.
+    /// A low RMS says the points lie on a plane, not that the plane is pinned
+    /// down: each line's points share their frame's pose error, so a few
+    /// lines close together leave the tilt loose however many points they
+    /// hold. 0 (or a non-finite value) switches the check off.
+    pub max_tilt_sigma_deg: f64,
+    /// … and its offset at the middle of the calibrated region (mm).
+    pub max_offset_sigma_mm: f64,
 }
 
 impl Default for PlaneFitCfg {
@@ -26,8 +34,106 @@ impl Default for PlaneFitCfg {
         // The old gate (RMS ≤ 6 mm over a 3 mm band, ≥ 40 % inliers) could
         // never fail on RMS. The desktop prototype's real fit came out at
         // 0.76 mm; 1.2 mm leaves headroom for a slightly noisier phone.
-        PlaneFitCfg { ransac_tol_mm: 2.5, max_rms_mm: 1.2, min_inlier_frac: 0.6 }
+        // The benchmark prices a 0.1° plane tilt at ~1.3 mm of scan error and
+        // a 0.5 mm shift at ~1.6 mm (docs/accuracy-benchmark.md). With the
+        // ~0.3 mm pose error of a real frame, 0.1° takes some 40 lines spread
+        // over 20 cm, where the first ten lines in a few centimetres gave
+        // ~0.3°: a start to be tightened once real recordings show what a
+        // hand-held calibration reaches.
+        PlaneFitCfg { ransac_tol_mm: 2.5, max_rms_mm: 1.2, min_inlier_frac: 0.6, max_tilt_sigma_deg: 0.1, max_offset_sigma_mm: 0.3 }
     }
+}
+
+/// How well the collected lines pin the plane down: jackknife estimates
+/// over the lines (each refit leaves one line out), so the error a line's
+/// points share, its frame's pose error, is counted once per line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaneUncertainty {
+    /// One sigma of the normal's direction (degrees).
+    pub tilt_deg: f64,
+    /// One sigma of the plane's offset at the centroid of the points (mm).
+    pub offset_mm: f64,
+}
+
+/// Running sums over a set of points (count, sum, sum of outer products):
+/// the least-squares plane through any union or difference of sets.
+#[derive(Clone, Copy, Debug, Default)]
+struct PointSums {
+    count: f64,
+    sum: V3,
+    sum_sq: M3,
+}
+
+impl PointSums {
+    fn push(&mut self, p: V3) {
+        self.count += 1.0;
+        self.sum = add(self.sum, p);
+        for (row, &pi) in self.sum_sq.iter_mut().zip(&p) {
+            for (cell, &pj) in row.iter_mut().zip(&p) {
+                *cell += pi * pj;
+            }
+        }
+    }
+
+    /// `self` with `other`'s points added (`sign` 1) or taken out (`sign` −1).
+    fn combined(&self, other: &PointSums, sign: f64) -> PointSums {
+        let mut sum_sq = self.sum_sq;
+        for (row, other_row) in sum_sq.iter_mut().zip(&other.sum_sq) {
+            for (cell, &o) in row.iter_mut().zip(other_row) {
+                *cell += sign * o;
+            }
+        }
+        PointSums { count: self.count + sign * other.count, sum: add(self.sum, scale(other.sum, sign)), sum_sq }
+    }
+
+    /// The least-squares plane: its unit normal (`n.z ≤ 0`) and centroid.
+    fn plane(&self) -> Option<(V3, V3)> {
+        if self.count < 3.0 {
+            return None;
+        }
+        let mean = scale(self.sum, 1.0 / self.count);
+        let mut scatter = self.sum_sq;
+        for (row, &mi) in scatter.iter_mut().zip(&mean) {
+            for (cell, &mj) in row.iter_mut().zip(&mean) {
+                *cell -= self.count * mi * mj;
+            }
+        }
+        let (_, vecs) = sym3_eigen(&scatter);
+        let n = vecs[2];
+        Some((if n[2] > 0.0 { scale(n, -1.0) } else { n }, mean))
+    }
+}
+
+/// The jackknife over `lines` (each a set of points) of the plane `fit`,
+/// on the points within `tol_mm` of it: `None` with fewer than three lines.
+fn jackknife(lines: &[&[V3]], fit: &PlaneFit, tol_mm: f64) -> Option<PlaneUncertainty> {
+    let per_line: Vec<PointSums> = lines
+        .iter()
+        .map(|pts| {
+            let mut sums = PointSums::default();
+            pts.iter().filter(|&&p| (dot(fit.n, p) - fit.d).abs() < tol_mm).for_each(|&p| sums.push(p));
+            sums
+        })
+        .filter(|sums| sums.count > 0.0)
+        .collect();
+    if per_line.len() < 3 {
+        return None;
+    }
+    let total = per_line.iter().fold(PointSums::default(), |acc, line| acc.combined(line, 1.0));
+    // the full fit passes through the centroid
+    let (n_all, centroid) = total.plane()?;
+    let (mut tilt_sq, mut offset_sq, mut used) = (0.0, 0.0, 0usize);
+    for (n, m) in per_line.iter().filter_map(|line| total.combined(line, -1.0).plane()) {
+        tilt_sq += dot(n, n_all).clamp(-1.0, 1.0).acos().powi(2);
+        // how far this plane passes from the full fit's centroid
+        offset_sq += dot(n, sub(centroid, m)).powi(2);
+        used += 1;
+    }
+    if used < 3 {
+        return None;
+    }
+    let k = (used - 1) as f64 / used as f64;
+    Some(PlaneUncertainty { tilt_deg: (k * tilt_sq).sqrt().to_degrees(), offset_mm: (k * offset_sq).sqrt() })
 }
 
 /// Small, fast, seedable PRNG (xorshift64*) for RANSAC sampling.
@@ -118,12 +224,16 @@ pub struct PlaneCalibrator {
     pub dup_offset_mm: f64,
     lines: Vec<(V3, V3)>,
     pts: Vec<V3>,
+    /// Where each line's points end in `pts`.
+    line_ends: Vec<usize>,
     // running sums for the O(1) spread
     sum: V3,
     sum_sq: M3,
     pub last_rms: Option<f64>,
     /// Inlier share of the last fit.
     pub last_inlier_frac: Option<f64>,
+    /// How well the last fit's lines pin the plane down.
+    pub last_uncertainty: Option<PlaneUncertainty>,
     rng: Rng,
 }
 
@@ -138,10 +248,12 @@ impl PlaneCalibrator {
             dup_offset_mm: 8.0,
             lines: Vec::new(),
             pts: Vec::new(),
+            line_ends: Vec::new(),
             sum: [0.0; 3],
             sum_sq: [[0.0; 3]; 3],
             last_rms: None,
             last_inlier_frac: None,
+            last_uncertainty: None,
             rng: Rng::new(0x9E37_79B9_7F4A_7C15),
         }
     }
@@ -177,16 +289,19 @@ impl PlaneCalibrator {
             }
         }
         self.pts.extend_from_slice(cam_pts);
+        self.line_ends.push(self.pts.len());
         self.lines.len()
     }
 
     pub fn reset(&mut self) {
         self.lines.clear();
         self.pts.clear();
+        self.line_ends.clear();
         self.sum = [0.0; 3];
         self.sum_sq = [[0.0; 3]; 3];
         self.last_rms = None;
         self.last_inlier_frac = None;
+        self.last_uncertainty = None;
     }
 
     pub fn n_lines(&self) -> usize {
@@ -221,7 +336,8 @@ impl PlaneCalibrator {
     }
 
     /// Fit + validate. `force` accepts the best fit even when it fails the
-    /// quality gate ([`PlaneFitCfg`]: inlier RMS and inlier share).
+    /// quality gate ([`PlaneFitCfg`]: inlier RMS, inlier share, and how well
+    /// the lines pin the plane down).
     pub fn solve(&mut self, force: bool) -> Option<PlaneFit> {
         if self.n_lines() < 3 {
             return None;
@@ -240,6 +356,17 @@ impl PlaneCalibrator {
         let fit = fit_plane_ransac(&sample, self.fit.ransac_tol_mm, 250, &mut self.rng)?;
         self.last_rms = Some(fit.rms_mm);
         self.last_inlier_frac = Some(fit.inliers as f64 / sample.len() as f64);
+        let mut start = 0;
+        let lines: Vec<&[V3]> = self
+            .line_ends
+            .iter()
+            .map(|&end| {
+                let line = &self.pts[start..end];
+                start = end;
+                line
+            })
+            .collect();
+        self.last_uncertainty = jackknife(&lines, &fit, self.fit.ransac_tol_mm);
         if !force && !self.acceptable(&fit, sample.len()) {
             return None;
         }
@@ -248,7 +375,14 @@ impl PlaneCalibrator {
 
     /// The fit passes the quality gate.
     pub fn acceptable(&self, fit: &PlaneFit, n_points: usize) -> bool {
-        fit.rms_mm <= self.fit.max_rms_mm && (fit.inliers as f64) >= self.fit.min_inlier_frac * n_points as f64
+        fit.rms_mm <= self.fit.max_rms_mm && (fit.inliers as f64) >= self.fit.min_inlier_frac * n_points as f64 && self.pinned_down()
+    }
+
+    /// The last fit's lines pin the plane down well enough.
+    pub fn pinned_down(&self) -> bool {
+        let within = |x: f64, limit: f64| !(limit.is_finite() && limit > 0.0) || x <= limit;
+        self.last_uncertainty
+            .is_some_and(|u| within(u.tilt_deg, self.fit.max_tilt_sigma_deg) && within(u.offset_mm, self.fit.max_offset_sigma_mm))
     }
 }
 
@@ -336,7 +470,8 @@ mod tests {
         let mut noisy = noisy_calibrator(2.0, 0);
         assert!(noisy.solve(false).is_none(), "rms {:?}", noisy.last_rms);
         assert!(noisy.last_rms.unwrap() > PlaneFitCfg::default().max_rms_mm);
-        let old = PlaneFitCfg { ransac_tol_mm: 3.0, max_rms_mm: 6.0, min_inlier_frac: 0.4 };
+        let old =
+            PlaneFitCfg { ransac_tol_mm: 3.0, max_rms_mm: 6.0, min_inlier_frac: 0.4, max_tilt_sigma_deg: 0.0, max_offset_sigma_mm: 0.0 };
         noisy.fit = old;
         assert!(noisy.solve(false).is_some(), "the old thresholds accepted it");
         assert!(noisy_calibrator(2.0, 0).solve(true).is_some(), "force still saves");
@@ -345,6 +480,43 @@ mod tests {
         let mut cal = noisy_calibrator(0.3, 480);
         assert!(cal.solve(false).is_none());
         assert!(cal.last_inlier_frac.unwrap() < 0.6, "{:?}", cal.last_inlier_frac);
+    }
+
+    /// `count` lines on the plane, `gap` mm apart across the stripe, each
+    /// shifted as a whole by up to ±`pose_err` mm off the plane, the way one
+    /// frame's pose error moves all of its points together.
+    fn lines_with_pose_error(count: usize, gap: f64, pose_err: f64) -> PlaneCalibrator {
+        let n = normalize([0.8, -0.2, -0.5]).unwrap();
+        let mut rng = Rng::new(5);
+        let mut cal = PlaneCalibrator::new(3);
+        for k in 0..count {
+            let shift = (rng.below(1000) as f64 / 1000.0 - 0.5) * 2.0 * pose_err;
+            let line: Vec<V3> = plane_line(n, -160.0, [1.0, 0.1 * (k % 3) as f64, 0.2], k as f64 * gap, &mut rng)
+                .into_iter()
+                .map(|p| add(p, scale(n, shift)))
+                .collect();
+            cal.add(&line);
+        }
+        cal
+    }
+
+    #[test]
+    fn a_low_rms_from_a_few_close_lines_does_not_pin_the_plane_down() {
+        // ten lines within 4 cm: every point lies on a plane, the tilt is loose
+        let mut close = lines_with_pose_error(10, 4.0, 0.6);
+        assert!(close.ready(), "spread {}", close.spread());
+        assert!(close.solve(false).is_none());
+        assert!(close.last_rms.unwrap() < PlaneFitCfg::default().max_rms_mm);
+        let u = close.last_uncertainty.unwrap();
+        assert!(u.tilt_deg > PlaneFitCfg::default().max_tilt_sigma_deg, "{u:?}");
+        assert!(close.solve(true).is_some(), "force still saves");
+
+        // the same pose error over many lines across 20 cm: pinned down
+        let mut wide = lines_with_pose_error(40, 5.0, 0.6);
+        assert!(wide.solve(false).is_some(), "{:?}", wide.last_uncertainty);
+        let u = wide.last_uncertainty.unwrap();
+        let cfg = PlaneFitCfg::default();
+        assert!(u.tilt_deg < cfg.max_tilt_sigma_deg && u.offset_mm < cfg.max_offset_sigma_mm, "{u:?}");
     }
 
     #[test]

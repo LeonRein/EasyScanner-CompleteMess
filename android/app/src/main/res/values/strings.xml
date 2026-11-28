@@ -82,6 +82,7 @@
     <string name="surface_verified">Board shape: measured, %1$.1f mm off flat</string>
     <string name="surface_replaced">The board was moved, so its shape was measured again.</string>
     <string name="board_mismatch">Markers seen, but they do not fit this board: pick the board you printed.</string>
+    <string name="board_larger">Markers of a larger board are in view: the printed board is bigger than this one. Pick the board you printed.</string>
     <string name="act_board_ok">Board is right</string>
     <string name="act_board_change">Other board</string>
     <string name="board_pick">The board you printed</string>
@@ -143,6 +144,7 @@
     <string name="photo_hold_steady">photo due: hold steady</string>
     <string name="scan_stopped_full">The scan stopped: the point cloud is full. Finish the scan to save it.</string>
     <string name="scan_stopped_board_moved">The scan stopped: the board was moved. The points so far belong to its old position: export or clear them before scanning on.</string>
+    <string name="scan_stopped_laser_moved">The scan paused: the laser line on the board no longer matches the laser calibration. The laser probably moved in its holder. Calibrate the laser again, then scan on.</string>
     <string name="act_resume">Resume</string>
     <string name="act_finish">Finish</string>
     <string name="act_discard">Discard scan</string>

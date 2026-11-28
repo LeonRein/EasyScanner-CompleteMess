@@ -12,7 +12,7 @@ back so the pipeline can be tuned on real data.
 | Board | you: pick the printed board, point the phone at it | once per board |
 | Focus | you: lock it at the scanning distance | once, and after every focus change |
 | Camera intrinsics | you move the phone, the app solves | once per focus |
-| Laser plane (where the laser sheet lies) | you sweep the stripe over the empty board, the app fits | after every camera calibration and whenever the laser moves in its holder |
+| Laser plane (where the laser sheet lies) | you hold the stripe on the empty board at many heights and tilts, the app fits | after every camera calibration and whenever the laser moves in its holder (a scan pauses by itself when the stripe on the board leaves the saved plane) |
 
 The laser is modelled as a flat sheet of light. Its shape is not
 calibrated; the plane fit's RMS shows how flat it is.
@@ -27,7 +27,7 @@ calibrated; the plane fit's RMS shows how flat it is.
   once. Builds from before the shared signing key need one uninstall first;
   from then on every build is signed with the same key, so a newer APK
   installs over an older one and keeps the calibrations.
-- **Print a board**: `charuco/boards/charuco_A3_6x8_45mm.pdf` (or A4) at
+- **Print a board**: `charuco/boards/charuco_A3_6x8_45mm.pdf` (or A4, or A2) at
   100 % ("Actual size"), check the 100 mm scale bar with a ruler, and glue
   the sheet flat onto something stiff. If the scale bar is off, enter the
   measured square and marker sizes in Settings → ChArUco board.
@@ -37,13 +37,23 @@ calibrated; the plane fit's RMS shows how flat it is.
 
 ## Without the laser
 
-1. **Board**: *Change board* and pick the printed board's preset (A3 or
-   A4), then point the phone at it; *Board OK* becomes available once enough
-   corners are found.
-2. **Focus**: hold the phone at the scanning distance (25–40 cm) and lock
-   the focus.
-3. **Camera**: Start, then move the phone slowly around the board at varied
-   tilts and distances until it is saved; the wizard then moves on by itself.
+1. **Board**: *Change board* and pick the printed board's preset (A2, A3
+   or A4), then point the phone at it; *Board OK* becomes available once
+   enough corners are found. Pick the exact preset: a smaller board than
+   the print is found too (its rows are the first rows of the larger one),
+   so the app warns when it sees markers that are not on the chosen board.
+2. **Focus**: hold the phone at the scanning distance and lock the focus.
+   Lock it about 35 cm above the board (a little closer for tall objects):
+   with the main camera's f/1.7 lens, everything from about 30 to 43 cm
+   then stays within 3 px of blur at 1920 px. Every later step happens in
+   that range. The whole A2 board only fits the picture from about 38 cm
+   on, and it does not need to: the camera calibration and the board
+   shape work from part of the board.
+3. **Camera**: Start, then move the phone around the board at varied tilts
+   within the focus range, and hold it still for a moment at each one: a
+   view only counts while the phone moves less than about 20 mm/s and
+   4 °/s, because the rolling shutter would otherwise shear the corners into
+   the calibration. The wizard moves on by itself once it is saved.
    Tilt the phone about 30° to each side: the solve waits until the board was
    seen from the left, the right, above and below, and the panel names the
    sides still missing. A rejected solve stops with its reason; *Add views*
@@ -58,20 +68,33 @@ shows, and anything that looks wrong (screenshots help).
 
 4. **Flash the laser switch** (`firmware/README.md`) and check it on the
    computer: the laser lights up a second after plugging in. Without the
-   firmware the MOSFET module keeps the laser off.
+   firmware the MOSFET module keeps the laser off. The app does not switch
+   the laser yet: it is on whenever the scanner is plugged into the phone,
+   so unplug it for the camera calibration if the stripe gets in the way.
 5. **Mount the laser**: start with the 90° module (focus 250 mm, the
-   thinnest line at scanning distance). Tilt it so the stripe crosses the
-   middle of the image at about 30 cm, then tighten the knob. Every later
+   thinnest line at scanning distance). Turn it in its clamp so the stripe
+   runs across the profile, not along it: a sheet of light that contains
+   the line from the camera to the laser leaves depth unmeasurable. Tilt it
+   so the stripe crosses the middle of the image at about 35 cm, then
+   tighten the knob. Every later
    change of the laser in its holder needs a new laser plane (step 7).
 6. **Connect** the scanner's USB-C to the phone. If Android asks which app
    should open the USB device, dismiss it.
-7. **Laser plane**: Start, then sweep the stripe across the *empty* board at
-   varied tilts and distances until the plane is saved
-   (`SAVED plane | rms <x> mm` in the laser step's messages). Note the RMS;
-   the phone scan in the README had 0.35 mm, lower is better.
+7. **Laser plane**: Start, then hold the stripe on the *empty* board and
+   change the phone's height (within the focus range) and tilt between
+   holds. Sliding the phone sideways over the board adds nothing: the
+   stripe then lies on the same line in the camera's frame. The plane is
+   saved once its tilt and offset are pinned down (one sigma at most 0.1°
+   and 0.3 mm, about 40 well-spread lines), not at the first fit
+   (`SAVED plane | rms <x> mm, tilt ±<y>°, offset ±<z> mm` in the laser
+   step's messages). Note the numbers; the phone scan in the README had an
+   RMS of 0.35 mm, lower is better.
 8. **Scan**: put the objects on the board, Start, and sweep the stripe over
    them slowly (the scan gate keeps frames below 120 mm/s and 25 °/s) while
-   walking around them; keep the board in view. 30–60 s is plenty. Finish.
+   walking around them; keep part of the board in view and stay in the
+   focus range. 30–60 s is plenty. Finish. If the scan pauses with *the
+   laser line on the board no longer matches the laser calibration*, the
+   laser moved in its holder: calibrate the laser plane again.
    Dim room light makes the red stripe easier to find. While scanning, the
    HUD shows the frames the gate kept and rejected (counted only while the
    stripe hits the scan volume) and the gyro state: it goes from
