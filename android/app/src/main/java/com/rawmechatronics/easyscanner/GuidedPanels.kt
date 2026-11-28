@@ -185,14 +185,15 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         // the collection's own progress, notices and buttons
         val collecting = c != null && c.state != Calib.IDLE && c.state != Calib.SAVED
         if (!rd.calibrated || collecting) {
+            val coverage = c?.let { calib.notice(it) }
             return PanelContent(
                 title = title,
                 instruction = ctx.getString(R.string.instr_calibrate),
                 help = help,
                 progress = c?.let { calib.progress(it) },
                 status = status,
-                notice = c?.let { calib.notice(it) }
-                    ?: s.calibStopped?.let { Notice(it, Notice.Level.WARNING) },
+                notice = coverage?.lead ?: s.calibStopped?.let { Notice(it, Notice.Level.WARNING) },
+                detail = coverage?.rest,
                 primary = c?.let { calib.primary(it, actions::calibration) }
                     ?: PanelAction(ctx.getString(R.string.act_start), icon = R.drawable.ic_play_arrow) { actions.calibration(Cmd.CALIB_START) },
                 overflow = listOfNotNull(c?.let { calib.reset(it, actions::calibration) }),

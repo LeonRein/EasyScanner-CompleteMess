@@ -56,6 +56,12 @@ data class Progress(val fraction: Float?, val label: String) {
 
 data class Notice(val text: String, val level: Level) {
     enum class Level { INFO, WARNING }
+
+    /** Its first line, what to do now: the panel keeps a notice short enough to fit (principle P6). */
+    val lead get() = copy(text = text.substringBefore('\n'))
+
+    /** The lines after the first, for the panel's secondary detail; null for a one-line notice. */
+    val rest get() = text.substringAfter('\n', "").ifEmpty { null }
 }
 
 /** The pill over the top-left corner of the camera picture: is the board in view? */

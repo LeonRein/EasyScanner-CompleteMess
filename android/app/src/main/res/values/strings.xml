@@ -79,7 +79,7 @@
     <string name="focus_locked_at">Locked, phone %1$s cm above the board</string>
     <string name="distance_cm">%1$s cm</string>
     <string name="title_calibrate">Calibrate</string>
-    <string name="instr_calibrate">Press Start. Tilt the phone to a new side at this distance and hold it still until the count goes up. Repeat from every side.</string>
+    <string name="instr_calibrate">Tilt the phone to each side in turn at this distance. Hold it still until the count goes up.</string>
     <string name="instr_calibrate_finish">Camera done. Keep tilting and holding still as before until the board shape and the gyro are done too.</string>
     <string name="instr_calibrate_done">Camera, board shape and gyro are measured for this session.</string>
     <string name="calibrate_done">All measured</string>
