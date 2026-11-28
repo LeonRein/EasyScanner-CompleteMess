@@ -43,6 +43,10 @@ data class GuidedScreen(
     val scanOn: Boolean,
     /** A scan session is open (started, maybe paused). */
     val sessionOpen: Boolean,
+    /** Finish was pressed and the scan is being written. */
+    val finishing: Boolean = false,
+    /** Why the last Finish could not write the scan (its session stays open), null when it could. */
+    val finishError: String? = null,
     /** The laser-plane calibration's own account of its last line or fit. */
     val planeMessage: String?,
     /** The camera calibration's own account, when it stopped for a reason the user did not give. */
@@ -257,13 +261,34 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val r = s.frame
         val photoState = s.f(H.PHOTO_STATE).toInt()
         val photos = s.sessionOpen && photoState != Photo.NO_PHOTOS && photoState != Photo.OFF
-        // the core paused the scan: the laser left its plane; resuming or re-calibrating clears it
-        val laserMoved = !s.scanOn && s.f(H.SCAN_STOP_REASON).toInt() == ScanStop.LASER_MOVED
+        // a stop reason the core gave belongs to the open session's points; a new scan starts without one
+        val stopped = if (s.sessionOpen && !s.scanOn) s.f(H.SCAN_STOP_REASON).toInt() else ScanStop.NONE
+        // the laser left its plane: resuming or re-calibrating clears it
+        val laserMoved = stopped == ScanStop.LASER_MOVED
+        // nothing more fits: Resume would stop at once, Finish is the way on
+        val full = stopped == ScanStop.CLOUD_FULL
         val instruction = when {
             !s.sessionOpen -> ctx.getString(R.string.instr_scan_place)
+            full -> ctx.getString(R.string.instr_scan_full)
             s.settings.photos.withScan -> ctx.getString(R.string.instr_scan) + " " + ctx.getString(R.string.instr_scan_photos)
             else -> ctx.getString(R.string.instr_scan)
         }
+        val finish = PanelAction(
+            ctx.getString(if (s.finishing) R.string.act_finishing else R.string.act_finish),
+            enabled = s.sessionOpen && !s.finishing,
+            icon = R.drawable.ic_check,
+        ) { actions.finishScan() }
+        val toggle = PanelAction(
+            ctx.getString(
+                when {
+                    s.scanOn -> R.string.act_pause
+                    s.sessionOpen -> R.string.act_resume
+                    else -> R.string.act_start
+                }
+            ),
+            enabled = !s.finishing,
+            icon = if (s.scanOn) R.drawable.ic_pause else R.drawable.ic_play_arrow,
+        ) { actions.toggleScan() }
         return PanelContent(
             title = ctx.getString(R.string.title_scan),
             instruction = instruction,
@@ -279,22 +304,13 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             ).joinToString("\n").ifEmpty { null },
             detail = listOfNotNull(r?.let { text.surface(it) }, text.motion(s.motion)).joinToString("\n").ifEmpty { null },
             notice = when {
+                s.finishError != null -> Notice(ctx.getString(R.string.scan_not_saved_notice, s.finishError), Notice.Level.WARNING)
+                full -> Notice(ctx.getString(R.string.scan_stopped_full), Notice.Level.WARNING)
                 laserMoved -> Notice(ctx.getString(R.string.scan_laser_moved_notice), Notice.Level.WARNING)
                 else -> r?.let { text.surfaceNotice(it) } ?: text.motionNotice(s.motion)
             },
-            primary = PanelAction(
-                ctx.getString(
-                    when {
-                        s.scanOn -> R.string.act_pause
-                        s.sessionOpen -> R.string.act_resume
-                        else -> R.string.act_start
-                    }
-                ),
-                icon = if (s.scanOn) R.drawable.ic_pause else R.drawable.ic_play_arrow,
-            ) { actions.toggleScan() },
-            secondary = PanelAction(ctx.getString(R.string.act_finish), enabled = s.sessionOpen, icon = R.drawable.ic_check) {
-                actions.finishScan()
-            },
+            primary = if (full || s.finishError != null) finish else toggle,
+            secondary = if (full || s.finishError != null) null else finish,
             overflow = listOfNotNull(
                 if (laserMoved) PanelAction(ctx.getString(R.string.act_calibrate_laser)) { actions.openStep(Step.LASER) } else null,
                 if (photos) PanelAction(ctx.getString(R.string.act_photo_now)) { actions.snapPhoto() } else null,

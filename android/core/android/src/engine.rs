@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use opencv::core::{CV_8UC1, Mat};
 use scan_algo::atomic_file::write_atomic;
@@ -83,6 +83,12 @@ pub mod cmd {
 
 /// The Z-up cloud a session keeps next to orbiter-native's `laser.ply`.
 const SESSION_SCAN_PLY: &str = "scan.ply";
+
+/// A running scan writes its cloud into the open session at least this
+/// often, so a crash or a dead battery loses at most this much of a sweep.
+const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
+/// ... and never spends more than 1/this of the scan's time writing it.
+const CHECKPOINT_DUTY: u32 = 20;
 
 /// Points drawn from the accumulated cloud each frame.
 const PREVIEW_POINTS: usize = 4000;
@@ -211,6 +217,10 @@ pub struct Engine {
     gate_stats: GateStats,
     /// The open session's raw recording, when sessions are recorded.
     recorder: Option<SessionRecorder>,
+    /// When a running scan next writes its cloud into the open session.
+    checkpoint_due: Instant,
+    /// Why the last Finish could not write the scan; the session stays open.
+    finish_error: Option<String>,
 }
 
 impl Engine {
@@ -263,6 +273,8 @@ impl Engine {
             stripe_seen: VecDeque::new(),
             gate_stats: GateStats::default(),
             recorder: None,
+            checkpoint_due: Instant::now(),
+            finish_error: None,
             cfg,
         };
         e.reload_calibrations(true);
@@ -727,6 +739,7 @@ impl Engine {
                 self.stop_if_laser_moved();
             }
         }
+        self.checkpoint_if_due();
         if self.cloud.is_empty() {
             self.preview.clear();
         } else if self.preview.is_empty() || self.frame_no.is_multiple_of(10) {
@@ -1204,9 +1217,14 @@ impl Engine {
                     "calibrate the laser plane first".to_string()
                 } else if self.usable_plane().is_none() {
                     "the laser plane was fitted with another camera calibration — calibrate it again".to_string()
+                } else if self.cloud.is_full() {
+                    // the next frame would stop it again
+                    self.scan_stop = scan_stop::CLOUD_FULL;
+                    format!("the point cloud is full ({} points) — finish this scan", self.cloud.len())
                 } else {
                     self.scan_on = true;
                     self.scan_stop = scan_stop::NONE;
+                    self.checkpoint_due = Instant::now() + CHECKPOINT_INTERVAL;
                     self.gate_stats = GateStats::default();
                     self.plane_check.reset();
                     self.plane_active = false;
@@ -1227,6 +1245,8 @@ impl Engine {
                 format!("paused — {} pts{saved}", self.cloud.len())
             }
             cmd::CLOUD_CLEAR => {
+                // a stop reason belongs to the points it stopped
+                self.scan_stop = scan_stop::NONE;
                 self.cloud.clear();
                 self.preview.clear();
                 self.cloud_unsaved = false;
@@ -1246,7 +1266,7 @@ impl Engine {
             }
             cmd::EXPORT_PLY => self.export_ply(arg),
             cmd::PHOTOS_START => self.open_photos(arg),
-            cmd::PHOTOS_STOP => self.close_photos("stopped"),
+            cmd::PHOTOS_STOP => self.finish_session(),
             cmd::PHOTO_SNAP => {
                 if self.photos.is_none() {
                     "start photos first".to_string()
@@ -1349,6 +1369,24 @@ impl Engine {
         Ok(n)
     }
 
+    /// A running scan's periodic checkpoint (see [`CHECKPOINT_INTERVAL`]).
+    /// A failure is reported and retried at the next interval; the points
+    /// stay in memory either way.
+    fn checkpoint_if_due(&mut self) {
+        if !(self.scan_on && self.cloud_unsaved && self.photos.is_some()) || Instant::now() < self.checkpoint_due {
+            return;
+        }
+        let t0 = Instant::now();
+        let res = self.write_session_clouds();
+        let took = t0.elapsed();
+        self.checkpoint_due = Instant::now() + CHECKPOINT_INTERVAL.max(took * CHECKPOINT_DUTY);
+        if let Err(e) = res {
+            log::warn!("scan checkpoint failed: {e}");
+            self.msgs.scan = format!("scanning — the points so far could NOT be saved: {e}");
+            self.events |= ev::MESSAGES;
+        }
+    }
+
     /// Remove the open session's checkpointed clouds.
     fn remove_session_clouds(&self) -> std::io::Result<()> {
         let Some(s) = &self.photos else { return Ok(()) };
@@ -1422,6 +1460,27 @@ impl Engine {
             }
             Err(e) => format!("photo session failed: {e}"),
         }
+    }
+
+    /// The user finishes the scan: its cloud is written, then the session
+    /// closes. A session whose cloud cannot be written (a full disk) stays
+    /// open with the cloud in memory, so Finish can be tried again;
+    /// `finish_error` tells the app.
+    fn finish_session(&mut self) -> String {
+        self.scan_on = false;
+        if self.photos.is_some()
+            && self.cloud_unsaved
+            && let Err(e) = self.write_session_clouds()
+        {
+            log::warn!("finish: the cloud was not written: {e}");
+            let msg = format!("the scan was NOT saved: {e}");
+            self.finish_error = Some(msg.clone());
+            self.events |= ev::MESSAGES;
+            return msg;
+        }
+        self.finish_error = None;
+        self.scan_stop = scan_stop::NONE;
+        self.close_photos("stopped")
     }
 
     /// Close the photo session: stills still in flight are dropped, the laser
@@ -1581,6 +1640,7 @@ impl Engine {
             "scan": self.msgs.scan,
             "photos": self.msgs.photos,
             "surface": self.msgs.surface,
+            "finish_error": self.finish_error,
             "intrinsics": format!("{intr}{focus_note}"),
             "plane_file": match (self.plane, self.usable_plane()) {
                 (None, _) => "no laser plane in this session",

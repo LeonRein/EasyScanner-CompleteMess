@@ -43,6 +43,11 @@ impl PointCloud {
         self.xyz.is_empty()
     }
 
+    /// No further point fits.
+    pub fn is_full(&self) -> bool {
+        self.xyz.len() >= self.max_points
+    }
+
     pub fn nbytes(&self) -> usize {
         self.len() * Self::BYTES_PER_POINT
     }
@@ -72,7 +77,8 @@ impl PointCloud {
             w,
             "ply\nformat binary_little_endian 1.0\nelement vertex {}\n\
              property float x\nproperty float y\nproperty float z\n\
-             property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n",
+             property uchar red\nproperty uchar green\nproperty uchar blue\n\
+             comment EasyScanner laser scan, units: millimetres\nend_header\n",
             self.len()
         )?;
         let mut buf = Vec::with_capacity(64 * 1024);

@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
@@ -104,6 +105,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      * closed it, and results from before the session started are told apart.
      */
     private var photoSerial = 0
+    /** Finish was pressed and the core is writing the scan: the session closes by our hand, not the core's. */
+    private var finishing = false
+    /** The coach line under the picture, kept readable over single-frame misses. */
+    private val coach = StableHint()
 
     private val wizard = Wizard()
     /** The guided steps the user did since the app started: only these count as done. */
@@ -455,10 +460,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             )
         }
         panel.renderBoardStatus(boardStatusOf(r))
-        panel.renderCoach(st?.let { stallHint(r, it) })
+        panel.renderCoach(coach.update(st?.let { stallHint(r, it) }, SystemClock.elapsedRealtime()))
 
         // the core closed our session (board, camera or calibration changed, the laser plane re-fitted)
-        val closedByCore = r[H.PHOTO_STATE].toInt() == Photo.OFF && photoDir != null &&
+        val closedByCore = !finishing && r[H.PHOTO_STATE].toInt() == Photo.OFF && photoDir != null &&
             r[H.PHOTO_SERIAL].toInt() == photoSerial
         // every read of r is above: what follows can render, which takes a newer frame
         val newCalib = r.flag(H.CALIB_ACTIVE)
@@ -502,7 +507,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun stallHint(r: FrameResult, st: AppSettings): String? {
         val running = when (mode) {
             ExpertMode.CAMERA -> calibActive
-            ExpertMode.LASER -> planeActive
+            // whether the line is in view matters before Start too: it is the check that the laser is plugged in
+            ExpertMode.LASER -> true
             ExpertMode.SCAN -> scanOn
             ExpertMode.VIEW -> false
         }
@@ -556,6 +562,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             ExpertMode.VIEW -> {}
         }
         mode = m
+        coach.reset()
         renderPanel()
     }
 
@@ -767,6 +774,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         planeActive = planeActive,
         scanOn = scanOn,
         sessionOpen = photoDir != null,
+        finishing = finishing,
+        // engine.rs finish_session: the scan could not be written, its session stays open
+        finishError = if (messages.isNull("finish_error")) null else messages.optString("finish_error"),
         planeMessage = messages.optString("plane", "").ifEmpty { null },
         // engine.rs: a calibration the core ended by itself (the setup changed under it)
         calibStopped = messages.optString("calib", "").takeIf { it.startsWith("camera calibration stopped") },
@@ -922,17 +932,36 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (!msg.startsWith("scanning")) showNote(msg)
     }
 
-    /** Close the session (the core stops the scan and writes its clouds) and copy it to Download. */
+    /**
+     * Close the session (the core stops the scan and writes its clouds) and
+     * copy it to Download. When the core cannot write the scan (a full disk)
+     * the session stays open with its points and the Scan step says why, so
+     * Finish can be pressed again once there is room.
+     */
     private fun finishScan() {
         val dir = photoDir ?: return
-        processor.command(Cmd.PHOTOS_STOP) { exportSession(dir) }
-        endPhotos()
-        copied = null
-        exporting = dir
-        copyNote = getString(R.string.done_saving)
-        copyDetail = null
-        // expert mode has no Saved step: the copy reports in a note instead
-        if (expert) showNote(copyNote) else wizard.finished()
+        if (finishing) return
+        finishing = true
+        renderPanel()
+        processor.command(Cmd.PHOTOS_STOP) {
+            finishing = false
+            if (photoDir != dir) return@command
+            if (!messages.isNull("finish_error")) {
+                renderPanel()
+                return@command
+            }
+            endPhotos()
+            copied = null
+            exporting = dir
+            copyNote = getString(R.string.done_saving)
+            copyDetail = null
+            exportSession(dir)
+            // expert mode has no Saved step: the copy reports in a note instead
+            if (expert) showNote(copyNote) else {
+                wizard.finished()
+                renderWizard()
+            }
+        }
     }
 
     /**
@@ -1015,7 +1044,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 // the core leaves no session behind when nothing was captured
                 { if (dir.exists()) getString(R.string.done_failed, it.message, dir.absolutePath) else getString(R.string.done_empty) },
             )
-            if (expert) showNote(copyNote) else renderWizard()
+            // the user may have left the Saved step already (New scan): the result must still be seen
+            if (expert || wizard.step != Step.DONE) showNote(copyNote) else renderWizard()
         }
     }.start()
 
@@ -1105,7 +1135,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
         } catch (e: Exception) {
             Log.w(TAG, "copy to Downloads failed", e)
-            uri?.let { contentResolver.delete(it, null, null) }
+            uri?.let { runCatching { contentResolver.delete(it, null, null) } }
             uri = null
         }
         runOnUiThread {
@@ -1139,6 +1169,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // the core refuses an existing directory: a second start within the same second gets a suffix
         val dir = generateSequence(1) { it + 1 }.map { File(root, if (it == 1) id else "$id-$it") }.first { !it.exists() }
         photoDir = dir
+        ScanLibrary.inUse = dir
         val serial = ++photoSerial
         if (photos) camera.setStills(inf.stillSizes)
         val arg = JSONObject().put("dir", dir.absolutePath).put("session_id", dir.name)
@@ -1167,6 +1198,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** Forget the session on this side and give the camera its still stream back. */
     private fun endPhotos() {
         photoDir = null
+        ScanLibrary.inUse = null
         camera.setStills(emptyList())
         renderPanel()
     }

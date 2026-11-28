@@ -8,7 +8,23 @@ import java.io.File
  * expert-mode exports (the PLY files in `files/scans/`), newest first.
  */
 object ScanLibrary {
-    class Item(val name: String, val modified: Long, val dir: File?, val cloud: File?, val points: Int?, val photos: List<File>)
+    class Item(val name: String, val modified: Long, val dir: File?, val cloud: File?, val points: Int?, val photos: List<File>) {
+        /** The session reached Download/EasyScanner (a loose export is shared from there already). */
+        val inDownloads: Boolean get() = dir == null || File(dir, SessionExport.MARKER).exists()
+    }
+
+    /** The session the scanner screen has open: it is still being written and must not be deleted. */
+    @Volatile var inUse: File? = null
+
+    /**
+     * Remove a scan from the app's own storage. Its copy in Download stays.
+     * Refused (false) for the open session.
+     */
+    fun delete(item: Item): Boolean {
+        val target = item.dir ?: item.cloud ?: return false
+        if (target == inUse) return false
+        return target.deleteRecursively()
+    }
 
     fun list(files: File): List<Item> {
         val sessions = (File(files, "sessions").listFiles() ?: emptyArray()).filter { it.isDirectory }.mapNotNull { d ->
