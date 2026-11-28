@@ -876,15 +876,23 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 )
             }
             Step.SHAPE -> {
-                val (views, needed) = (f(H.SURFACE_VIEWS), f(H.SURFACE_VIEWS_MIN))
                 PanelContent(
                     title = getString(R.string.title_shape),
                     instruction = if (st.manualFocus) getString(R.string.instr_shape_at, focusText(st.focusDiopters))
                     else getString(R.string.instr_shape),
                     help = getString(R.string.help_shape),
                     progress = if (shapeMeasured) Progress(1f, getString(R.string.shape_done))
-                    else countProgress(views, needed, R.string.shape_progress),
+                    else countProgress(f(H.SURFACE_VIEWS), f(H.SURFACE_VIEWS_MIN), R.string.shape_progress),
                     detail = listOfNotNull(r?.let { surfaceText(it) }, motionText()).joinToString("\n").ifEmpty { null },
+                    // it measures on its own; once measured, it can start over (the board was moved)
+                    primary = if (shapeMeasured) {
+                        PanelAction(getString(R.string.act_measure_again)) {
+                            shapeMeasured = false
+                            processor.command(Cmd.FORGET_SURFACE)
+                        }
+                    } else {
+                        PanelAction(getString(R.string.act_measuring), enabled = false) {}
+                    },
                 )
             }
             Step.LASER -> {

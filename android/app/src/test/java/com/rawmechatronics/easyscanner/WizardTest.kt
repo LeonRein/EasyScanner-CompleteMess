@@ -66,6 +66,8 @@ class WizardTest {
         val calibrated = ready.copy(planeReady = false)
         assertEquals(Step.LASER, w.update(calibrated))
         assertTrue(w.back(calibrated))
+        assertEquals(Step.SHAPE, w.update(calibrated))
+        assertTrue(w.back(calibrated))
         assertEquals(Step.CAMERA, w.update(calibrated))
         assertTrue(w.back(calibrated))
         assertTrue(w.back(calibrated))
