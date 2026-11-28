@@ -902,6 +902,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     help = getString(R.string.help_shape),
                     progress = if (readiness.shapeMeasured) Progress(1f, getString(R.string.shape_done))
                     else countProgress(f(H.SURFACE_VIEWS), f(H.SURFACE_VIEWS_MIN), R.string.shape_progress),
+                    // a view is only taken while the picture is still
+                    notice = if (!readiness.shapeMeasured && r?.viewMoving == true) Notice(getString(R.string.hold_still), Notice.Level.WARNING) else null,
                     detail = listOfNotNull(r?.let { surfaceText(it) }, motionText()).joinToString("\n").ifEmpty { null },
                     // it measures on its own; once measured, it can start over (the board was moved)
                     primary = if (readiness.shapeMeasured) {

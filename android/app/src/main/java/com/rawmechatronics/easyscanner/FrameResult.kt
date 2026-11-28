@@ -19,6 +19,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
     fun flag(slot: Int) = data[slot] > 0.5f
     fun events() = data[H.EVENTS].toInt()
 
+    /** The board moves too fast in the picture for a calibration or board-shape view. */
+    val viewMoving get() = data[H.VIEW_SPEED] > data[H.VIEW_SPEED_MAX]
+
     /** Visit each layer: kind, floats per item, item count, offset of the first float. */
     inline fun forEachLayer(visit: (kind: Int, stride: Int, count: Int, offset: Int) -> Unit) {
         var i = H.LEN
@@ -120,7 +123,10 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val CALIB_CELLS_MISSING = 71
         /** The calibration's image grid as `cols + 16 * rows`. */
         const val CALIB_GRID = 72
-        // 73 and 74 belong to the calibration view-speed slots
+        /** How fast the board's corners move in the picture (px/s at 1920 px wide); NaN when unknown. */
+        const val VIEW_SPEED = 73
+        /** The fastest a calibration or board-shape view may move: above it the phone must be held still. */
+        const val VIEW_SPEED_MAX = 74
         /** Markers in view that are not on the configured board: a larger printed board. */
         const val FOREIGN_MARKERS = 75
         /** While scanning: the on-board stripe's median distance (mm) from the saved laser plane; NaN until known. */

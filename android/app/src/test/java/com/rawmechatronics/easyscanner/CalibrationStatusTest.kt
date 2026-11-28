@@ -25,6 +25,21 @@ class CalibrationStatusTest {
         )
 
     @Test
+    fun theBoardMovesTooFastOnlyAboveTheLimit() {
+        fun moving(speed: Float) = CalibrationStatus.of(
+            FrameResult(H.LEN).apply {
+                data.fill(Float.NaN)
+                data[H.VIEW_SPEED] = speed
+                data[H.VIEW_SPEED_MAX] = 150f
+                length = H.LEN
+            }
+        ).moving
+        assertTrue(moving(400f))
+        assertFalse(moving(60f))
+        assertFalse("unknown is not moving", moving(Float.NaN))
+    }
+
+    @Test
     fun theMainButtonFollowsTheState() {
         assertEquals(Action.START, status(Calib.IDLE).action)
         assertEquals(Action.PAUSE, status(Calib.COLLECTING, 10).action)

@@ -21,6 +21,8 @@ class CameraCalibrationPanel(private val ctx: Context) {
 
     fun notice(s: CalibrationStatus): Notice? = when {
         s.state == Calib.REJECTED -> Notice(rejectionText(s), Notice.Level.WARNING)
+        // a view is only taken while the picture is still
+        s.collecting && s.moving -> Notice(ctx.getString(R.string.hold_still), Notice.Level.WARNING)
         s.collecting -> Notice(coverageText(s), Notice.Level.INFO)
         else -> null
     }

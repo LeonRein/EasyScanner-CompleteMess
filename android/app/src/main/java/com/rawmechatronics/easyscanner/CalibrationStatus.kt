@@ -26,6 +26,8 @@ data class CalibrationStatus(
     val missingCells: Int = 0,
     val gridCols: Int = 0,
     val gridRows: Int = 0,
+    /** The board moves too fast in the picture: views wait for the phone to be held still. */
+    val moving: Boolean = false,
 ) {
     val collecting get() = state == Calib.COLLECTING
 
@@ -71,6 +73,7 @@ data class CalibrationStatus(
             missingCells = r[H.CALIB_CELLS_MISSING].toIntOrZero(),
             gridCols = r[H.CALIB_GRID].toIntOrZero() and 0xF,
             gridRows = r[H.CALIB_GRID].toIntOrZero() shr 4,
+            moving = r.viewMoving,
         )
 
         private fun Float.toIntOrZero() = if (isNaN()) 0 else toInt()
