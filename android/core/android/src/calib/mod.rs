@@ -22,6 +22,7 @@
 //! that reaches [`LiveCalibrator::capacity`] is solved one last time, and a
 //! rejection then asks for a fresh start.
 
+pub mod record;
 mod solve;
 
 use std::thread::JoinHandle;
@@ -133,6 +134,11 @@ impl LiveCalibrator {
     }
 
     /// Collecting views from the stream.
+    /// Corners a view needs to count.
+    pub fn min_corners(&self) -> usize {
+        self.min_corners
+    }
+
     pub fn collecting(&self) -> bool {
         self.state == CalibState::Collecting
     }

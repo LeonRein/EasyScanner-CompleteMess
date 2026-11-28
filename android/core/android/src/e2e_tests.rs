@@ -24,6 +24,7 @@ use scan_algo::rolling::RowClock;
 use crate::board::make_board;
 use crate::engine::{Engine, cmd};
 use crate::frame_out::{ev, h, photo_state, scan_stop};
+use scan_algo::corner_sharpness::MAX_SHARP_SIGMA_PX;
 use scan_algo::surface_monitor::SurfaceState;
 
 const W: usize = 1280;
@@ -1045,24 +1046,70 @@ fn phone_k() -> Intrinsics {
     Intrinsics { fx: 950.0, fy: 950.0, cx: 639.5, cy: 479.5, dist: [0.0; 5], width: 1280.0, height: 960.0 }
 }
 
-/// What a camera adds to a rendered frame: a little optical blur and
-/// sensor noise (deterministic).
-fn camera_like(mut yuv: Yuv, seed: u64) -> Yuv {
+/// A phone's main camera focused at a fixed distance: its depth of field
+/// blurs the board where it is nearer or farther than the focus.
+#[derive(Clone, Copy)]
+struct Lens {
+    /// Focal length (mm) and f-number of the lens.
+    f_mm: f64,
+    f_number: f64,
+    /// Where the focus is locked (mm from the lens).
+    focus_mm: f64,
+}
+
+impl Lens {
+    /// A Pixel 10 Pro-like main camera locked at 20 cm.
+    const PHONE_20CM: Lens = Lens { f_mm: 6.9, f_number: 1.68, focus_mm: 200.0 };
+
+    /// The blur circle's diameter (px of a frame with focal length `fx`
+    /// px) at depth `z_mm`.
+    fn blur_px(&self, fx: f64, z_mm: f64) -> f64 {
+        let aperture_px = fx / self.f_number;
+        aperture_px * self.f_mm / (self.focus_mm - self.f_mm) * (z_mm - self.focus_mm).abs() / z_mm
+    }
+}
+
+/// What a camera with `lens` adds to a frame of the board at `pose`: blur
+/// from the depth of each pixel's board point, a little optical blur
+/// everywhere, and sensor noise (deterministic).
+fn through_lens(mut yuv: Yuv, k: &Intrinsics, pose: &Pose, lens: Lens, seed: u64) -> Yuv {
+    // the blur levels the depths are interpolated between (Gaussian σ, px)
+    const SIGMAS: [f64; 9] = [0.9, 1.3, 1.8, 2.5, 3.3, 4.3, 5.5, 7.0, 9.0];
     let src = Mat::new_rows_cols_with_data(yuv.h as i32, yuv.w as i32, &yuv.y).unwrap().try_clone().unwrap();
-    let mut blurred = Mat::default();
-    imgproc::gaussian_blur_def(&src, &mut blurred, Size::new(0, 0), 0.9).unwrap();
+    let levels: Vec<Vec<u8>> = SIGMAS
+        .iter()
+        .map(|&s| {
+            let mut b = Mat::default();
+            imgproc::gaussian_blur_def(&src, &mut b, Size::new(0, 0), s).unwrap();
+            b.data_typed::<u8>().unwrap().to_vec()
+        })
+        .collect();
+    // depth along the optical axis of the board plane z = 0 through pixel (x, y)
+    let n = [pose.r[0][2], pose.r[1][2], pose.r[2][2]];
+    let d = dot(n, pose.t);
     let mut state = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-    for (dst, &g) in yuv.y.iter_mut().zip(blurred.data_typed::<u8>().unwrap()) {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        let noise = ((state >> 59) as i32) - 16; // −16..15, uniform
-        *dst = (i32::from(g) + noise / 3).clamp(0, 255) as u8;
+    for y in 0..yuv.h {
+        for x in 0..yuv.w {
+            let ray = [(x as f64 - k.cx) / k.fx, (y as f64 - k.cy) / k.fy, 1.0];
+            let along = dot(n, ray);
+            let z = if along.abs() > 1e-9 { d / along } else { f64::INFINITY };
+            // a uniform disc of diameter b has σ = b / 4; with the lens's own 0.9 px
+            let sigma = if z > 0.0 { (0.81 + (lens.blur_px(k.fx, z) / 4.0).powi(2)).sqrt() } else { SIGMAS[0] };
+            let i = SIGMAS.iter().rposition(|&s| s <= sigma).unwrap_or(0).min(SIGMAS.len() - 2);
+            let u = ((sigma - SIGMAS[i]) / (SIGMAS[i + 1] - SIGMAS[i])).clamp(0.0, 1.0);
+            let j = y * yuv.w + x;
+            let g = f64::from(levels[i][j]) * (1.0 - u) + f64::from(levels[i + 1][j]) * u;
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let noise = ((state >> 59) as i32) - 16; // −16..15, uniform
+            yuv.y[j] = (g.round() as i32 + noise / 3).clamp(0, 255) as u8;
+        }
     }
     yuv
 }
 
 /// A hand calibrating at 20 cm over the A2 board, as the app asks: turn the
 /// phone to a new angle, hold it still for a moment, and again. The camera
-/// stays 185–215 mm above the board and turns 0–28° toward every side, so
+/// stays 185–215 mm above the board and turns 0–34° toward every side, so
 /// only part of the board is ever in the picture. While held, the hand
 /// trembles (0.05° at 10 Hz, peaking near 3 °/s) and drifts (2 mm/s);
 /// between holds the phone moves for 0.3 s. Yields (time s, pose).
@@ -1071,7 +1118,7 @@ fn hand_holds(n: usize) -> Vec<(f64, Pose)> {
     let hold = |i: usize| -> ([f64; 3], [f64; 3]) {
         let f = i as f64;
         let side = std::f64::consts::FRAC_PI_2 * (i % 4) as f64 + 0.5 * (f * 0.7).sin();
-        let tilt = [0.0f64, 15.0, 22.0, 28.0][(i / 4) % 4].to_radians() * (1.0 + 0.1 * (f * 1.3).sin());
+        let tilt = [0.0f64, 15.0, 22.0, 28.0, 34.0][(i / 4) % 5].to_radians() * (1.0 + 0.1 * (f * 1.3).sin());
         let cam = [cx + 110.0 * (f * 1.9).sin(), cy + 140.0 * (f * 1.1).cos(), -(200.0 + 15.0 * (f * 0.8).sin())];
         (cam, [tilt * side.cos(), tilt * side.sin(), 0.4 * (f * 0.6).sin()])
     };
@@ -1106,17 +1153,22 @@ fn hand_holds(n: usize) -> Vec<(f64, Pose)> {
 
 #[test]
 fn a_hand_calibrates_the_camera_and_measures_the_board_at_20_cm() {
-    // Leon's first field test: focus locked at 20 cm over the A2 board, only
-    // part of it in view. The views go through the engine as the app's
-    // frames do, with the clock, blur and noise of a camera.
+    // Leon's field test: focus locked at 20 cm over the A2 board, only part
+    // of it in view, and a tilted phone sees only a strip of it sharp. The
+    // views go through the engine as the app's frames do, with the clock,
+    // the depth of field, blur and noise of a phone camera.
     let k = phone_k();
     let guess = Intrinsics { fx: k.fx * 1.06, fy: k.fy * 1.06, ..k };
     let dir = PathBuf::from("./e2e_hand_a2");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut e = Engine::new(dir.clone()).unwrap();
-    configure(&mut e, guess, r#","board":{"squares_x":8,"squares_y":10,"square_mm":45,"marker_mm":33.3,"dict":5}"#);
+    let sessions = dir.join("sessions");
+    let extra =
+        format!(r#","board":{{"squares_x":8,"squares_y":10,"square_mm":45,"marker_mm":33.3,"dict":5}},"sessions_root":{:?}"#, sessions);
+    configure(&mut e, guess, &extra);
     let r = Renderer::for_board(A2);
+    let lens = Lens::PHONE_20CM;
     let all = ((A2.squares_x - 1) * (A2.squares_y - 1)) as f32;
     let t0 = CLOCK_NS.fetch_add(1_000_000_000_000, Ordering::Relaxed);
     let at = |t: f64| t0 + (t * 1e9) as i64;
@@ -1126,7 +1178,7 @@ fn a_hand_calibrates_the_camera_and_measures_the_board_at_20_cm() {
     let path = hand_holds(150);
     let (mut saved_at, mut most_corners) = (None, 0f32);
     for (i, (t, p)) in path.iter().enumerate() {
-        let out = step_at(&mut e, &camera_like(r.render(&k, p, None), i as u64), at(*t));
+        let out = step_at(&mut e, &through_lens(r.render(&k, p, None), &k, p, lens, i as u64), at(*t));
         most_corners = most_corners.max(out[h::N_CORNERS]);
         if out[h::EVENTS] as u32 & ev::INTRINSICS_SAVED != 0 {
             saved_at = Some(*t);
@@ -1145,13 +1197,39 @@ fn a_hand_calibrates_the_camera_and_measures_the_board_at_20_cm() {
         f.fx, f.fy, f.cx, f.cy, f.rms_px
     );
     assert!(saved_at < 120.0, "{saved_at:.0} s of holds");
-    assert!((f.fx / k.fx - 1.0).abs() < 0.01 && (f.fy / k.fy - 1.0).abs() < 0.01, "fx {} fy {}", f.fx, f.fy);
+    assert!((f.fx / k.fx - 1.0).abs() < 0.005 && (f.fy / k.fy - 1.0).abs() < 0.005, "fx {} fy {}", f.fx, f.fy);
+
+    // the calibration was recorded: frames with their corners' sharpness,
+    // what became of each, grey images, and the solve
+    let rec_dir = std::fs::read_dir(&sessions).unwrap().map(|d| d.unwrap().path()).find(|p| p.is_dir()).expect("a calibration record");
+    let lines: Vec<serde_json::Value> = std::fs::read_to_string(rec_dir.join(crate::calib::record::FILE_NAME))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let frames: Vec<&serde_json::Value> = lines.iter().filter(|l| l["kind"] == "frame").collect();
+    let verdict = |v: &str| frames.iter().filter(|f| f["verdict"] == v).count();
+    let corners = frames.iter().flat_map(|f| f["corners"].as_array().unwrap());
+    let blurred = corners.clone().filter(|c| c[3].as_f64().is_none_or(|s| s > f64::from(MAX_SHARP_SIGMA_PX))).count();
+    eprintln!(
+        "20 cm, A2: recorded {} frames ({} added, {} moving, {} blurred), {blurred} of {} corners left out as blurred",
+        frames.len(),
+        verdict("added"),
+        verdict("moving"),
+        verdict("blurred"),
+        corners.count()
+    );
+    assert_eq!(lines[0]["kind"], "header");
+    assert!(lines.iter().any(|l| l["kind"] == "outcome" && l["outcome"]["saved"] == true));
+    assert!(verdict("added") >= 64 && blurred > 0, "the tilted views' blurred corners are measured and left out");
+    let images = frames.iter().filter_map(|f| f["image"].as_str()).count();
+    assert!(images >= 10 && rec_dir.join(frames.iter().find_map(|f| f["image"].as_str()).unwrap()).is_file());
 
     // the board-shape step: the same hand, until the shape is measured
     let later = hand_holds(60);
     let mut verified_after = None;
     for (i, (t, p)) in later.iter().enumerate() {
-        let out = step_at(&mut e, &camera_like(r.render(&k, p, None), 10_000 + i as u64), at(saved_at + 1.0 + t));
+        let out = step_at(&mut e, &through_lens(r.render(&k, p, None), &k, p, lens, 10_000 + i as u64), at(saved_at + 1.0 + t));
         if out[h::SURFACE_STATE] as i32 == SurfaceState::Verified as i32 {
             verified_after = Some(*t);
             break;

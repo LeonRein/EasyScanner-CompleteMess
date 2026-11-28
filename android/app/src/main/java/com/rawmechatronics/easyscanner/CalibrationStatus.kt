@@ -28,6 +28,9 @@ data class CalibrationStatus(
     val gridRows: Int = 0,
     /** The board moves too fast in the picture: views wait for the phone to be held still. */
     val moving: Boolean = false,
+    /** Corners detected in this frame, and how many of them are sharp enough to count. */
+    val corners: Int = 0,
+    val sharpCorners: Int = 0,
 ) {
     val collecting get() = state == Calib.COLLECTING
 
@@ -42,6 +45,9 @@ data class CalibrationStatus(
 
     /** The parts of the picture still to visit are worth showing: views are being or were collected. */
     val showsCells get() = missingCells != 0 && gridCols > 0 && gridRows > 0 && state in listOf(Calib.COLLECTING, Calib.PAUSED)
+
+    /** The board is in view, but too little of it is in focus for a view. */
+    val blurred get() = collecting && !moving && corners >= MIN_CORNERS && sharpCorners < MIN_CORNERS
 
     /** Tilted views from `side`, a [Calib] `SIDE_*` bit. */
     fun viewsFrom(side: Int) = sideViews.getOrElse(Calib.SIDES.indexOf(side)) { 0 }
@@ -74,7 +80,12 @@ data class CalibrationStatus(
             gridCols = r[H.CALIB_GRID].toIntOrZero() and 0xF,
             gridRows = r[H.CALIB_GRID].toIntOrZero() shr 4,
             moving = r.viewMoving,
+            corners = r[H.N_CORNERS].toIntOrZero(),
+            sharpCorners = r[H.CALIB_SHARP_CORNERS].toIntOrZero(),
         )
+
+        /** Sharp corners a view needs (`calib::LiveCalibrator::min_corners`). */
+        const val MIN_CORNERS = 8
 
         private fun Float.toIntOrZero() = if (isNaN()) 0 else toInt()
     }

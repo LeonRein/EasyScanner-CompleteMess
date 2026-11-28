@@ -131,7 +131,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val FOREIGN_MARKERS = 75
         /** While scanning: the on-board stripe's median distance (mm) from the saved laser plane; NaN until known. */
         const val PLANE_CHECK_MM = 76
-        const val LEN = 77
+        /** While calibrating: the corners of this frame sharp enough to count. */
+        const val CALIB_SHARP_CORNERS = 77
+        const val LEN = 78
     }
 
     /** States in [H.GYRO_STATE], mirroring `scan_algo::fusion::GyroState`. */
@@ -224,6 +226,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val LASER_IN = 10
         const val LASER_OUT = 11
         const val LASER_FIT = 12
+        /** While calibrating, instead of [CORNERS]: the corners that count, and those too blurred to. */
+        const val CORNERS_SHARP = 13
+        const val CORNERS_BLURRED = 14
     }
 
     /** Reasons in [H.SCAN_STOP_REASON], mirroring `frame_out::scan_stop`. */

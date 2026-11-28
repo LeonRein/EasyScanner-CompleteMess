@@ -114,7 +114,7 @@
     <string name="title_camera">Calibrate the camera</string>
     <string name="instr_camera">Stay at the scanning distance. Turn the phone to a new angle or move it to a new spot, then hold it still until the count goes up. Repeat to every side, so the board reaches every part of the picture.</string>
     <string name="instr_camera_at">Stay about %1$s from the board, where the focus is locked. Turn the phone to a new angle or move it to a new spot, then hold it still until the count goes up. Repeat to every side, so the board reaches every part of the picture.</string>
-    <string name="help_camera">The calibration measures the lens at the locked focus, so it happens at the scanning distance: stay about as far from the board as when you locked the focus, where the picture is sharp. Part of the board in view is enough: the markers tell which part it is.\n\nPress Start. Then go step by step: turn the phone 20–40° to one side or move it sideways, hold it still for a moment, and the count goes up. A view is taken only while the picture is still, since motion blurs the corners. The panel counts the tilted views per side, and the shaded parts of the picture still need the board, even a corner of it. It saves on its own when it has enough views. The same views calibrate the gyroscope. The board\'s shape follows in the next step, measured through the new calibration.</string>
+    <string name="help_camera">The calibration measures the lens at the locked focus, so it happens at the scanning distance: stay about as far from the board as when you locked the focus. Part of the board in view is enough: the markers tell which part it is.\n\nPress Start. Then go step by step: turn the phone 20–30° to one side or move it sideways, hold it still for a moment, and the count goes up. Tilted, only a strip of the board is sharp: that is fine, the app measures every corner\'s sharpness and uses only the sharp ones (green); blurred ones (grey) are left out. Moving a little closer or farther moves the sharp strip. The panel counts the tilted views per side, and the yellow parts of the picture still need sharp corners. It saves on its own when it has enough views. The same views calibrate the gyroscope. The board\'s shape follows, measured through the new calibration.</string>
     <string name="camera_progress">%1$d of %2$d views</string>
     <string name="camera_solving">Computing the calibration…</string>
     <string name="camera_saved">Calibration saved</string>
@@ -125,9 +125,11 @@
     <string name="note_next_laser">Next: the laser plane.</string>
     <string name="note_next_scan">Next: scanning.</string>
     <string name="camera_needs_tilt">Enough views, but still too few tilted ones. Turn the phone about 30° so it looks at the board from %1$s.</string>
-    <string name="camera_needs_cells">Enough views, but the board has not reached the shaded parts of the picture yet. Move the phone so the board, or part of it, covers them.</string>
+    <string name="camera_needs_cells">Enough views, but the yellow parts of the picture have not seen sharp corners yet. Move the phone so a sharp part of the board covers them.</string>
     <string name="hold_still">Hold the phone still for a moment: a view is taken only while the picture is still.</string>
-    <string name="camera_cells_hint">Shaded parts of the picture still need the board; part of it is enough.</string>
+    <string name="camera_blurred">The board is too blurred here: change the distance a little until part of it is sharp, or tilt less.</string>
+    <string name="camera_corners_legend">Green corners count; grey ones are too blurred and are left out.</string>
+    <string name="camera_cells_hint">Yellow: parts of the picture that have not seen sharp corners yet. Move a sharp part of the board there.</string>
     <string name="camera_side_progress">Tilted views — left %1$d/%5$d · right %2$d/%5$d · above %3$d/%5$d · below %4$d/%5$d</string>
     <string name="side_left">the left</string>
     <string name="side_right">the right</string>
