@@ -203,7 +203,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             val coverage = c?.let { calib.notice(it) }
             return PanelContent(
                 title = title,
-                instruction = ctx.getString(R.string.instr_calibrate),
+                // after a rejected solve the notice says why: the instruction only points to it
+                instruction = ctx.getString(if (c?.state == Calib.REJECTED) R.string.instr_calibrate_rejected else R.string.instr_calibrate),
                 help = help,
                 progress = c?.let { calib.progress(it) },
                 status = status,
@@ -324,6 +325,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val calibrateLaser = PanelAction(ctx.getString(R.string.act_calibrate_laser)) { actions.openStep(Step.LASER) }
         val instruction = when {
             !s.sessionOpen -> ctx.getString(R.string.instr_scan_place)
+            !s.scanOn -> ctx.getString(R.string.instr_scan_paused)
             else -> ctx.getString(R.string.instr_scan)
         }
         return PanelContent(

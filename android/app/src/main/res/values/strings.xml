@@ -247,4 +247,6 @@
     <string name="laser_not_flat">The lines do not lie on one plane. Keep the board empty and vary the tilt, or tap Save now.</string>
     <string name="check_laser">Laser</string>
     <string name="check_motion">Motion</string>
+    <string name="instr_calibrate_rejected">Not saved yet. Do what the note below says.</string>
+    <string name="instr_scan_paused">Paused. Resume to scan on, or Finish to save the scan.</string>
 </resources>
