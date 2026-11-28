@@ -41,9 +41,8 @@ class PanelView(
 
     fun render(c: PanelContent) {
         content = c
-        // the guided steps' header; expert mode's tabs take its place and
-        // offer their help in the overflow menu
-        b.stepHeader.showIf(c.stepLabel != null || c.help != null)
+        // the guided steps' header line; in expert mode the tool modes take
+        // the title's place, and help moves into the overflow menu
         b.stepLabel.showIf(c.stepLabel != null)
         b.stepProgress.showIf(c.stepLabel != null)
         c.stepLabel?.let { b.stepLabel.setIfChanged(it) }
@@ -58,7 +57,8 @@ class PanelView(
         renderProgress(c.progress)
         renderNotice(notice.update(c.notice, clock()))
 
-        b.primaryAction.bind(c.primary)
+        b.primaryAction.showIf(c.primary != null)
+        c.primary?.let { b.primaryAction.bind(it) }
         b.secondaryAction.showIf(c.secondary != null)
         c.secondary?.let { b.secondaryAction.bind(it) }
         b.overflowButton.showIf(c.overflow.isNotEmpty())

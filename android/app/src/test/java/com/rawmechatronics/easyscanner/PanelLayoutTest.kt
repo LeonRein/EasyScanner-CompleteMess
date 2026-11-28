@@ -42,7 +42,17 @@ import kotlin.math.roundToInt
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-abstract class PanelLayoutTest(private val device: String, private val widthDp: Int, private val heightDp: Int) {
+abstract class PanelLayoutTest(
+    private val device: String,
+    private val widthDp: Int,
+    private val heightDp: Int,
+    /**
+     * Every essential line wholly in view. On a small phone only its start is
+     * required: the user sees it is there and scrolls, rather than the camera
+     * picture shrinking to nothing.
+     */
+    private val whole: Boolean,
+) {
 
     private val ctx = ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.Theme_EasyScanner)
     private val settings = AppSettings.load(ctx)
@@ -176,7 +186,23 @@ abstract class PanelLayoutTest(private val device: String, private val widthDp: 
     fun laserRunning() = check(
         "laser-running",
         screen(Step.LASER, ready.copy(planeReady = false), frame(*board, H.PLANE_LINES to 5f, H.PLANE_TARGET to 12f))
-            .copy(planeActive = true, planeMessage = "laser lines: 5 held, spread 34° — tilt the phone to spread them"),
+            .copy(planeActive = true, planeMessage = "5 lines — change the phone's height and tilt between holds"),
+    )
+
+    @Test
+    fun laserDone() = check("laser-done", screen(Step.LASER, ready, frame(*board)))
+
+    @Test
+    fun scanCloudFull() = check(
+        "scan-full",
+        screen(Step.SCAN, ready, frame(*board, H.CLOUD_POINTS to 2_000_000f, H.SCAN_STOP_REASON to ScanStop.CLOUD_FULL.toFloat()))
+            .copy(sessionOpen = true),
+    )
+
+    @Test
+    fun boardTooLittleInView() = check(
+        "board-too-little",
+        screen(Step.BOARD, Readiness.NONE, frame(*board, H.N_CORNERS to 6f)).copy(lens = lens.copy(locked = false)),
     )
 
     @Test
@@ -202,7 +228,11 @@ abstract class PanelLayoutTest(private val device: String, private val widthDp: 
     fun saved() = check(
         "done",
         screen(Step.DONE, ready, frame(*board)).copy(
-            result = SavedResult("Saved: 124 k points, 18 photos", "Documents/EasyScanner/2026-11-28_1912", Uri.parse("content://scan.ply")),
+            result = SavedResult(
+                "Saved to Download/EasyScanner/2026-11-28_1912",
+                "scan.ply, laser.ply, 18 photos, session.json (21 files)",
+                Uri.parse("content://scan.ply"),
+            ),
         ),
     )
 
@@ -252,12 +282,23 @@ abstract class PanelLayoutTest(private val device: String, private val widthDp: 
         return Bitmap.createBitmap(full, 0, 0, full.width, full.height, Matrix().apply { postRotate(90f) }, true)
     }
 
-    private fun checkExpert(name: String, s: ExpertScreen) = render(name, expert.content(s), expert = true)
+    private fun checkExpert(name: String, s: ExpertScreen) = render(name, expert.content(s), expert = true, tab = s.mode)
 
-    private fun render(name: String, content: PanelContent, expert: Boolean, live: Pair<FrameResult, Bitmap>? = null) {
+    private fun render(name: String, content: PanelContent, expert: Boolean, tab: ExpertMode? = null, live: Pair<FrameResult, Bitmap>? = null) {
         val b = ActivityMainBinding.inflate(LayoutInflater.from(ctx))
         b.previewFrame.setBackgroundColor(Color.DKGRAY)
         b.modes.showIf(expert)
+        b.stepTitle.showIf(!expert)
+        tab?.let {
+            b.modes.check(
+                when (it) {
+                    ExpertMode.VIEW -> R.id.modeView
+                    ExpertMode.CAMERA -> R.id.modeCamera
+                    ExpertMode.LASER -> R.id.modeLaser
+                    ExpertMode.SCAN -> R.id.modeScan
+                }
+            )
+        }
         live?.let { (r, picture) ->
             b.previewFrame.addView(
                 ImageView(ctx).apply {
@@ -287,15 +328,28 @@ abstract class PanelLayoutTest(private val device: String, private val widthDp: 
         b.root.layout(0, 0, w, h)
         save(name, b.root, w, h)
 
+        // the notice is pinned over the actions: wholly on screen, its text uncut
+        if (b.notice.visibility == View.VISIBLE) {
+            assertTrue("$device/$name: the notice is squeezed", b.noticeText.height >= b.noticeText.layout.height)
+        }
         // the essential lines, all within the panel's visible part
         val viewport = b.panelScroll.height - b.panelScroll.paddingBottom
-        val essential = listOf(b.instruction, b.metric, b.progressRow, b.status, b.notice).filter { it.visibility == View.VISIBLE }
+        val essential = listOf(b.instruction, b.metric, b.progressRow, b.status).filter { it.visibility == View.VISIBLE }
         for (v in essential) {
             val bottom = bottomIn(v, b.panelScroll)
-            assertTrue(
-                "$device/$name: ${ctx.resources.getResourceEntryName(v.id)} ends at $bottom px, below the visible $viewport px",
-                bottom <= viewport,
-            )
+            val top = bottom - v.height
+            val label = ctx.resources.getResourceEntryName(v.id)
+            if (whole) {
+                assertTrue("$device/$name: $label ends at $bottom px, below the visible $viewport px", bottom <= viewport)
+            } else {
+                assertTrue("$device/$name: $label starts at $top px, below the visible $viewport px", top < viewport)
+            }
+        }
+        // the mode tabs of expert mode keep their whole names
+        if (expert) {
+            for (tab in listOf(b.modeView, b.modeCamera, b.modeLaser, b.modeScan)) {
+                assertTrue("$device/$name: tab \"${tab.text}\" is cut off", !tab.isEllipsized() && tab.lineCount <= 1)
+            }
         }
         for (button in listOf(b.primaryAction, b.secondaryAction).filter { it.visibility == View.VISIBLE }) {
             assertTrue("$device/$name: \"${button.text}\" wraps", button.lineCount <= 1)
@@ -350,6 +404,7 @@ abstract class PanelLayoutTest(private val device: String, private val widthDp: 
         override fun snapPhoto() {}
         override fun newScan() {}
         override fun sharePly(uri: Uri) {}
+        override fun next() {}
     }
 
     private object NoExpertActions : ExpertActions {
@@ -366,8 +421,8 @@ abstract class PanelLayoutTest(private val device: String, private val widthDp: 
 
 /** Pixel 10 Pro, the screen below its status bar and gesture bar. */
 @Config(sdk = [34], qualifiers = "w410dp-h838dp-port-xxhdpi")
-class Pixel10ProPanelLayoutTest : PanelLayoutTest("pixel10pro", 410, 838)
+class Pixel10ProPanelLayoutTest : PanelLayoutTest("pixel10pro", 410, 838, whole = true)
 
 /** A small phone with three-button navigation. */
 @Config(sdk = [34], qualifiers = "w360dp-h568dp-port-xhdpi")
-class SmallPhonePanelLayoutTest : PanelLayoutTest("small", 360, 568)
+class SmallPhonePanelLayoutTest : PanelLayoutTest("small", 360, 568, whole = false)

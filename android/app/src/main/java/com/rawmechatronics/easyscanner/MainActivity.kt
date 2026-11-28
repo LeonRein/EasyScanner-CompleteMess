@@ -863,6 +863,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         override fun newScan() = this@MainActivity.newScan()
 
         override fun sharePly(uri: Uri) = this@MainActivity.sharePly(uri)
+
+        override fun next() {
+            wizard.completed(currentReadiness())
+            renderWizard()
+        }
     }
 
     /** How high above the board the phone is now (mm), when the board is in view. */
