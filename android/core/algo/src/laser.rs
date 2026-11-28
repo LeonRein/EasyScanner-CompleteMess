@@ -475,8 +475,9 @@ impl LaserDetector {
                     }
                     let line = ScanLine { lo: sx0, hi: sx1, win, min_mass };
                     let resp = |x: usize| row_out[x];
-                    if let Some((pk, ridge)) = line.stripe_peak(&resp, best_x, p.thresh)
-                        && let Some(c) = line.centroid(resp, pk)
+                    let luma = |x: usize| y_row[x];
+                    if let Some((pk, ridge)) = line.stripe_peak(&resp, &luma, best_x, p.thresh)
+                        && let Some(c) = line.centroid(resp, &luma, pk)
                     {
                         *cen = c;
                         *row_ridge = ridge;
@@ -524,8 +525,9 @@ impl LaserDetector {
             }
             let line = ScanLine { lo: y0, hi: y1, win, min_mass };
             let resp = |yy: usize| self.resp[yy * w + x];
-            if let Some((pk, ridge)) = line.stripe_peak(&resp, self.col_row[x] as usize, p.thresh)
-                && let Some(c) = line.centroid(resp, pk)
+            let luma = |yy: usize| f.y[yy * f.layout.y_stride + x];
+            if let Some((pk, ridge)) = line.stripe_peak(&resp, &luma, self.col_row[x] as usize, p.thresh)
+                && let Some(c) = line.centroid(resp, &luma, pk)
             {
                 self.col_pts.push([x as f32, c]);
                 self.col_ridge.push(ridge);
@@ -579,13 +581,28 @@ struct ScanLine {
 }
 
 impl ScanLine {
+    /// Luma of a pixel clipped in all three channels: a white stripe core.
+    const CLIPPED_LUMA: u8 = 250;
+    /// Widest stripe extent, in windows: a clipped stripe of σ 12 px at
+    /// the 1920-px reference spans ~60 px.
+    const MAX_WIDTH: usize = 7;
+    /// Luma a stripe stands above the darker side beside it.
+    const LIT_MARGIN: u8 = 2;
+    /// A second ridge at least this fraction (numerator, denominator) of the
+    /// stripe's makes a scan line ambiguous.
+    const AMBIGUOUS_FRACTION: (u8, u8) = (3, 5);
+    /// How far (in windows) the background and the stripe's extent are
+    /// searched from the peak. A saturated stripe is two chroma flanks
+    /// around a paler core: at σ 12 px (bloom, blur across the line, a
+    /// grazing surface) its far flank ends ~48 px from the near one.
+    const REACH: usize = 8;
     /// Re-centrings of the window before the estimate is taken as final.
     const MAX_ITERATIONS: usize = 4;
     /// The stripe's extent is where the response stays above this fraction
     /// of its peak.
     const EXTENT_FRACTION: u8 = 4;
     /// Pixels of background kept on each side of the stripe's extent.
-    const MARGIN: usize = 2;
+    const MARGIN: usize = 5;
     /// A ridge stands above its background by at least this fraction
     /// (as a divisor) of its own response.
     const RIDGE_FRACTION: u8 = 3;
@@ -602,8 +619,8 @@ impl ScanLine {
     /// Response away from the stripe (a reddish surface, the laser's glow)
     /// pulls an unfloored centroid toward the window's centre, i.e. toward
     /// whole pixels.
-    fn centroid(&self, resp: impl Fn(usize) -> u8, peak: usize) -> Option<f32> {
-        let (a, b) = self.extent(&resp, peak);
+    fn centroid(&self, resp: impl Fn(usize) -> u8, luma: &impl Fn(usize) -> u8, peak: usize) -> Option<f32> {
+        let (a, b) = self.extent(&resp, luma, peak);
         let half = self.win.max((b - a).div_ceil(2) + Self::MARGIN);
         let mut centre = (a + b - 1) / 2;
         let mut estimate = None;
@@ -636,13 +653,13 @@ impl ScanLine {
     }
 
     /// The response the stripe stands on around `peak`: the higher of the
-    /// two sides' least responses within `4·win`. On a reddish surface that
+    /// two sides' least responses within [`Self::REACH`] windows. On a reddish surface that
     /// is the surface's own response; at the edge of one, the surface side.
     /// A side cut short by the line's end (less than `win`) may hold nothing
     /// but the stripe's flank, so it counts only when both sides are short,
     /// and then the lower one.
     fn background(&self, resp: &impl Fn(usize) -> u8, peak: usize) -> u8 {
-        let reach = 4 * self.win;
+        let reach = Self::REACH * self.win;
         let left = peak.saturating_sub(reach).max(self.lo)..peak;
         let right = peak + 1..(peak + reach + 1).min(self.hi);
         let full = |r: &std::ops::Range<usize>| r.len() >= self.win;
@@ -674,29 +691,83 @@ impl ScanLine {
     /// the local maximum that is the most prominent ridge. The highest
     /// response can sit on a reddish object while the stripe crosses the
     /// same line elsewhere.
-    fn stripe_peak(&self, resp: &impl Fn(usize) -> u8, peak: usize, thresh: u8) -> Option<(usize, u8)> {
-        if self.is_ridge(resp, peak, thresh) {
-            return Some((peak, self.ridge(resp, peak)));
+    ///
+    /// A line that crosses a second ridge almost as strong as the stripe,
+    /// away from it, is ambiguous and yields nothing: on a glossy object the
+    /// line's mirror image is such a ridge, and either one may be the
+    /// stronger one in a given scan line ([`Self::AMBIGUOUS_FRACTION`]).
+    fn stripe_peak(&self, resp: &impl Fn(usize) -> u8, luma: &impl Fn(usize) -> u8, peak: usize, thresh: u8) -> Option<(usize, u8)> {
+        let local_max = |i: usize| resp(i) >= thresh && resp(i) > resp(i - 1) && resp(i) >= resp(i + 1);
+        let stripe = |i: usize| self.is_stripe(resp, luma, i, thresh);
+        let best = if stripe(peak) {
+            (peak, self.ridge(resp, peak))
+        } else {
+            (self.lo + 1..self.hi.saturating_sub(1))
+                .filter(|&i| local_max(i))
+                .filter(|&i| stripe(i))
+                .map(|i| (i, self.ridge(resp, i)))
+                .max_by_key(|&(_, r)| r)?
+        };
+        // the stripe's own extent holds both flanks of a clipped stripe
+        let (a, b) = self.extent(resp, luma, best.0);
+        let (a, b) = (a.saturating_sub(self.win), b + self.win);
+        let rival = (best.1 as u32 * Self::AMBIGUOUS_FRACTION.0 as u32).div_ceil(Self::AMBIGUOUS_FRACTION.1 as u32) as u8;
+        let ambiguous = (self.lo + 1..self.hi.saturating_sub(1))
+            .filter(|&i| (i < a || i >= b) && resp(i) >= rival && local_max(i))
+            .any(|i| self.ridge(resp, i) >= rival && stripe(i));
+        (!ambiguous).then_some(best)
+    }
+
+    /// Whether `i` is where a laser stripe crosses this line: a
+    /// [ridge](Self::is_ridge) of the response, no wider than a stripe can
+    /// be ([`Self::MAX_WIDTH`]), and light added to the surface. The laser
+    /// makes its line brighter than the surface beside it, while a red or
+    /// pink object between grey surfaces, whose chroma alone is a ridge of
+    /// the same shape, is darker than them (its green and blue are
+    /// missing). A shaded red object's own brightness hump is both, but
+    /// much wider than the line.
+    fn is_stripe(&self, resp: &impl Fn(usize) -> u8, luma: &impl Fn(usize) -> u8, i: usize, thresh: u8) -> bool {
+        if !self.is_ridge(resp, i, thresh) {
+            return false;
         }
-        (self.lo + 1..self.hi.saturating_sub(1))
-            .filter(|&i| resp(i) >= thresh && resp(i) > resp(i - 1) && resp(i) >= resp(i + 1))
-            .filter(|&i| self.is_ridge(resp, i, thresh))
-            .map(|i| (i, self.ridge(resp, i)))
-            .max_by_key(|&(_, r)| r)
+        let (a, b) = self.extent(resp, luma, i);
+        if b - a > Self::MAX_WIDTH * self.win {
+            return false;
+        }
+        let beside = luma(a.saturating_sub(1).max(self.lo)).min(luma(b.min(self.hi - 1)));
+        luma(i) >= beside.saturating_add(Self::LIT_MARGIN)
     }
 
     /// The contiguous run `a..b` around `peak` where the response stays
     /// above a fraction of the peak's height over the
     /// [background](Self::background): both flanks of a clipped stripe,
-    /// ending where a reddish surface's own response begins. It grows at
-    /// most `4·win` to each side, so a large reddish area does not become
-    /// one huge window.
-    fn extent(&self, resp: &impl Fn(usize) -> u8, peak: usize) -> (usize, usize) {
-        let reach = 4 * self.win;
+    /// ending where a reddish surface's own response begins. A stripe so
+    /// bright that all three channels clip has a white core without any
+    /// chroma between its flanks: the run crosses such a core (luma at
+    /// least [`Self::CLIPPED_LUMA`]) when the other flank follows it. It
+    /// grows at most [`Self::REACH`] windows to each side, so a large
+    /// reddish area does not become one huge window.
+    fn extent(&self, resp: &impl Fn(usize) -> u8, luma: &impl Fn(usize) -> u8, peak: usize) -> (usize, usize) {
+        let reach = Self::REACH * self.win;
         let background = self.background(resp, peak);
         let edge = background + resp(peak).saturating_sub(background) / Self::EXTENT_FRACTION;
-        let a = (peak.saturating_sub(reach).max(self.lo)..peak).rev().take_while(|&i| resp(i) > edge).last().unwrap_or(peak);
-        let b = (peak + 1..(peak + reach + 1).min(self.hi)).take_while(|&i| resp(i) > edge).last().map_or(peak + 1, |i| i + 1);
+        let inside = |i: usize| resp(i) > edge;
+        let clipped = |i: usize| luma(i) >= Self::CLIPPED_LUMA;
+        // the last index of the run from `peak` over `range`, in its order
+        let grow = |range: &mut dyn Iterator<Item = usize>| {
+            // a clipped core counts once a flank follows it
+            let mut last = None;
+            for i in range {
+                if inside(i) {
+                    last = Some(i);
+                } else if !clipped(i) {
+                    break;
+                }
+            }
+            last
+        };
+        let a = grow(&mut (peak.saturating_sub(reach).max(self.lo)..peak).rev()).unwrap_or(peak);
+        let b = grow(&mut (peak + 1..(peak + reach + 1).min(self.hi))).map_or(peak + 1, |i| i + 1);
         (a, b)
     }
 }
@@ -945,6 +1016,57 @@ mod tests {
         assert!(stripe_rms(600.0, 0.12, 2.0, 0.0) < 0.15);
         // a wide clipped stripe: a fixed window held one flank only (~3.4 px)
         assert!(stripe_rms(600.0, 0.12, 4.0, 0.0) < 0.5);
+    }
+
+    /// Worst centre error (px) of a saturated stripe of half-width `sigma`
+    /// on grey, at the phone's 1920-px frame width: bloom, blur across the
+    /// line, or a surface met at a grazing angle make the stripe this wide.
+    fn wide_stripe_worst(sigma: f64) -> f64 {
+        use crate::bench::sim::YuvImage;
+        let (w, h) = (1920usize, 192usize);
+        let centre = |u: f64| 96.3 + (u - 960.0) * 0.01;
+        let mut rgb = vec![0u8; w * h * 3];
+        for v in 0..h {
+            for u in 0..w {
+                let g = 600.0 * (-0.5 * ((v as f64 - centre(u as f64)) / sigma).powi(2)).exp();
+                let px = [110.0 + g, 110.0 + 0.12 * g, 110.0 + 0.12 * g];
+                for c in 0..3 {
+                    rgb[(v * w + u) * 3 + c] = px[c].round().min(255.0) as u8;
+                }
+            }
+        }
+        let img = YuvImage::from_rgb(&rgb, w, h);
+        let mut out = Vec::new();
+        assert!(LaserDetector::default().detect(&img.frame().unwrap(), &Roi::full(w, h), &LaserParams::default(), &mut out));
+        assert!(out.len() > 300, "{} points", out.len());
+        out.iter().map(|q| (q[1] as f64 - centre(q[0] as f64)).abs()).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn a_very_wide_saturated_stripe_keeps_its_centre() {
+        // a reach of 4 windows held one flank of these: 15 px off
+        for sigma in [6.0, 9.0, 12.0] {
+            let worst = wide_stripe_worst(sigma);
+            assert!(worst < 0.5, "sigma {sigma}: {worst:.2} px");
+        }
+    }
+
+    #[test]
+    fn a_mirror_image_of_the_line_yields_no_points() {
+        // a glossy object mirrors the line 60 px below it: weaker over most
+        // of the frame, stronger than the line itself over a hot spot
+        let line = |u: usize| 50.0 + 0.02 * u as f64;
+        let out = detect_in(|u, v| {
+            let ghost = if (260..420).contains(&u) { 1.3 } else { 0.4 };
+            let d = |c: f64| (-0.5 * ((v as f64 - c) / 1.5).powi(2)).exp();
+            let g = 160.0 * (d(line(u)) + ghost * d(line(u) + 60.0));
+            [GREY[0] + g, GREY[1] + 0.12 * g, GREY[2] + 0.12 * g]
+        });
+        let on_line = out.iter().filter(|q| (q[1] as f64 - line(q[0] as usize)).abs() <= 1.0).count();
+        assert_eq!(out.len() - on_line, 0, "{} of {} points on the mirror image", out.len() - on_line, out.len());
+        // the line itself is kept where its image is faint (the output is
+        // thinned to 400 points: every other one of 480 columns)
+        assert!(on_line >= 200, "{on_line}");
     }
 
     const SCENE_W: usize = 640;

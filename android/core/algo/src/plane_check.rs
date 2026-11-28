@@ -5,12 +5,31 @@
 //! holder, or the other module put in, moves the real sheet of light away
 //! from the saved plane, and every point triangulated with it is then off by
 //! about as much as the on-board stripe is.
+//!
+//! The stripe handed in is every stripe pixel inside the board's footprint
+//! met with the board surface, and while scanning most of it may lie on the
+//! object. Such a pixel's board point lies beyond the object, farther from
+//! the camera than the laser plane: it is off the plane by about a third of
+//! the object's height, always on the far side. The board's own pixels sit
+//! on the plane, or all on one side of it by the same amount when the laser
+//! moved. So a frame is judged by the stripe's *nearest* part (a low
+//! quantile of the signed offsets, see [`BOARD_QUANTILE`]): the object
+//! cannot make a laser look moved as long as some of the line is on the
+//! board, and a laser moved either way still shows.
 
 use std::collections::VecDeque;
 
 use serde::Deserialize;
 
 use crate::geom::{V3, dot};
+
+/// The share of a frame's stripe that must lie on the board itself for the
+/// frame to show where the laser is: the frame's offset is this quantile of
+/// its signed offsets (far side positive).
+pub const BOARD_QUANTILE: f64 = 0.15;
+
+/// Fewest stripe points a frame needs to count.
+pub const MIN_POINTS: usize = 20;
 
 /// When the on-board stripe disagrees with the saved laser plane.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -75,17 +94,24 @@ impl PlaneCheck {
         self.cfg.max_offset_mm.is_finite() && self.cfg.max_offset_mm > 0.0 && self.cfg.window > 0
     }
 
-    /// One frame's on-board stripe `cam_pts` (camera frame, mm) against the
-    /// saved plane `n·X = d`.
+    /// One frame's stripe `cam_pts`: the stripe pixels inside the board's
+    /// footprint met with the board surface (camera frame, mm), against the
+    /// saved plane `n·X = d`. Frames with fewer than [`MIN_POINTS`] are left
+    /// out.
     pub fn observe(&mut self, cam_pts: &[V3], (n, d): (V3, f64)) {
-        if !self.enabled() || cam_pts.is_empty() {
+        if !self.enabled() || cam_pts.len() < MIN_POINTS {
             return;
         }
-        let mut dist: Vec<f64> = cam_pts.iter().map(|&p| (dot(n, p) - d).abs()).collect();
+        // signed so that a board point beyond the plane, seen from the
+        // camera at the origin, is positive: along a ray X = t·r, n·X − d
+        // grows with t when n·r > 0
+        let mut signed: Vec<f64> = cam_pts.iter().map(|&p| (dot(n, p) - d) * dot(n, p).signum()).collect();
+        let k = ((signed.len() as f64 * BOARD_QUANTILE) as usize).min(signed.len() - 1);
+        let (_, nearest, _) = signed.select_nth_unstable_by(k, f64::total_cmp);
         if self.offsets.len() >= self.cfg.window {
             self.offsets.pop_front();
         }
-        self.offsets.push_back(median(&mut dist));
+        self.offsets.push_back(nearest.abs());
     }
 
     pub fn verdict(&self) -> PlaneVerdict {
@@ -162,6 +188,56 @@ mod tests {
         assert!(matches!(c.verdict(), PlaneVerdict::Off { offset_mm } if (offset_mm - 4.0).abs() < 1e-9));
         c.reset();
         assert_eq!(c.verdict(), PlaneVerdict::Unknown);
+    }
+
+    /// Replays a bench scan (true poses, the bench's laser) through the
+    /// check, with the stripe met with the board as the engine does, the
+    /// laser moved by `shift_mm` along its normal since the plane was saved.
+    fn replay(shapes: Vec<crate::bench::scene::Shape>, shift_mm: f64) -> (PlaneVerdict, usize) {
+        use crate::bench::{self, BenchCfg};
+        use crate::board_surface::BoardSurface;
+        use crate::geom::{Intrinsics, Pose};
+        let mut cfg = BenchCfg::default();
+        cfg.trajectory.duration_s = 6.0;
+        cfg.trajectory.azimuth_span_deg = 180.0;
+        cfg.shapes = shapes;
+        let syn = bench::simulate(&cfg).unwrap();
+        let (n, d) = cfg.laser.plane();
+        // the saved plane where the laser was before it moved by shift_mm
+        let saved = (n, d - shift_mm);
+        let k: Intrinsics = syn.truth.intrinsics.into();
+        let vol = cfg.volume.volume(&cfg.board);
+        let mut c = PlaneCheck::new(PlaneCheckCfg::default());
+        let mut judged = 0;
+        for (f, p) in syn.recording.frames.iter().zip(&syn.truth.poses) {
+            let pose: Pose = (*p).into();
+            let px: Vec<[f32; 2]> = f.laser_px.iter().map(|q| [q[0], q[1]]).collect();
+            if let Some(s) = crate::stripe::on_board(&px, &k, &pose, None, &BoardSurface::flat(), &vol) {
+                c.observe(&s.cam_pts, saved);
+                judged += 1;
+            }
+        }
+        (c.verdict(), judged)
+    }
+
+    fn big_box() -> Vec<crate::bench::scene::Shape> {
+        // most of the line falls on it from every side
+        vec![crate::bench::scene::Shape::block_on_board(54.0, 64.0, 180.0, 160.0, 60.0)]
+    }
+
+    #[test]
+    fn a_large_object_under_the_line_does_not_look_like_a_moved_laser() {
+        let (v, judged) = replay(big_box(), 0.0);
+        assert!(judged > 60, "{judged} frames");
+        assert!(matches!(v, PlaneVerdict::Holds { offset_mm } if offset_mm < 0.5), "{v:?}");
+    }
+
+    #[test]
+    fn a_laser_moved_either_way_shows_with_a_large_object_in_view() {
+        for shift in [-4.0, 4.0] {
+            let (v, _) = replay(big_box(), shift);
+            assert!(matches!(v, PlaneVerdict::Off { offset_mm } if offset_mm > 2.0), "shift {shift}: {v:?}");
+        }
     }
 
     #[test]
