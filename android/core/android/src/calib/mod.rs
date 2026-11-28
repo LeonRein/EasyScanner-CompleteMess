@@ -5,7 +5,7 @@
 //! The calibration is a small state machine the app shows as it is:
 //!
 //! ```text
-//!            start                 target + every side tilted
+//!            start          target, every side tilted, every cell seen
 //!   Idle ──────────▶ Collecting ─────────────────────────────▶ Solving
 //!    ▲  ▲             │    ▲                                  │      │
 //!    │  │       pause │    │ start (resume)            gates ok│      │ a gate fails
@@ -28,9 +28,9 @@ use std::thread::JoinHandle;
 
 use opencv::core::{Point2f, Vector};
 use opencv::prelude::*;
-use scan_algo::calib_coverage::{Coverage, CoverageCfg, SideSet, ViewSide};
+use scan_algo::calib_coverage::{CellSet, Coverage, CoverageCfg, ImageGrid, SideSet, ViewSide, board_normal};
 use scan_algo::config::BoardSpec;
-use scan_algo::geom::{Intrinsics, Pose};
+use scan_algo::geom::{Intrinsics, Pose, V3, dot};
 
 pub use solve::{Calibration, Outcome, Rejection};
 use solve::{Limits, ViewCorners};
@@ -54,9 +54,10 @@ pub enum Capture {
     /// Not collecting (idle, paused, solving or done).
     NotCollecting,
     TooFewCorners,
-    /// Like a view already held: same corners, about the same place.
+    /// Like a view already held: same corners, about the same place and
+    /// the board turned about the same way.
     Duplicate,
-    /// The target is reached and the view adds no missing side.
+    /// The target is reached and the view adds no missing side or image cell.
     NotNeeded,
     /// The set holds [`LiveCalibrator::capacity`] views.
     Full,
@@ -73,7 +74,13 @@ pub enum Start {
 struct View {
     corners: ViewCorners,
     centroid: (f32, f32),
+    /// The board's normal in the camera, [`board_normal`].
+    normal: V3,
 }
+
+/// Views closer in orientation than this (degrees) and at about the same
+/// place in the image are one view held still.
+const SAME_TURN_DEG: f64 = 5.0;
 
 pub struct LiveCalibrator {
     target: usize,
@@ -82,6 +89,7 @@ pub struct LiveCalibrator {
     state: CalibState,
     views: Vec<View>,
     coverage: Coverage,
+    cells: ImageGrid,
     wh: Option<(u32, u32)>,
     /// The view count of the last solve; 0 before the first.
     solved_at: usize,
@@ -100,6 +108,7 @@ impl LiveCalibrator {
             state: CalibState::Idle,
             views: Vec::new(),
             coverage: Coverage::default(),
+            cells: ImageGrid::default(),
             wh: None,
             solved_at: 0,
             job: None,
@@ -155,9 +164,29 @@ impl LiveCalibrator {
         self.coverage.missing(&self.coverage_cfg)
     }
 
-    /// The side `pose` sees a board of `spec` from, as this calibration bins it.
-    pub fn side(&self, pose: &Pose, spec: &BoardSpec) -> ViewSide {
-        self.coverage_cfg.side(pose, [spec.width_mm() / 2.0, spec.height_mm() / 2.0, 0.0])
+    /// The image cells still short of views.
+    pub fn missing_cells(&self) -> CellSet {
+        self.cells.missing()
+    }
+
+    /// Every side tilted and every image cell seen: the set can pin K down.
+    fn covered(&self) -> bool {
+        self.missing().is_empty() && self.missing_cells().is_empty()
+    }
+
+    /// The tilted views collected from `side`.
+    pub fn side_count(&self, side: ViewSide) -> usize {
+        self.coverage.count(side)
+    }
+
+    /// The per-side tilted view counts, packed as [`Coverage::packed`].
+    pub fn side_counts(&self) -> u16 {
+        self.coverage.packed()
+    }
+
+    /// Tilted views each side needs.
+    pub fn per_side(&self) -> usize {
+        self.coverage_cfg.per_side
     }
 
     /// Why the last solve was not saved, while that is the state.
@@ -170,7 +199,7 @@ impl LiveCalibrator {
     }
 
     /// The views still to collect before the next solve can run (0 when
-    /// only tilted views are missing).
+    /// only tilted views or image cells are missing).
     pub fn views_to_go(&self) -> usize {
         let next = if self.solved_at == 0 { self.target } else { (self.solved_at + self.retry_step()).min(self.capacity()) };
         next.saturating_sub(self.views.len())
@@ -221,17 +250,19 @@ impl LiveCalibrator {
     fn clear_views(&mut self) {
         self.views.clear();
         self.coverage.clear();
+        self.cells.clear();
         self.solved_at = 0;
         self.wh = None;
     }
 
-    /// Offer one detected view, seen from `side`. Refuses too few corners
-    /// and near-duplicates (same corner count, centroid moved less than
-    /// ~8 px at 1920 px), so holding the board still does not flood the
-    /// set. Past the target, a first set takes only views of sides still
-    /// missing. Views must share one resolution; a different one starts
-    /// the set over.
-    pub fn offer(&mut self, corners: &Vector<Point2f>, ids: &Vector<i32>, wh: (u32, u32), side: ViewSide) -> Capture {
+    /// Offer one detected view, the board at `pose` in the camera. Refuses
+    /// too few corners and near-duplicates (same corner count, centroid
+    /// moved less than ~8 px at 1920 px, board turned by less than
+    /// [`SAME_TURN_DEG`]), so holding the board still does not flood the
+    /// set while turning the phone over it does add views. Past the target,
+    /// a first set takes only views of sides or image cells still missing. Views must
+    /// share one resolution; a different one starts the set over.
+    pub fn offer(&mut self, corners: &Vector<Point2f>, ids: &Vector<i32>, wh: (u32, u32), pose: &Pose) -> Capture {
         if self.state != CalibState::Collecting {
             return Capture::NotCollecting;
         }
@@ -245,31 +276,41 @@ impl LiveCalibrator {
         if self.exhausted() {
             return Capture::Full;
         }
-        if self.solved_at == 0 && self.views.len() >= self.target && !self.coverage.wants(&self.coverage_cfg, side) {
+        let side = self.coverage_cfg.side(pose);
+        let cells = ImageGrid::cells_of(corners.iter().map(|p| (p.x, p.y)), wh);
+        if self.solved_at == 0
+            && self.views.len() >= self.target
+            && !self.coverage.wants(&self.coverage_cfg, side)
+            && !cells.meets(self.missing_cells())
+        {
             return Capture::NotNeeded;
         }
         let corners = corners.to_vec();
         let centroid = mean(&corners);
+        let normal = board_normal(pose);
         let tol = 8.0 * (wh.0.max(wh.1) as f32 / 1920.0).max(0.25);
-        let dup = self
-            .views
-            .iter()
-            .any(|v| v.corners.corners.len() == corners.len() && (v.centroid.0 - centroid.0).hypot(v.centroid.1 - centroid.1) < tol);
+        let same_turn = SAME_TURN_DEG.to_radians().cos();
+        let dup = self.views.iter().any(|v| {
+            v.corners.corners.len() == corners.len()
+                && (v.centroid.0 - centroid.0).hypot(v.centroid.1 - centroid.1) < tol
+                && dot(v.normal, normal) > same_turn
+        });
         if dup {
             return Capture::Duplicate;
         }
-        self.views.push(View { corners: ViewCorners { corners, ids: ids.to_vec() }, centroid });
+        self.views.push(View { corners: ViewCorners { corners, ids: ids.to_vec() }, centroid, normal });
         self.coverage.add(side);
+        self.cells.add(cells);
         Capture::Added
     }
 
     /// Start the background solve once the set is ready: the target
-    /// reached with every side tilted, or, after a rejection,
+    /// reached with every side tilted and every image cell seen, or, after a rejection,
     /// [`Self::retry_step`] more views (or a full set). With a
     /// `surface_degree` the board's shape is measured along.
     pub fn maybe_solve(&mut self, spec: BoardSpec, seed: Intrinsics, surface_degree: Option<u8>) -> bool {
         let Some(wh) = self.wh else { return false };
-        if self.state != CalibState::Collecting || self.views.len() < self.target || (!self.missing().is_empty() && !self.exhausted()) {
+        if self.state != CalibState::Collecting || self.views.len() < self.target || (!self.covered() && !self.exhausted()) {
             return false;
         }
         if self.solved_at > 0 && self.views_to_go() > 0 {
@@ -317,6 +358,7 @@ fn mean(c: &[Point2f]) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scan_algo::geom::rodrigues;
 
     /// A view of `n` corners around `(x, y)`.
     fn view(x: f32, y: f32) -> (Vector<Point2f>, Vector<i32>) {
@@ -329,9 +371,22 @@ mod tests {
         Intrinsics { fx: 1500.0, fy: 1500.0, cx: 960.0, cy: 540.0, dist: [0.0; 5], width: 1920.0, height: 1080.0 }
     }
 
+    /// A board turned 30° toward `side` (square-on for frontal).
+    fn turned(side: ViewSide) -> Pose {
+        let a = 30f64.to_radians();
+        let r = match side {
+            ViewSide::Frontal => [0.0; 3],
+            ViewSide::Left => [0.0, -a, 0.0],
+            ViewSide::Right => [0.0, a, 0.0],
+            ViewSide::Above => [a, 0.0, 0.0],
+            ViewSide::Below => [-a, 0.0, 0.0],
+        };
+        Pose { r: rodrigues(r), t: [0.0, 0.0, 400.0] }
+    }
+
     fn offer(c: &mut LiveCalibrator, i: usize, side: ViewSide) -> Capture {
         let (corners, ids) = view(40.0 * i as f32, 0.0);
-        c.offer(&corners, &ids, (1920, 1080), side)
+        c.offer(&corners, &ids, (1920, 1080), &turned(side))
     }
 
     #[test]
@@ -344,6 +399,21 @@ mod tests {
         c.pause();
         assert_eq!(c.state(), CalibState::Paused);
         assert_eq!(offer(&mut c, 1, ViewSide::Frontal), Capture::NotCollecting);
+    }
+
+    #[test]
+    fn turning_the_phone_over_a_still_board_adds_views() {
+        // the board stays in the middle of the picture while the phone turns
+        // over it: same corners, same centroid, but each turn is a new view
+        let mut c = LiveCalibrator::new(16);
+        c.start();
+        let (corners, ids) = view(500.0, 300.0);
+        for side in [ViewSide::Frontal, ViewSide::Left, ViewSide::Right, ViewSide::Above, ViewSide::Below] {
+            assert_eq!(c.offer(&corners, &ids, (1920, 1080), &turned(side)), Capture::Added, "{side}");
+        }
+        assert_eq!(c.offer(&corners, &ids, (1920, 1080), &turned(ViewSide::Left)), Capture::Duplicate);
+        assert_eq!(c.side_count(ViewSide::Left), 1);
+        assert_eq!(c.side_counts(), 0x1111);
     }
 
     #[test]
@@ -382,12 +452,31 @@ mod tests {
     }
 
     #[test]
+    fn past_the_target_views_in_unseen_image_cells_are_taken() {
+        let mut c = LiveCalibrator::new(16);
+        c.start();
+        // every side tilted, but all in the top left of the picture
+        for i in 0..16 {
+            let (corners, ids) = view(10.0 + 2.0 * i as f32, 10.0 + 9.0 * i as f32);
+            assert_eq!(c.offer(&corners, &ids, (1920, 1080), &turned(ViewSide::TILTED[i % 4])), Capture::Added);
+        }
+        assert!(c.missing().is_empty());
+        assert_eq!(c.missing_cells().len(), ImageGrid::CELLS - 1);
+        assert!(!c.maybe_solve(BoardSpec::default(), seed(), None), "the image edges are unmeasured");
+        // another view there is not needed, one in the bottom right is
+        let (corners, ids) = view(300.0, 100.0);
+        assert_eq!(c.offer(&corners, &ids, (1920, 1080), &turned(ViewSide::Frontal)), Capture::NotNeeded);
+        let (corners, ids) = view(1880.0, 1000.0);
+        assert_eq!(c.offer(&corners, &ids, (1920, 1080), &turned(ViewSide::Frontal)), Capture::Added);
+    }
+
+    #[test]
     fn a_new_resolution_starts_the_set_over() {
         let mut c = LiveCalibrator::new(16);
         c.start();
         offer(&mut c, 0, ViewSide::Left);
         let (corners, ids) = view(500.0, 0.0);
-        assert_eq!(c.offer(&corners, &ids, (1280, 720), ViewSide::Left), Capture::Added);
+        assert_eq!(c.offer(&corners, &ids, (1280, 720), &turned(ViewSide::Left)), Capture::Added);
         assert_eq!(c.count(), 1);
     }
 

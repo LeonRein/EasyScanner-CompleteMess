@@ -77,10 +77,13 @@ What you need:
       and point the phone at it; Board OK once the grid lies on the print.
    2. **Focus**: hold the phone at the scanning distance and lock the focus
       where autofocus settled (a calibration holds only at its focus).
-   3. **Camera**: Start, then move the phone slowly around the board at
-      varied tilts until it is saved. It waits for views tilted from every
-      side (it says which are missing); a rejected solve stops with its
-      reason, and you add views or start over.
+   3. **Camera**: stay at the distance the focus was locked at (part of the
+      board in view is enough), Start, then turn the phone slowly to every
+      side and move it so the board visits every part of the picture. It
+      waits for views with the board turned 20° or more toward each side
+      (counted per side) and for corners in every cell of a 4×3 grid over
+      the image (cells still missing are shaded); a rejected solve stops
+      with its reason, and you add views or start over.
    4. **Laser plane**: Start, then sweep the stripe across the empty board at
       varied tilts. A plane fitted with an earlier camera calibration is
       refused, so a re-calibrated camera always gets a fresh plane.

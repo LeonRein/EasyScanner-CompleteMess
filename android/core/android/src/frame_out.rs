@@ -98,7 +98,18 @@ pub mod h {
     /// Why the core ended the scan by itself (`scan_stop`); 0 while it runs
     /// or when the app stopped it.
     pub const SCAN_STOP_REASON: usize = 68;
-    pub const LEN: usize = 69;
+    /// Tilted calibration views per side, four bits each (capped at 15):
+    /// left in the lowest, then right, above, below
+    /// (`calib_coverage::Coverage::packed`).
+    pub const CALIB_SIDE_VIEWS: usize = 69;
+    /// Tilted views each side needs.
+    pub const CALIB_SIDE_NEED: usize = 70;
+    /// The image cells still short of calibration views
+    /// (`calib_coverage::CellSet` bits, row by row from the top left of
+    /// the frame), and the grid as `cols + 16 * rows`.
+    pub const CALIB_CELLS_MISSING: usize = 71;
+    pub const CALIB_GRID: usize = 72;
+    pub const LEN: usize = 73;
 }
 
 /// One-shot event bits in `h::EVENTS`.

@@ -44,6 +44,12 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         Layer.LASER_FIT to stroke(Color.rgb(255, 165, 0), 2f),
     )
 
+    /** The image cells a camera calibration has not seen the board in yet. */
+    private val unseenCell = Paint().apply {
+        color = Color.argb(80, 255, 183, 77)
+        style = Paint.Style.FILL
+    }
+
     override fun onDraw(canvas: Canvas) {
         val r = source?.latest() ?: return
         val fw = r[FrameResult.H.FRAME_W]
@@ -64,6 +70,7 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
 
         canvas.save()
         canvas.concat(m)
+        drawUnseenCells(canvas, CalibrationStatus.of(r), fw, fh)
         r.forEachLayer { kind, stride, count, offset ->
             val paint = paints[kind] ?: return@forEachLayer
             val base = paint.strokeWidth
@@ -73,5 +80,17 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
             paint.strokeWidth = base
         }
         canvas.restore()
+    }
+
+    /** Shade the frame's cells still short of calibration views, in frame pixels. */
+    private fun drawUnseenCells(canvas: Canvas, s: CalibrationStatus, fw: Float, fh: Float) {
+        if (!s.showsCells) return
+        val (cw, ch) = fw / s.gridCols to fh / s.gridRows
+        for (row in 0 until s.gridRows) {
+            for (col in 0 until s.gridCols) {
+                if ((s.missingCells and (1 shl (row * s.gridCols + col))) == 0) continue
+                canvas.drawRect(col * cw, row * ch, (col + 1) * cw, (row + 1) * ch, unseenCell)
+            }
+        }
     }
 }

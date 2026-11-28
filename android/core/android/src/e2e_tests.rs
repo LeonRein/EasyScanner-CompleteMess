@@ -253,6 +253,24 @@ fn viewpoints(n: usize) -> Vec<Pose> {
         .collect()
 }
 
+/// Calibration views as the app asks for them: the spread of
+/// [`viewpoints`], the board also pushed toward every edge and corner of
+/// the picture, partly out of it.
+fn calib_viewpoints(n: usize) -> Vec<Pose> {
+    (0..n)
+        .map(|i| {
+            let f = i as f64;
+            pose(
+                480.0 + 90.0 * (f * 0.7).sin(),
+                0.45 * (f * 1.3).sin(),
+                0.45 * (f * 0.9 + 1.0).cos(),
+                0.6 * (f * 0.5).sin(),
+                [150.0 * (f * 1.7).cos(), 110.0 * (f * 2.3).sin()],
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn pose_matches_the_rendered_board() {
     let k = truth_k();
@@ -347,7 +365,7 @@ fn live_calibration_converges_from_a_wrong_guess() {
     let (mut e, dir) = engine("calib", guess);
     e.command(cmd::CALIB_START, "");
     let r = Renderer::new();
-    let frames: Vec<Yuv> = viewpoints(80).iter().map(|p| r.render(&k, p, None)).collect();
+    let frames: Vec<Yuv> = calib_viewpoints(80).iter().map(|p| r.render(&k, p, None)).collect();
     let start = Instant::now();
     let saved = calibrate_from(&mut e, &frames);
     assert!(saved, "calibration never saved: {}", e.messages());
@@ -403,10 +421,11 @@ fn square_on_views_wait_for_tilted_ones_instead_of_solving() {
     }
     assert_eq!(out[h::CALIB_STATE], 1.0, "still collecting: {}", e.messages());
     assert_eq!(out[h::CALIB_ACTIVE], 1.0);
-    // the target is reached, but no view beyond it: none adds a tilted side
-    assert_eq!(out[h::CALIB_COUNT], out[h::CALIB_TARGET], "{}", e.messages());
+    // the target is reached; views beyond it only filled image cells, none
+    // adds a tilted side
+    assert!(out[h::CALIB_COUNT] >= out[h::CALIB_TARGET], "{}", e.messages());
     assert_eq!(out[h::CALIB_MISSING_SIDES], 15.0, "every side missing");
-    assert!(e.messages().contains("still missing views tilted from"), "{}", e.messages());
+    assert!(e.messages().contains("still missing views"), "{}", e.messages());
     // pausing keeps the views, starting again goes on with them
     e.command(cmd::CALIB_STOP, "");
     let paused = step(&mut e, &frames[0]);
@@ -414,6 +433,57 @@ fn square_on_views_wait_for_tilted_ones_instead_of_solving() {
     assert_eq!(paused[h::CALIB_COUNT], out[h::CALIB_COUNT]);
     e.command(cmd::CALIB_START, "");
     assert_eq!(step(&mut e, &frames[0])[h::CALIB_COUNT], out[h::CALIB_COUNT]);
+}
+
+/// Views as a hand takes them: the phone held over the board and turned
+/// 26–36° toward one side and another, moving less than half as far out as
+/// needed to keep looking at the board's centre, often square-on in
+/// between. The camera never stands more than 20° off the centre's
+/// normal, but the board's plane is turned against the sensor.
+fn hand_tilted_viewpoints(n: usize) -> Vec<Pose> {
+    let c = [spec().width_mm() / 2.0, spec().height_mm() / 2.0, 0.0];
+    (0..n)
+        .map(|i| {
+            let f = i as f64;
+            let height = 380.0 + 40.0 * (f * 0.7).sin();
+            let spin = 0.3 * (f * 0.5).sin();
+            let a = if i % 3 == 0 { 0.04 } else { (31.0 + 5.0 * (f * 1.3).sin()).to_radians() };
+            let phi = std::f64::consts::FRAC_PI_2 * (i % 4) as f64 + 0.3 * (f * 0.9).cos();
+            let r = mat_mul(&rodrigues([0.0, 0.0, spin]), &rodrigues([a * phi.cos(), a * phi.sin(), 0.0]));
+            // the optical axis in the board frame, and where it would have to
+            // stand to look at the centre
+            let d = [r[2][0], r[2][1], r[2][2]];
+            let out = [-d[0] * height / d[2], -d[1] * height / d[2]];
+            let jitter = [20.0 * (f * 1.7).cos(), 15.0 * (f * 2.3).sin()];
+            let cam = [c[0] + 0.4 * out[0] + jitter[0], c[1] + 0.4 * out[1] + jitter[1], -height];
+            Pose { r, t: sub([0.0; 3], mat_vec(&r, cam)) }
+        })
+        .collect()
+}
+
+#[test]
+fn turning_the_phone_over_the_board_completes_the_calibration() {
+    // the first field test: with tilt judged by where the camera stands,
+    // these views counted as square-on and the calibration never solved
+    let k = truth_k();
+    let guess = Intrinsics { fx: k.fx * 1.05, fy: k.fy * 1.05, ..k };
+    let (mut e, dir) = engine("calib_hand", guess);
+    let views = hand_tilted_viewpoints(120);
+    let c = [spec().width_mm() / 2.0, spec().height_mm() / 2.0, 0.0];
+    for p in &views {
+        let off = sub(p.camera_position(), c);
+        let from_normal = (off[2].abs() / dot(off, off).sqrt()).acos().to_degrees();
+        assert!(from_normal < 20.0, "camera {from_normal:.1}° off the centre's normal");
+    }
+    e.command(cmd::CALIB_START, "");
+    let r = Renderer::new();
+    let frames: Vec<Yuv> = views.iter().map(|p| r.render(&k, p, None)).collect();
+    let saved = calibrate_from(&mut e, &frames);
+    assert!(saved, "calibration never saved: {}", e.messages());
+    let f = config::load_intrinsics(&dir, "test").unwrap();
+    eprintln!("hand-tilted: fx {:.2} fy {:.2} cx {:.2} cy {:.2} rms {:?}", f.fx, f.fy, f.cx, f.cy, f.rms_px);
+    assert!((f.fx / k.fx - 1.0).abs() < 0.005, "fx {}", f.fx);
+    assert!((f.fy / k.fy - 1.0).abs() < 0.005, "fy {}", f.fy);
 }
 
 #[test]
@@ -736,7 +806,7 @@ fn the_camera_calibration_measures_a_bent_board() {
     e.command(cmd::CALIB_START, "");
     let r = Renderer::new();
     let bent = bent_board();
-    let frames: Vec<Yuv> = viewpoints(96).iter().map(|p| r.render_warped(&k, p, &bent)).collect();
+    let frames: Vec<Yuv> = calib_viewpoints(96).iter().map(|p| r.render_warped(&k, p, &bent)).collect();
     let saved = calibrate_from(&mut e, &frames);
     assert!(saved, "calibration never saved: {}", e.messages());
     let f = config::load_intrinsics(&dir, "test").unwrap();

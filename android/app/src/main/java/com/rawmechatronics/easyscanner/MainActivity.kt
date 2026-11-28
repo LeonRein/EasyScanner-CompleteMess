@@ -470,7 +470,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             Mode.VIEW -> false
         }
         if (!running) return null
-        if (!r.flag(H.DETECTED)) return getString(R.string.stall_no_board)
+        // with a locked lens, a board out of sight is mostly a board out of
+        // focus: the phone left the distance the focus was locked at
+        val locked = if (st.manualFocus && info?.manualFocus == true) focusText(st.focusDiopters) else null
+        if (!r.flag(H.DETECTED)) {
+            return locked?.let { getString(R.string.stall_no_board_locked, it) } ?: getString(R.string.stall_no_board)
+        }
+        if (locked != null && r[H.FOCUS_PCT] < BLURRED_FOCUS_PCT) return getString(R.string.stall_blurred, locked)
         if (mode == Mode.CAMERA) return null
         when (r[H.LASER_STATE].toInt()) {
             FrameResult.Laser.OFF -> return getString(R.string.stall_laser_off)
@@ -813,7 +819,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 val send: (Cmd) -> Unit = { processor.command(it) }
                 PanelContent(
                     title = getString(R.string.title_camera),
-                    instruction = getString(R.string.instr_camera),
+                    instruction = if (st.manualFocus) getString(R.string.instr_camera_at, focusText(st.focusDiopters))
+                    else getString(R.string.instr_camera),
                     help = getString(R.string.help_camera),
                     progress = s?.let { calibPanel.progress(it) },
                     notice = s?.let { calibPanel.notice(it) },
@@ -1273,6 +1280,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         /** Laser lines needed for an early plane fit. */
         const val MIN_PLANE_LINES = 3f
         const val SNACKBAR_LINES = 4
+        /** Sharpness (% of the sharpest frame at this size) below which a locked lens is out of focus. */
+        const val BLURRED_FOCUS_PCT = 40f
         /** Where the board confirmation was kept before it became per app start. */
         const val LEGACY_BOARD_CONFIRMED = "board_confirmed"
     }

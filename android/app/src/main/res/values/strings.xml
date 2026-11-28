@@ -28,9 +28,10 @@
     <string name="act_add_views">Add views</string>
     <string name="act_start_over">Start over</string>
     <string name="act_calibrate_again">Calibrate again</string>
+    <string name="act_solving">Computing…</string>
 
     <string name="hint_view">Point the phone at the ChArUco board: the overlay shows the pose and its error.</string>
-    <string name="hint_camera">Calibrate the camera: Start, then move and tilt the phone slowly around the board, so the board visits every part of the frame. It saves on its own.</string>
+    <string name="hint_camera">Calibrate the camera at the distance the focus is locked at: Start, then tilt the phone slowly to every side, so the board visits every part of the frame. Part of the board in view is enough. It saves on its own.</string>
     <string name="hint_laser">Calibrate the laser plane: Start, then sweep the stripe across the board at varied tilts.</string>
     <string name="hint_scan">Start, then sweep the laser over the object. Export writes the cloud as a PLY to Download/EasyScanner.</string>
     <string name="help_expert_view">The viewfinder: the overlay shows the board pose and its fit. Long-press the board status for the debug overlay with every number.</string>
@@ -75,7 +76,7 @@
     <string name="step_entry_todo">○  %1$s</string>
 
     <string name="title_board">Check the board</string>
-    <string name="instr_board">Lay the printed board flat and point the phone at it.</string>
+    <string name="instr_board">Lay the printed board down, pick the board you printed, and point the phone at it.</string>
     <string name="help_board">The app has to know which board you printed: its size, squares and markers are printed on the sheet. When the board is in view, the grid drawn over the picture must lie exactly on the printed squares. If it does not, or the app reports a wrong board, pick the board you printed.\n\nThe board does not have to lie perfectly flat: while you move the phone, the app measures its shape and corrects for it.</string>
     <string name="board_detail">Board: %1$s</string>
     <string name="surface_flat">Board shape: taken as flat until measured</string>
@@ -89,8 +90,8 @@
     <string name="board_other">Other (Settings)</string>
 
     <string name="title_focus">Lock the focus</string>
-    <string name="instr_focus">Hold the phone as far from the board as you will scan from, and wait until the picture is sharp.</string>
-    <string name="help_focus">A camera calibration only holds at the focus it was taken at, so the focus is locked for calibrating and scanning. Hold the phone about as far from the board as you will be from the object, wait until the picture is sharp, then lock it.\n\nIf the camera was calibrated before, \"Use calibrated focus\" goes back to that focus and keeps the calibration.</string>
+    <string name="instr_focus">Hold the phone as far from the board as you will scan from, and wait until the picture is sharp. The next steps happen at this distance too: part of the board in view is enough.</string>
+    <string name="help_focus">A camera calibration only holds at the focus it was taken at, so the focus is locked for calibrating and scanning. Hold the phone about as far from the board as you will be from the object, wait until the picture is sharp, then lock it.\n\nThe camera calibration, the laser calibration and the scan all happen at about this distance. The whole board does not have to be in the picture: every square has its own marker, so any part of the board with a few markers is enough.\n\nIf the camera was calibrated before, \"Use calibrated focus\" goes back to that focus and keeps the calibration.</string>
     <string name="focus_moving">Focusing…</string>
     <string name="focus_settled">Sharp at %1$s</string>
     <string name="focus_locked">Locked at %1$s</string>
@@ -102,8 +103,9 @@
     <string name="act_focus_auto">Autofocus</string>
 
     <string name="title_camera">Calibrate the camera</string>
-    <string name="instr_camera">Move the phone slowly around the board, tilted to every side, near and far.</string>
-    <string name="help_camera">The calibration measures the lens. Press Start, then move the phone slowly around the board: tilt it 30–45° to every side, near and far, so the board visits every part of the picture. It saves on its own when it has enough views.</string>
+    <string name="instr_camera">Stay at the scanning distance and tilt the phone slowly to every side, so the board fills every part of the picture.</string>
+    <string name="instr_camera_at">Stay about %1$s from the board, where the focus is locked, and tilt the phone slowly to every side, so the board fills every part of the picture.</string>
+    <string name="help_camera">The calibration measures the lens at the locked focus, so it happens at the scanning distance: stay about as far from the board as when you locked the focus, where the picture is sharp. Part of the board in view is enough: the markers tell which part it is.\n\nPress Start, then turn the phone 30–45° to every side and move it sideways, so the board visits every part of the picture. The panel counts the tilted views per side, and the shaded parts of the picture still need the board. It saves on its own when it has enough views.</string>
     <string name="camera_progress">%1$d of %2$d views</string>
     <string name="camera_solving">Computing the calibration…</string>
     <string name="camera_saved">Calibration saved</string>
@@ -112,7 +114,10 @@
     <string name="note_laser_saved">Laser plane calibrated and saved.</string>
     <string name="note_next_laser">Next: the laser plane.</string>
     <string name="note_next_scan">Next: scanning.</string>
-    <string name="camera_needs_tilt">Enough views, but still too few tilted ones. Tilt the phone about 30° so it looks at the board from %1$s.</string>
+    <string name="camera_needs_tilt">Enough views, but still too few tilted ones. Turn the phone about 30° so it looks at the board from %1$s.</string>
+    <string name="camera_needs_cells">Enough views, but the board has not reached the shaded parts of the picture yet. Move the phone so the board, or part of it, covers them.</string>
+    <string name="camera_cells_hint">Shaded parts of the picture still need the board; part of it is enough.</string>
+    <string name="camera_side_progress">Tilted views — left %1$d/%5$d · right %2$d/%5$d · above %3$d/%5$d · below %4$d/%5$d</string>
     <string name="side_left">the left</string>
     <string name="side_right">the right</string>
     <string name="side_above">above</string>
@@ -155,7 +160,9 @@
     <string name="discard_body">Its points and photos are deleted from the phone.</string>
 
     <!-- why a running step makes no progress, from the latest frame -->
-    <string name="stall_no_board">Board not found: keep all of it in the picture</string>
+    <string name="stall_no_board">Board not found: keep part of it, with a few markers, in the picture</string>
+    <string name="stall_no_board_locked">Board not found: hold the phone about %1$s from the board, where the locked focus is sharp</string>
+    <string name="stall_blurred">Out of focus: hold the phone about %1$s from the board</string>
     <string name="stall_laser_off">Laser detection is off (Settings › Laser)</string>
     <string name="stall_no_laser">No laser line seen. Is the laser on, and set to %1$s?</string>
     <string name="stall_gate">Points not kept: %1$s</string>

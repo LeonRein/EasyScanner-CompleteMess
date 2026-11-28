@@ -56,4 +56,33 @@ class CalibrationStatusTest {
         assertFalse(status(Calib.SAVED, 0).holdsViews)
         assertFalse(status(Calib.COLLECTING, 0).holdsViews)
     }
+
+    @Test
+    fun sideCountsAndUnseenCellsAreReadFromTheHeader() {
+        val s = CalibrationStatus.of(
+            FrameResult(H.LEN).apply {
+                data.fill(Float.NaN)
+                data[H.CALIB_STATE] = Calib.COLLECTING.toFloat()
+                data[H.CALIB_COUNT] = 64f
+                data[H.CALIB_TARGET] = 64f
+                data[H.CALIB_MISSING_SIDES] = 0f
+                data[H.CALIB_SIDE_VIEWS] = (3 or (15 shl 8) or (1 shl 12)).toFloat()
+                data[H.CALIB_SIDE_NEED] = 4f
+                data[H.CALIB_CELLS_MISSING] = (1 or (1 shl 11)).toFloat()
+                data[H.CALIB_GRID] = (4 + 16 * 3).toFloat()
+                length = H.LEN
+            }
+        )
+        assertEquals(3, s.viewsFrom(Calib.SIDE_LEFT))
+        assertEquals(0, s.viewsFrom(Calib.SIDE_RIGHT))
+        assertEquals(15, s.viewsFrom(Calib.SIDE_ABOVE))
+        assertEquals(1, s.viewsFrom(Calib.SIDE_BELOW))
+        assertEquals(4 to 3, s.gridCols to s.gridRows)
+        assertFalse(s.needsTilt)
+        assertTrue(s.needsCells)
+        assertTrue(s.showsCells)
+        // a header without the slots (NaN) reads as nothing collected
+        assertEquals(0, status(Calib.COLLECTING, 10).viewsFrom(Calib.SIDE_LEFT))
+        assertFalse(status(Calib.COLLECTING, 10).showsCells)
+    }
 }
