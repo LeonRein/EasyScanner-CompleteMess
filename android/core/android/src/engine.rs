@@ -188,6 +188,10 @@ pub struct Engine {
     cloud: PointCloud,
     /// The cloud has points the open session (or, with none open, any session) has not written.
     cloud_unsaved: bool,
+    /// The open session's points were measured with a setup that has since
+    /// changed and could not be written: they wait for Finish, and no
+    /// scan adds to them.
+    cloud_stale: bool,
     preview: Vec<[f32; 3]>,
     frame_no: u64,
     laser: LaserDetector,
@@ -254,6 +258,7 @@ impl Engine {
             scan_on: false,
             scan_stop: scan_stop::NONE,
             cloud_unsaved: false,
+            cloud_stale: false,
             preview: Vec::new(),
             frame_no: 0,
             laser: LaserDetector::default(),
@@ -441,11 +446,27 @@ impl Engine {
     /// through changed (`why`). Whatever the cloud holds is in the old
     /// setup's frame: it goes into the session's files, if one is open,
     /// and never into a later scan. The reason says which of the two
-    /// happened to the points.
+    /// happened to the points. Points that cannot be written (a full disk)
+    /// keep their session open instead: nothing more is scanned into it
+    /// ([`Self::cloud_stale`]), and Finish writes it once there is room.
     fn end_scan(&mut self, why: &str) {
         let session = self.photos.is_some();
-        let had_points = self.scan_on || !self.cloud.is_empty();
+        // points a Finish already wrote are no loss
+        let had_points = self.scan_on || self.cloud_unsaved;
         self.scan_on = false;
+        if session
+            && self.cloud_unsaved
+            && let Err(e) = self.write_session_clouds()
+        {
+            let reason = io_reason(&e);
+            log::warn!("{why}: the scan could not be written: {reason}");
+            self.msgs.scan = format!("scan stopped: {why} — its points could NOT be saved: {reason}");
+            self.save_error = Some(reason);
+            self.cloud_stale = true;
+            self.scan_stop = scan_stop::SETUP_CHANGED;
+            self.events |= ev::MESSAGES;
+            return;
+        }
         // closing the session clears its reason: the one set below is this end's
         self.close_photos(why);
         // a write that failed in closing leaves the points unsaved: they go all the same
@@ -1272,7 +1293,9 @@ impl Engine {
                 }
             }
             cmd::SCAN_START => {
-                if !self.k_ok() {
+                if self.cloud_stale {
+                    "this scan's points were measured before the setup changed — finish it first".to_string()
+                } else if !self.k_ok() {
                     "calibrate the camera at this focus first".to_string()
                 } else if self.plane.is_none() {
                     "calibrate the laser plane first".to_string()
@@ -1309,6 +1332,7 @@ impl Engine {
                 self.cloud.clear();
                 self.preview.clear();
                 self.cloud_unsaved = false;
+                self.cloud_stale = false;
                 self.laser_written = 0;
                 self.gate_stats = GateStats::default();
                 self.scan_on = false;
@@ -1451,7 +1475,10 @@ impl Engine {
             return String::new();
         }
         if self.laser_written == self.cloud.len() {
-            return ", saved".to_string();
+            return match &self.save_error {
+                None => ", saved".to_string(),
+                Some(why) => format!(", NOT saved: {why}"),
+            };
         }
         // the raw laser.ply only: the cleaned scan.ply takes seconds on a
         // large cloud and is written when the scan is finished
@@ -1506,6 +1533,7 @@ impl Engine {
             Ok(_) if self.save_error.is_some() => {
                 // the disk takes the points again
                 self.save_error = None;
+                self.msgs.scan = "scanning…".to_string();
                 self.events |= ev::MESSAGES;
             }
             Ok(_) => {}
@@ -1632,6 +1660,7 @@ impl Engine {
         self.scan_stop = scan_stop::NONE;
         // an error belongs to the session's files: the next session starts without one
         self.save_error = None;
+        self.cloud_stale = false;
         for st in self.stills.drain(..) {
             let _ = fs::remove_file(&st.file);
         }

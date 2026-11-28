@@ -47,22 +47,24 @@ object SessionExport {
         .toList()
 
     /** Sessions a copy is running for: the library must not delete them under it. */
-    private val copying: MutableSet<File> = ConcurrentHashMap.newKeySet()
+    /** Copies running or waiting their turn, per session: the library must not delete them under it. */
+    private val copying = ConcurrentHashMap<File, Int>()
+    private val copyLock = Any()
 
-    fun isCopying(dir: File): Boolean = dir in copying
+    fun isCopying(dir: File): Boolean = copying.containsKey(dir)
 
     /**
      * Copy [dir] into Download. Copies run one at a time: two of the same
      * session (its Finish and the start-up offer) would replace each other's
-     * entries half-written.
+     * entries half-written. A session counts as being copied from the call
+     * on, also while it waits for another copy to end.
      */
-    @Synchronized
     fun copyToDownloads(ctx: Context, dir: File): Copied {
-        copying += dir
+        copying.merge(dir, 1) { a, b -> a + b }
         try {
-            return copyLocked(ctx, dir)
+            return synchronized(copyLock) { copyLocked(ctx, dir) }
         } finally {
-            copying -= dir
+            copying.computeIfPresent(dir) { _, n -> (n - 1).takeIf { it > 0 } }
         }
     }
 

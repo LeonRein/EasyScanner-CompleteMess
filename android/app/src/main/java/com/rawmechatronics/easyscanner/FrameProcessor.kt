@@ -84,7 +84,7 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
         handler.post {
             if (handle == 0L) {
                 // a caller waiting on the answer (Finish, a session start) must not wait for ever
-                main.post { done("the scanner core is not running") }
+                main.post { done(CORE_DOWN) }
                 return@post
             }
             val msg = try {
@@ -169,7 +169,10 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
         thread.quitSafely()
     }
 
-    private companion object {
-        const val TAG = "EasyScanner"
+    companion object {
+        private const val TAG = "EasyScanner"
+
+        /** What a command answers while the native core is not running. */
+        const val CORE_DOWN = "the scanner core is not running"
     }
 }

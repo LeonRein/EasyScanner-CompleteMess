@@ -911,18 +911,37 @@ fn a_finish_that_cannot_write_keeps_the_session_and_finishing_again_saves() {
 }
 
 #[test]
-fn a_setup_change_after_a_failed_finish_says_the_points_were_not_saved() {
+fn a_setup_change_after_a_failed_finish_keeps_the_points_for_finish() {
     let (mut e, session) = session_with_points("finish_fails_then_setup", 50);
-    block_scan_ply(&session);
+    let blocker = block_scan_ply(&session);
     assert!(e.command(cmd::PHOTOS_STOP, "").contains("NOT saved"));
-    // the focus moves: the session ends with its points unwritten
+    // the focus moves: the points belong to the old setup, and the disk is still full
     configure_focus(&mut e, truth_k(), 2.0);
     let yuv = Renderer::new().render(&truth_k(), &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), None);
     let out = step(&mut e, &yuv);
-    assert_eq!(f64::from(out[h::PHOTO_STATE]), photo_state::OFF);
-    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::SETUP_DISCARDED, "{}", e.messages());
-    // the next session starts clean
-    assert!(save_error(&e).is_null(), "{}", e.messages());
+    assert_ne!(f64::from(out[h::PHOTO_STATE]), photo_state::OFF, "the session closed with its points unwritten");
+    assert_eq!(out[h::CLOUD_POINTS], 50.0);
+    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::SETUP_CHANGED, "{}", e.messages());
+    assert!(save_error(&e).is_string());
+    // nothing measured with the new setup joins them
+    assert!(e.command(cmd::SCAN_START, "").contains("finish it first"), "{}", e.messages());
+
+    // room again: Finish writes them and closes the session
+    std::fs::remove_dir_all(&blocker).unwrap();
+    assert!(e.command(cmd::PHOTOS_STOP, "").contains("scan.ply"), "{}", e.messages());
+    assert!(session.join("scan.ply").is_file());
+    assert!(save_error(&e).is_null());
+}
+
+#[test]
+fn a_setup_change_after_a_saved_scan_reports_no_loss() {
+    let (mut e, _session) = session_with_points("saved_then_setup", 50);
+    assert!(e.command(cmd::PHOTOS_STOP, "").contains("scan.ply"), "{}", e.messages());
+    // the Saved step: the points are still in memory, and the focus moves
+    configure_focus(&mut e, truth_k(), 2.0);
+    let yuv = Renderer::new().render(&truth_k(), &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), None);
+    let out = step(&mut e, &yuv);
+    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::NONE, "{}", e.messages());
 }
 
 #[test]

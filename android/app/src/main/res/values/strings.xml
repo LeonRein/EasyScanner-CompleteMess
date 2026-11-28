@@ -172,7 +172,7 @@
     <string name="scan_stopped_full">The scan stopped: the point cloud is full. Finish the scan to save it.</string>
     <string name="scan_stopped_board_moved">The scan stopped: the board was moved, so the points so far belong to its old position. They were saved with the scan; start a new scan.</string>
     <string name="instr_scan_full">The point cloud is full. Press Finish to save this scan.</string>
-    <string name="scan_not_saved_notice">The scan could not be saved: %1$s. Its points are still here. Make room in the phone\'s storage, then press Finish again.</string>
+    <string name="scan_not_saved_notice">The scan could not be saved: %1$s. Its points are still here. Free up storage on the phone, then finish the scan.</string>
     <string name="act_finishing">Saving…</string>
     <string name="scan_stopped_laser_moved">The scan paused: the laser line on the board no longer matches the laser calibration. The laser probably moved in its holder. Calibrate the laser again (this ends the scan and saves it), or resume if it did not move.</string>
     <string name="motion_full">Motion correction: gyro and rolling shutter in use.</string>
@@ -228,7 +228,8 @@
 
     <!-- the on-phone viewer: scans, their clouds and photos -->
     <string name="library">Scans</string>
-    <string name="library_empty">No scans yet. A guided scan or an expert-mode export lands here. Long-press a scan to delete it.</string>
+    <string name="library_empty">No scans yet. A guided scan or an expert-mode export lands here.</string>
+    <string name="library_hint_delete">Long-press a scan to delete it</string>
     <string name="library_points">%1$,d points</string>
     <string name="library_cloud">cloud</string>
     <string name="library_not_copied">not in Download yet</string>

@@ -80,6 +80,8 @@ class LibraryActivity : AppCompatActivity() {
                 items = found
                 adapter.notifyDataSetChanged()
                 b.empty.visibility = if (found.isEmpty()) View.VISIBLE else View.GONE
+                // the only way to delete: say so where there is something to delete
+                supportActionBar?.subtitle = if (found.isEmpty()) null else getString(R.string.library_hint_delete)
             }
         }.start()
     }

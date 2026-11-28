@@ -536,8 +536,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             // in the guided flow the calibration step's one pass goes on after
             // the camera solve: the board shape and the gyro still need the board
             ExpertMode.CAMERA -> calibActive || !expert && wizard.step == Step.CALIBRATE && !readiness.done(Step.CALIBRATE)
-            // whether the line is in view matters before Start too: it is the check that the laser is plugged in
-            ExpertMode.LASER -> true
+            // in the guided Laser step whether the line is in view matters before Start too: it is the
+            // check that the laser is plugged in; expert mode may have switched detection off on purpose
+            ExpertMode.LASER -> planeActive || !expert
             ExpertMode.SCAN -> scanOn
             ExpertMode.VIEW -> false
         }
@@ -982,9 +983,20 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (finishing) return
         finishing = true
         renderPanel()
-        processor.command(Cmd.PHOTOS_STOP) {
+        processor.command(Cmd.PHOTOS_STOP) { msg ->
             finishing = false
             if (photoDir != dir) return@command
+            // engine.rs close_photos: the core closed the session itself a moment
+            // before; the next frame reports why and hands its files to Download
+            if (msg == "photos are off") {
+                renderPanel()
+                return@command
+            }
+            if (msg == FrameProcessor.CORE_DOWN) {
+                showNote(msg)
+                renderPanel()
+                return@command
+            }
             saveError()?.let { why ->
                 // the guided Scan step says it in its notice; expert mode has none
                 if (expert) showNote(getString(R.string.scan_not_saved_notice, why))
@@ -1058,6 +1070,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     private fun discardScan() {
+        // the scan is being written: discarding now would delete what Finish saves
+        if (finishing) return
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.discard_title)
             .setMessage(R.string.discard_body)

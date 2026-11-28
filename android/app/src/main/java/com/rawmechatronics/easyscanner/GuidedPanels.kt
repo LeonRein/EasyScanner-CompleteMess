@@ -315,7 +315,10 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val full = stop == ScanStop.CLOUD_FULL
         // the scan could not be written: its points are still here, Finish again is the way on
         val saveError = s.saveError.takeIf { s.sessionOpen }
-        val mustFinish = full || saveError != null && !s.scanOn
+        // the setup changed under a scan that could not be written (engine.rs end_scan):
+        // its session waits for Finish, and nothing more is scanned into it
+        val stale = stop == ScanStop.SETUP_CHANGED || stop == ScanStop.BOARD_MOVED
+        val mustFinish = full || stale || saveError != null && !s.scanOn
         val calibrateLaser = PanelAction(ctx.getString(R.string.act_calibrate_laser), enabled = !s.finishing) {
             actions.openStep(Step.LASER)
         }
@@ -376,12 +379,12 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 // nothing to finish before a session is open
                 !mustFinish -> finish.takeIf { s.sessionOpen }
                 // a scan that could not be written can still go on while there is room in memory
-                !full -> resume
+                !full && !stale -> resume
                 else -> null
             },
             overflow = listOfNotNull(
                 // the laser may not have moved after all: scanning on is the user's call
-                resume.takeIf { laserMoved },
+                resume.takeIf { laserMoved && !mustFinish },
                 if (photos) PanelAction(ctx.getString(R.string.act_photo_now), enabled = !s.finishing) { actions.snapPhoto() } else null,
                 if (s.sessionOpen) PanelAction(ctx.getString(R.string.act_discard), enabled = !s.finishing) { actions.discardScan() } else null,
             ),
