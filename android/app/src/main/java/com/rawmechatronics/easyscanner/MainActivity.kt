@@ -328,7 +328,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
         val saved = r.events() and (Ev.INTRINSICS_SAVED or Ev.PLANE_SAVED)
         if (saved != 0) {
-            val rms = r[H.CALIB_RMS]
+            val rms = r[if (saved and Ev.INTRINSICS_SAVED != 0) H.CALIB_RMS else H.PLANE_RMS]
             main.post {
                 // a calibration step is complete: say so, as the guided flow moves on to the next step
                 showNote(savedNote(saved, rms))
@@ -344,13 +344,17 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
     }
 
-    /** What a calibration that was just saved ([events] bits) means, and what comes next. */
+    /**
+     * What a calibration that was just saved ([events] bits) means, and what
+     * comes next; [rms] is its error, in px for the camera, in mm for the laser.
+     */
     private fun savedNote(events: Int, rms: Float): String {
         val camera = events and Ev.INTRINSICS_SAVED != 0
-        val what = if (camera) {
-            if (rms.isNaN()) getString(R.string.note_camera_saved) else getString(R.string.note_camera_saved_rms, rms)
-        } else {
-            getString(R.string.note_laser_saved)
+        val what = when {
+            camera && rms.isNaN() -> getString(R.string.note_camera_saved)
+            camera -> getString(R.string.note_camera_saved_rms, rms)
+            rms.isNaN() -> getString(R.string.note_laser_saved)
+            else -> getString(R.string.note_laser_saved_rms, rms)
         }
         val next = when {
             expert -> null
@@ -808,6 +812,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                         d?.let { lockFocus(it) }
                     },
                     secondary = when {
+                        // unlocking drops the calibrations taken at this focus: ask first
+                        st.manualFocus && !kFocus.isNaN() -> destructive(R.string.act_focus_auto, R.string.confirm_focus_auto) { unlockFocus() }
                         st.manualFocus -> PanelAction(getString(R.string.act_focus_auto)) { unlockFocus() }
                         !kFocus.isNaN() -> PanelAction(getString(R.string.act_focus_calibrated)) { lockFocus(kFocus) }
                         else -> null
@@ -836,6 +842,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     help = getString(R.string.help_laser),
                     progress = countProgress(f(H.PLANE_LINES), f(H.PLANE_TARGET), R.string.laser_progress),
                     notice = if (stale) Notice(getString(R.string.laser_stale), Notice.Level.WARNING) else null,
+                    // the plane calibration's own account: lines held, why one was not taken
+                    detail = messages.optString("plane", "").takeIf { planeActive && it.isNotEmpty() },
                     primary = startPauseAction(planeActive, idle = if (f(H.PLANE_LINES) > 0f) R.string.act_resume else R.string.act_start) {
                         if (planeActive) processor.command(Cmd.PLANE_STOP) else {
                             ensureLaserOn()
