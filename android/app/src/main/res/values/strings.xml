@@ -69,6 +69,7 @@
     <string name="step_locked">Finish %1$s first</string>
     <string name="step_position">Step %1$d of %2$d</string>
     <string name="steps_title">Steps</string>
+    <string name="steps_open">All steps: go back to an earlier one</string>
     <string name="step_entry_done">✓  %1$s</string>
     <string name="step_entry_current">●  %1$s</string>
     <string name="step_entry_todo">○  %1$s</string>

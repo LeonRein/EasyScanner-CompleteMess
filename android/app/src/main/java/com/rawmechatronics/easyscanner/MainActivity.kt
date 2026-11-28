@@ -74,6 +74,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     /** The open photo session's directory (set on the UI thread, read on the still thread). */
     /** Back while a scan session is open asks first instead of leaving it behind. */
+    /** Back in the guided flow goes to the previous step before it leaves the app. */
+    private val stepBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            wizard.back(currentReadiness())
+            renderWizard()
+        }
+    }
     private val leaveScanGuard = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = confirmLeaveScan()
     }
@@ -90,6 +97,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private var photoSerial = 0
 
     private val wizard = Wizard()
+    /** The board ([AppSettings.Board.key]) the user confirmed in view since the app started. */
+    private var confirmedBoard: String? = null
     private var readiness = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, planeReady = false)
     private lateinit var panel: PanelView
     private lateinit var calibPanel: CameraCalibrationPanel
@@ -142,7 +151,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
+        // the last one added goes first: an open scan asks before anything else
+        onBackPressedDispatcher.addCallback(this, stepBack)
         onBackPressedDispatcher.addCallback(this, leaveScanGuard)
+        // the confirmation lived in the settings once; it is per app start now
+        prefs().edit().remove(LEGACY_BOARD_CONFIRMED).apply()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mgr = getSystemService(CameraManager::class.java)
         processor = FrameProcessor(filesDir.absolutePath, this)
@@ -536,7 +549,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     /** The bottom panel: the guided step, or the expert mode's tools. */
     private fun renderPanel() {
-        if (expert) panel.render(expertPanel()) else renderWizard()
+        if (expert) {
+            stepBack.isEnabled = false
+            panel.render(expertPanel())
+        } else {
+            renderWizard()
+        }
     }
 
     /** A short note at the bottom of the screen, above the actions. */
@@ -662,7 +680,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun readinessOf(r: FrameResult): Readiness {
         val st = settings
         return Readiness(
-            boardConfirmed = st != null && st.boardConfirmed == st.board.key,
+            boardConfirmed = st != null && confirmedBoard == st.board.key,
             focusLocked = info?.manualFocus != true || st?.manualFocus == true,
             calibrated = r.flag(H.K_OK),
             planeReady = r.flag(H.PLANE_OK),
@@ -723,6 +741,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val rd = r?.let { readinessOf(it) } ?: readiness
         readiness = rd
         val step = wizard.update(rd)
+        stepBack.isEnabled = step != Step.BOARD && step != Step.DONE
         if (modeFor(step) != mode) {
             // setMode renders the panel itself, from a newer frame than r
             setMode(modeFor(step), keepSession = true)
@@ -910,8 +929,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private fun confirmBoard() {
         val st = settings ?: return
-        prefs().edit().putString("board_confirmed", st.board.key).apply()
-        settings = AppSettings.load(this)
+        confirmedBoard = st.board.key
         wizard.completed(currentReadiness())
     }
 
@@ -1255,5 +1273,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         /** Laser lines needed for an early plane fit. */
         const val MIN_PLANE_LINES = 3f
         const val SNACKBAR_LINES = 4
+        /** Where the board confirmation was kept before it became per app start. */
+        const val LEGACY_BOARD_CONFIRMED = "board_confirmed"
     }
 }

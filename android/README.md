@@ -12,7 +12,9 @@ not match the print), Focus (lock the lens where autofocus settled, or at the
 saved calibration's focus), Camera, Laser plane, Scan, Saved — each one done
 when its state holds (`Wizard.kt`: a confirmed board, a locked focus, a
 calibration at that focus, a plane fitted with that calibration), so a step
-whose prerequisite breaks comes back by itself. Settings → Expert mode shows
+whose prerequisite breaks comes back by itself. The board is confirmed anew
+at every app start (another print may lie on the table); Back, or the step
+label's menu, opens an earlier step again. Settings → Expert mode shows
 the four tool modes underneath instead:
 
 | mode | does |

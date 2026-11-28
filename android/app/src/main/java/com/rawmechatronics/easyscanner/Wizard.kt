@@ -5,7 +5,11 @@ enum class Step { BOARD, FOCUS, CAMERA, LASER, SCAN, DONE }
 
 /** What the guided flow needs to know, refreshed from every frame result. */
 data class Readiness(
-    /** The board in the settings is the one the user confirmed in view. */
+    /**
+     * The user confirmed, since the app started, that the board in the
+     * settings is the one on the table: a new print or another board can lie
+     * there at every start, so this is never carried over.
+     */
     val boardConfirmed: Boolean,
     /** The lens focus is locked, or the camera has no manual focus to lock. */
     val focusLocked: Boolean,
@@ -54,6 +58,15 @@ class Wizard {
         step = s
         redoing = s != first
         return true
+    }
+
+    /**
+     * Back: open the step before the one on screen, to check or re-do it.
+     * False on the first step and on the result, where Back leaves.
+     */
+    fun back(r: Readiness): Boolean {
+        if (step == Step.BOARD || step == Step.DONE) return false
+        return open(Step.entries[step.ordinal - 1], r)
     }
 
     /** The step on screen did what it is for (confirmed, locked, saved). */
