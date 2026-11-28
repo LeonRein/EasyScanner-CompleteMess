@@ -108,14 +108,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private var photoSerial = 0
 
     private val wizard = Wizard()
-    /** The board ([AppSettings.Board.key]) the user confirmed in view since the app started. */
-    private var confirmedBoard: String? = null
-    /**
-     * The board's shape was measured through the camera calibration in use
-     * since the board was confirmed. Latched: a fit that doubts the shape
-     * later (the board may have moved) must not pull a running scan back.
-     */
-    private var shapeMeasured = false
+    /** The guided steps the user did since the app started: only these count as done. */
+    private val session = SessionProgress()
     private var readiness = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, shapeMeasured = false, planeReady = false)
     private lateinit var panel: PanelView
     private lateinit var calibPanel: CameraCalibrationPanel
@@ -351,13 +345,15 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             }
         }
         val saved = r.events() and (Ev.INTRINSICS_SAVED or Ev.PLANE_SAVED)
-        if (saved and Ev.INTRINSICS_SAVED != 0) {
-            // the shape so far was seen through the old calibration: the core measures it again
-            main.post { shapeMeasured = false }
-        }
         if (saved != 0) {
             val rms = r[if (saved and Ev.INTRINSICS_SAVED != 0) H.CALIB_RMS else H.PLANE_RMS]
             main.post {
+                if (saved and Ev.INTRINSICS_SAVED != 0) {
+                    session.acceptCalibration()
+                    // the shape so far was seen through the old calibration: the core measures it again
+                    session.forgetShape()
+                }
+                if (saved and Ev.PLANE_SAVED != 0) session.acceptPlane()
                 // a calibration step is complete: say so, as the guided flow moves on to the next step
                 showNote(savedNote(saved, rms))
                 wizard.completed(currentReadiness())
@@ -716,22 +712,21 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     // ── guided steps ─────────────────────────────────────────────────────────
 
-    private fun readinessOf(r: FrameResult): Readiness {
+    /** What the scanner holds now, from the settings, the camera and the frame [r]. */
+    private fun factsOf(r: FrameResult): ScannerFacts {
         val st = settings
-        val boardConfirmed = st != null && confirmedBoard == st.board.key
-        val calibrated = r.flag(H.K_OK)
         val surface = r[H.SURFACE_STATE].toInt()
-        if (boardConfirmed && calibrated && (surface == FrameResult.Surface.VERIFIED || surface == FrameResult.Surface.REPLACED)) {
-            shapeMeasured = true
-        }
-        return Readiness(
-            boardConfirmed = boardConfirmed,
-            focusLocked = info?.manualFocus != true || st?.manualFocus == true,
-            calibrated = calibrated,
-            shapeMeasured = shapeMeasured,
-            planeReady = r.flag(H.PLANE_OK),
+        return ScannerFacts(
+            boardKey = st?.board?.key,
+            focusLockable = info?.manualFocus,
+            lockedFocus = st?.focusDiopters?.takeIf { st.manualFocus },
+            calibrated = r.flag(H.K_OK),
+            shapeMeasured = surface == FrameResult.Surface.VERIFIED || surface == FrameResult.Surface.REPLACED,
+            planeUsable = r.flag(H.PLANE_OK),
         )
     }
+
+    private fun readinessOf(r: FrameResult): Readiness = session.readiness(factsOf(r))
 
     private fun currentReadiness(): Readiness {
         processor.results.latest()?.let { readiness = readinessOf(it) }
@@ -805,6 +800,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private fun guidedPanel(step: Step, r: FrameResult?, st: AppSettings): PanelContent {
         fun f(slot: Int) = r?.get(slot) ?: Float.NaN
+        val facts = r?.let { factsOf(it) }
         return when (step) {
             Step.BOARD -> {
                 val board = st.board
@@ -841,15 +837,25 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     d != null && camera.focusSettled -> Progress(1f, getString(R.string.focus_settled, focusText(d)))
                     else -> Progress(null, getString(R.string.focus_moving))
                 }
+                // a lock from an earlier session: the user keeps it or focuses anew, it never counts by itself
+                val keep = facts?.let { session.offersSavedFocus(it) } == true
                 PanelContent(
                     title = getString(R.string.title_focus),
-                    instruction = getString(R.string.instr_focus),
+                    instruction = if (keep) getString(R.string.instr_focus_keep, focusText(st.focusDiopters))
+                    else getString(R.string.instr_focus),
                     help = getString(R.string.help_focus),
                     progress = progress,
                     detail = if (kFocus.isNaN()) null else getString(R.string.focus_calibrated, focusText(kFocus)),
-                    // not only once settled: some autofocus never reports it on a flat board
-                    primary = PanelAction(getString(R.string.act_focus_lock), enabled = d != null && !st.manualFocus) {
-                        d?.let { lockFocus(it) }
+                    primary = if (keep) {
+                        PanelAction(getString(R.string.act_focus_keep, focusText(st.focusDiopters)), icon = R.drawable.ic_check) {
+                            session.confirmFocus(st.focusDiopters)
+                            wizard.completed(currentReadiness())
+                        }
+                    } else {
+                        // not only once settled: some autofocus never reports it on a flat board
+                        PanelAction(getString(R.string.act_focus_lock), enabled = d != null && !st.manualFocus) {
+                            d?.let { lockFocus(it) }
+                        }
                     },
                     secondary = when {
                         // unlocking drops the calibrations taken at this focus: ask first
@@ -863,6 +869,19 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             Step.CAMERA -> {
                 val s = r?.let { CalibrationStatus.of(it) }
                 val send: (Cmd) -> Unit = { processor.command(it) }
+                // a calibration at this focus from an earlier session: the user's choice, never taken over silently
+                if (facts != null && session.offersSavedCalibration(facts) && (s == null || s.state == FrameResult.Calib.IDLE)) {
+                    return savedOffer(
+                        title = R.string.title_camera,
+                        offer = getString(R.string.camera_saved_offer, focusText(st.focusDiopters)),
+                        help = R.string.help_camera,
+                        use = {
+                            session.acceptCalibration()
+                            wizard.completed(currentReadiness())
+                        },
+                        again = { send(Cmd.CALIB_START) },
+                    )
+                }
                 PanelContent(
                     title = getString(R.string.title_camera),
                     instruction = if (st.manualFocus) getString(R.string.instr_camera_at, focusText(st.focusDiopters))
@@ -881,13 +900,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     instruction = if (st.manualFocus) getString(R.string.instr_shape_at, focusText(st.focusDiopters))
                     else getString(R.string.instr_shape),
                     help = getString(R.string.help_shape),
-                    progress = if (shapeMeasured) Progress(1f, getString(R.string.shape_done))
+                    progress = if (readiness.shapeMeasured) Progress(1f, getString(R.string.shape_done))
                     else countProgress(f(H.SURFACE_VIEWS), f(H.SURFACE_VIEWS_MIN), R.string.shape_progress),
                     detail = listOfNotNull(r?.let { surfaceText(it) }, motionText()).joinToString("\n").ifEmpty { null },
                     // it measures on its own; once measured, it can start over (the board was moved)
-                    primary = if (shapeMeasured) {
+                    primary = if (readiness.shapeMeasured) {
                         PanelAction(getString(R.string.act_measure_again)) {
-                            shapeMeasured = false
+                            session.forgetShape()
                             processor.command(Cmd.FORGET_SURFACE)
                         }
                     } else {
@@ -897,6 +916,22 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             }
             Step.LASER -> {
                 val stale = r?.flag(H.PLANE_STALE) == true && !planeActive
+                // the laser may have moved in its holder since the plane was saved: the user decides
+                if (facts != null && session.offersSavedPlane(facts) && !planeActive) {
+                    return savedOffer(
+                        title = R.string.title_laser,
+                        offer = getString(R.string.laser_saved_offer),
+                        help = R.string.help_laser,
+                        use = {
+                            session.acceptPlane()
+                            wizard.completed(currentReadiness())
+                        },
+                        again = {
+                            ensureLaserOn()
+                            processor.command(Cmd.PLANE_START)
+                        },
+                    )
+                }
                 PanelContent(
                     title = getString(R.string.title_laser),
                     instruction = getString(R.string.instr_laser),
@@ -974,6 +1009,19 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     /** How the board's shape is known, measured on its own while the phone moves. */
+    /**
+     * A step whose result an earlier session saved: use it, or do the step
+     * again. Either way the user chooses, in this session.
+     */
+    private fun savedOffer(title: Int, offer: String, help: Int, use: () -> Unit, again: () -> Unit) = PanelContent(
+        title = getString(title),
+        instruction = offer,
+        help = getString(help),
+        detail = motionText(),
+        primary = PanelAction(getString(R.string.act_use_saved), icon = R.drawable.ic_check, run = use),
+        secondary = PanelAction(getString(R.string.act_do_again), run = again),
+    )
+
     /** What the gyro and the rolling-shutter correction do, in one line; null until the board was seen. */
     private fun motionText(): String? = when (motion.state) {
         MotionCorrection.State.UNKNOWN -> null
@@ -1028,9 +1076,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private fun confirmBoard() {
         val st = settings ?: return
-        confirmedBoard = st.board.key
-        // the board on the table is measured anew, whatever was measured before
-        shapeMeasured = false
+        session.confirmBoard(st.board.key)
         wizard.completed(currentReadiness())
     }
 
@@ -1055,11 +1101,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun lockFocus(diopters: Float) {
         // the Settings slider holds tenths up to 10 D; the lens may stop sooner
         val closest = ((info?.maxDiopters ?: 10f) * 10).toInt().coerceIn(0, 100)
+        val tenths = (diopters * 10).roundToInt().coerceIn(0, closest)
         prefs().edit()
             .putBoolean("manual_focus", true)
-            .putInt("focus_tenths", (diopters * 10).roundToInt().coerceIn(0, closest))
+            .putInt("focus_tenths", tenths)
             .apply()
         applySettingsLive()
+        session.confirmFocus(tenths / 10f)
         wizard.completed(currentReadiness())
     }
 

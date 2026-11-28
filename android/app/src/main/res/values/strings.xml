@@ -103,6 +103,12 @@
     <string name="focus_distance">%1$.0f cm</string>
     <string name="act_focus_lock">Lock focus</string>
     <string name="act_focus_calibrated">Use calibrated focus</string>
+    <string name="instr_focus_keep">The focus is still locked at %1$s from last time. Keep it if you scan from that distance again, or switch to autofocus and lock it anew.</string>
+    <string name="act_focus_keep">Keep %1$s</string>
+    <string name="camera_saved_offer">A camera calibration taken at this focus (%1$s) is saved. Use it, or calibrate again.</string>
+    <string name="laser_saved_offer">A laser calibration for this camera calibration is saved. Use it only if the laser has not moved in its holder since; otherwise calibrate it again.</string>
+    <string name="act_use_saved">Use saved</string>
+    <string name="act_do_again">Calibrate again</string>
     <string name="act_focus_auto">Autofocus</string>
 
     <string name="title_camera">Calibrate the camera</string>
