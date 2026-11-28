@@ -969,6 +969,9 @@ impl Engine {
         if !self.cloud.is_empty() {
             // the points so far are triangulated with the old plane: they end that scan
             self.end_scan("laser plane re-fitted");
+        } else if self.scan_stop == scan_stop::LASER_MOVED {
+            // the plane the stripe left is replaced: nothing stands in the way of scanning on
+            self.scan_stop = scan_stop::NONE;
         }
         let plane = SavedPlane { n: fit.n, d: fit.d, k: Some(self.k_base) };
         let saved = config::save_plane(&self.dir, &self.cfg.camera.id, &plane, fit.rms_mm, self.plane_cal.count());
@@ -1204,6 +1207,10 @@ impl Engine {
                     "calibrate the laser plane first".to_string()
                 } else if self.usable_plane().is_none() {
                     "the laser plane was fitted with another camera calibration — calibrate it again".to_string()
+                } else if self.cloud.is_full() {
+                    // resuming would stop again at the first stripe: only finishing goes on
+                    self.scan_stop = scan_stop::CLOUD_FULL;
+                    "the point cloud is full — finish the scan".to_string()
                 } else {
                     self.scan_on = true;
                     self.scan_stop = scan_stop::NONE;
@@ -1227,6 +1234,7 @@ impl Engine {
                 format!("paused — {} pts{saved}", self.cloud.len())
             }
             cmd::CLOUD_CLEAR => {
+                self.scan_stop = scan_stop::NONE;
                 self.cloud.clear();
                 self.preview.clear();
                 self.cloud_unsaved = false;
@@ -1430,8 +1438,10 @@ impl Engine {
         if self.photos.is_none() {
             return "photos are off".to_string();
         }
-        // the scan belongs to its session: no session, no scanning
+        // the scan belongs to its session: no session, no scanning, and no
+        // reason left over from it for the next one
         self.scan_on = false;
+        self.scan_stop = scan_stop::NONE;
         for st in self.stills.drain(..) {
             let _ = fs::remove_file(&st.file);
         }

@@ -95,16 +95,17 @@ class SessionProgressTest {
     }
 
     @Test
-    fun aMovedBoardIsMeasuredAgain() {
+    fun measuringAgainWaitsForTheCoreToForgetTheShape() {
         val p = SessionProgress()
         p.confirmBoard("8x8-45")
         p.confirmFocus(FocusLock(2.9f, null))
         assertTrue(p.readiness(held).shapeMeasured)
         p.forgetShape()
+        // frames from before the core forgot it still say measured
+        assertFalse(p.readiness(held).shapeMeasured)
         assertFalse(p.readiness(held.copy(shapeMeasured = false)).shapeMeasured)
-        p.readiness(held)
-        p.confirmBoard("8x8-45")
-        assertFalse("confirming the board again measures it anew", p.readiness(held.copy(shapeMeasured = false)).shapeMeasured)
+        // measured anew
+        assertTrue(p.readiness(held).shapeMeasured)
     }
 
     @Test

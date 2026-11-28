@@ -273,7 +273,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             cameraStarted = false
             return
         }
-        if (info?.id?.let { it != inf.id } == true) {
+        // the first open of this screen, or another camera than before the pause
+        val cameraChanged = info?.id != inf.id
+        if (info != null && cameraChanged) {
             // a lock belongs to the lens it was set on: another camera starts on autofocus
             AppStart.begin(prefs())
             st = AppSettings.load(this)
@@ -300,9 +302,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             ResolutionGovernor(sizes.map { FrameSize(it.width, it.height) }, st.targetFps, first)
                 .also { it.limitTo(largest, System.nanoTime()) }
         } else null
-        // the gyro calibration and the shutter timing belong to this camera;
-        // reset on the thread that feeds it
-        processor.handler.post { motion.reset() }
+        // the gyro calibration and the shutter timing belong to the camera:
+        // a resume keeps them (the core keeps its gyro fit), another camera
+        // starts over; reset on the thread that feeds it
+        if (cameraChanged) processor.handler.post { motion.reset() }
         camera.open(inf, b.texture.surfaceTexture!!, sizes[first], st)
         renderPanel()
         offerPending()
@@ -313,7 +316,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val sizes = info?.analysisSizes ?: return
         val next = sizes.indexOf(size) + 1
         if (next <= 0 || next > sizes.lastIndex) {
-            onError("camera session failed at ${size.width}x${size.height}")
+            // nothing left to try: say so until the camera opens again
+            onCameraError("camera session failed at ${size.width}x${size.height}")
             return
         }
         refusedSizes += size
@@ -360,7 +364,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 if (saved and Ev.INTRINSICS_SAVED != 0) session.newCalibration()
                 // a calibration step is complete: say so, as the guided flow moves on to the next step
                 showNote(savedNote(saved, rms))
-                wizard.completed(currentReadiness())
+                // only the step that ran it moves on: a solve that lands while
+                // the user looks at another step leaves them there
+                if (wizard.step == Step.CALIBRATE && saved and Ev.INTRINSICS_SAVED != 0 ||
+                    wizard.step == Step.LASER && saved and Ev.PLANE_SAVED != 0
+                ) {
+                    wizard.completed(currentReadiness())
+                }
             }
         }
         b.overlay.postInvalidateOnAnimation()
@@ -501,7 +511,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      */
     private fun stallHint(r: FrameResult, st: AppSettings): String? {
         val running = when (mode) {
-            ExpertMode.CAMERA -> calibActive
+            // in the guided flow the calibration step's one pass goes on after
+            // the camera solve: the board shape and the gyro still need the board
+            ExpertMode.CAMERA -> calibActive || !expert && wizard.step == Step.CALIBRATE && !readiness.done(Step.CALIBRATE)
             ExpertMode.LASER -> planeActive
             ExpertMode.SCAN -> scanOn
             ExpertMode.VIEW -> false
@@ -770,6 +782,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         planeMessage = messages.optString("plane", "").ifEmpty { null },
         // engine.rs: a calibration the core ended by itself (the setup changed under it)
         calibStopped = messages.optString("calib", "").takeIf { it.startsWith("camera calibration stopped") },
+        // engine.rs surface_settled: a fit that disagreed, measured again
+        shapeRechecking = messages.optString("surface", "").let { it.contains("views disagree") || it.contains("— checking") },
         result = SavedResult(copyNote, copyDetail, copied?.scanUri),
     )
 

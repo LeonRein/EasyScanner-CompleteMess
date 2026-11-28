@@ -259,6 +259,12 @@ abstract class PanelLayoutTest(private val device: String, private val widthDp: 
         root.draw(Canvas(bitmap))
         val dir = File("build/screenshots/$device").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        // a small copy at two pixels per dp, which CI also prints into its log for reviewers
+        // that cannot download the artifact
+        val scale = 2f / ctx.resources.displayMetrics.density
+        val small = Bitmap.createScaledBitmap(bitmap, (w * scale).roundToInt(), (h * scale).roundToInt(), true)
+        val smallDir = File("build/screenshots-small/$device").apply { mkdirs() }
+        File(smallDir, "$name.jpg").outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 80, it) }
     }
 
     private object NoGuidedActions : GuidedActions {

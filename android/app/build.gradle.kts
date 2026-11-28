@@ -75,6 +75,13 @@ android {
     testOptions {
         // the layout tests inflate the real screens with their resources
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // a failure's whole message and cause in the CI log, not only its type
+            it.testLogging {
+                events("failed")
+                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            }
+        }
     }
 
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs"))

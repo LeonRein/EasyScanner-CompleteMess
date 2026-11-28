@@ -20,7 +20,7 @@
     <string name="confirm_forget_k">The saved camera calibration is deleted; the camera falls back to its own estimate.</string>
     <string name="confirm_forget_plane">The saved laser calibration is deleted, with the lines collected toward a new one.</string>
     <string name="confirm_forget_surface">The measured board shape is deleted and measured again from the next views.</string>
-    <string name="confirm_focus_auto">The camera and laser calibrations hold only at the locked focus: with autofocus, or another focus locked, both are done again.</string>
+    <string name="confirm_focus_auto">The calibrations hold only at the locked focus. With autofocus or another focus, the camera, board shape and laser are calibrated again, and an open scan ends (its points are saved).</string>
     <string name="confirm_clear">The points scanned so far are deleted.</string>
     <string name="act_laser_turn_off">Turn laser detection off</string>
     <string name="act_laser_turn_on">Turn laser detection on</string>
@@ -96,7 +96,7 @@
     <string name="board_focus_locked">The focus is locked, which can blur the board here. Open the Focus step (⋮) and switch to autofocus.</string>
     <string name="act_open_focus">Open the Focus step</string>
     <string name="instr_focus_fixed">This camera has no adjustable focus: nothing to lock.</string>
-    <string name="scan_laser_moved_notice">The laser line left the laser calibration. Calibrate the laser again (⋮), then resume.</string>
+    <string name="scan_laser_moved_notice">The laser line left the laser calibration. If the laser moved, calibrate it again (⋮): that ends this scan and saves it. Otherwise resume.</string>
     <string name="act_calibrate_laser">Calibrate the laser again</string>
     <string name="scan_stopped_setup_changed">The scan ended: the board, camera, focus or a calibration changed. Its points were saved with the session; start a new scan.</string>
     <string name="camera_failed">The camera stopped (%1$s). It is opened again as soon as it is available.</string>
@@ -123,7 +123,7 @@
     <string name="focus_settled">Sharp</string>
     <string name="focus_locked">Locked</string>
     <string name="act_focus_lock">Lock focus</string>
-    <string name="instr_focus_keep">The focus is already locked (in Settings). Keep it, or switch to autofocus and lock it anew.</string>
+    <string name="instr_focus_keep">The focus is already locked, but not in this step. Keep it, or switch to autofocus and lock it anew.</string>
     <string name="act_focus_keep">Keep this focus</string>
     <string name="act_focus_auto">Autofocus</string>
 
@@ -172,8 +172,8 @@
     <string name="photo_hold_board">photo due: board out of view</string>
     <string name="photo_hold_steady">photo due: hold steady</string>
     <string name="scan_stopped_full">The scan stopped: the point cloud is full. Finish the scan to save it.</string>
-    <string name="scan_stopped_board_moved">The scan stopped: the board was moved. The points so far belong to its old position: export or clear them before scanning on.</string>
-    <string name="scan_stopped_laser_moved">The scan paused: the laser line on the board no longer matches the laser calibration. The laser probably moved in its holder. Calibrate the laser again, then scan on.</string>
+    <string name="scan_stopped_board_moved">The scan stopped: the board was moved, so the points so far belong to its old position. They were saved with the scan; start a new scan.</string>
+    <string name="scan_stopped_laser_moved">The scan paused: the laser line on the board no longer matches the laser calibration. The laser probably moved in its holder. Calibrate the laser again (this ends the scan and saves it), or resume if it did not move.</string>
     <string name="motion_full">Motion correction: gyro and rolling shutter in use.</string>
     <string name="motion_gyro_calibrating">Gyro calibrating: turn the phone a little.</string>
     <string name="motion_turn_phone">Turn the phone a little, about two directions: the gyro calibrates itself and then helps correct the rolling-shutter distortion of every frame.</string>
@@ -236,4 +236,7 @@
     <string name="cloud_points_thinned">%1$,d points, showing %2$,d</string>
     <string name="photo">Scan photo</string>
     <string name="photo_counter">%1$d / %2$d  %3$s</string>
+    <string name="board_too_little">Board found, but too little of it is in view: show more of it.</string>
+    <string name="shape_rechecking">The board\'s views disagree, so it is being measured again. Keep it lying flat and still.</string>
+    <string name="scan_full_notice">The point cloud is full. Finish to save the scan, then start a new one.</string>
 </resources>
