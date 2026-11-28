@@ -73,6 +73,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private var mode = Mode.VIEW
     private var messages = JSONObject()
     private val fps = FpsMeter()
+
+    /** Whether the gyro and the rolling-shutter correction are in use, for the panels. */
+    private val motion = MotionCorrection()
     private val hudPending = AtomicBoolean(false)
 
     // last header values the buttons depend on (UI thread)
@@ -293,6 +296,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             ResolutionGovernor(sizes.map { FrameSize(it.width, it.height) }, st.targetFps, first)
                 .also { it.limitTo(largest, System.nanoTime()) }
         } else null
+        // the gyro calibration and the shutter timing belong to this camera;
+        // reset on the thread that feeds it
+        processor.handler.post { motion.reset() }
         camera.open(inf, b.texture.surfaceTexture!!, sizes[first], st)
         renderPanel()
         offerPending()
@@ -327,6 +333,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     override fun onResult(r: FrameResult) {
         fps.tick(r.timestampNs)
+        motion.update(r)
         governor?.let { g ->
             val photos = r[H.PHOTO_STATE].toInt()
             // one size per calibration set (a new size starts it over), and per
@@ -607,7 +614,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun expertPanel(): PanelContent {
         val show: (String) -> Unit = { renderPanel() }
         val r = processor.results.latest()
-        val details = coreMessages().joinToString("\n").ifEmpty { null }
+        val details = (listOfNotNull(motionText()) + coreMessages()).joinToString("\n").ifEmpty { null }
         // every tab: what to do, its live state, a main action with an icon,
         // and its help as the last entry of the overflow menu
         fun help(text: Int) = PanelAction(getString(R.string.help)) { panel.showHelp(getString(text)) }
@@ -863,6 +870,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     help = getString(R.string.help_camera),
                     progress = s?.let { calibPanel.progress(it) },
                     notice = s?.let { calibPanel.notice(it) },
+                    detail = motionText(),
                     primary = s?.let { calibPanel.primary(it, send) } ?: startPauseAction(false) { send(Cmd.CALIB_START) },
                     overflow = listOfNotNull(s?.let { calibPanel.reset(it, send) }),
                 )
@@ -876,7 +884,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     help = getString(R.string.help_shape),
                     progress = if (shapeMeasured) Progress(1f, getString(R.string.shape_done))
                     else countProgress(views, needed, R.string.shape_progress),
-                    detail = r?.let { surfaceText(it) },
+                    detail = listOfNotNull(r?.let { surfaceText(it) }, motionText()).joinToString("\n").ifEmpty { null },
                 )
             }
             Step.LASER -> {
@@ -888,7 +896,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     progress = countProgress(f(H.PLANE_LINES), f(H.PLANE_TARGET), R.string.laser_progress),
                     notice = if (stale) Notice(getString(R.string.laser_stale), Notice.Level.WARNING) else null,
                     // the plane calibration's own account: lines held, why one was not taken
-                    detail = messages.optString("plane", "").takeIf { planeActive && it.isNotEmpty() },
+                    detail = listOfNotNull(
+                        messages.optString("plane", "").takeIf { planeActive && it.isNotEmpty() },
+                        motionText(),
+                    ).joinToString("\n").ifEmpty { null },
                     primary = startPauseAction(planeActive, idle = if (f(H.PLANE_LINES) > 0f) R.string.act_resume else R.string.act_start) {
                         if (planeActive) processor.command(Cmd.PLANE_STOP) else {
                             ensureLaserOn()
@@ -921,8 +932,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                             photoStateText(photoState),
                         ) else null,
                         r?.let { surfaceText(it) },
+                        r?.let { planeCheckText(it) },
+                        motionText(),
                     ).joinToString("\n").ifEmpty { null },
-                    notice = r?.let { surfaceNotice(it) },
+                    notice = r?.let { surfaceNotice(it) } ?: motionNotice(),
                     primary = startPauseAction(scanOn, idle = if (open) R.string.act_resume else R.string.act_start) {
                         toggleScan()
                     },
@@ -953,6 +966,24 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     /** How the board's shape is known, measured on its own while the phone moves. */
+    /** What the gyro and the rolling-shutter correction do, in one line; null until the board was seen. */
+    private fun motionText(): String? = when (motion.state) {
+        MotionCorrection.State.UNKNOWN -> null
+        MotionCorrection.State.GYRO_CALIBRATING -> getString(R.string.motion_gyro_calibrating)
+        MotionCorrection.State.FULL -> getString(R.string.motion_full)
+        MotionCorrection.State.GYRO_ONLY -> getString(R.string.motion_gyro_only)
+        MotionCorrection.State.BOARD_ONLY -> getString(R.string.motion_board_only)
+        MotionCorrection.State.NONE -> getString(R.string.motion_none)
+    }
+
+    /** While the gyro calibrates, the scan asks for the small turn that completes it. */
+    private fun motionNotice(): Notice? =
+        if (motion.state == MotionCorrection.State.GYRO_CALIBRATING) Notice(getString(R.string.motion_turn_phone), Notice.Level.INFO) else null
+
+    /** How well the stripe on the board agrees with the saved laser plane while scanning. */
+    private fun planeCheckText(r: FrameResult): String? =
+        r[H.PLANE_CHECK_MM].takeIf { scanOn && !it.isNaN() }?.let { getString(R.string.plane_check, "%.1f".format(it)) }
+
     private fun surfaceText(r: FrameResult): String? = when (r[H.SURFACE_STATE].toInt()) {
         FrameResult.Surface.UNMEASURED -> getString(R.string.surface_flat)
         FrameResult.Surface.MEASURING ->

@@ -35,6 +35,8 @@ class MotionCorrection {
     private var posedFrames = 0
     private var sinceCorrected = Int.MAX_VALUE
 
+    /** Written on the processing thread, read by the panels on the UI thread. */
+    @Volatile
     var state = State.UNKNOWN
         private set
 
