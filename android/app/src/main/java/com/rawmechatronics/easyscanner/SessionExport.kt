@@ -16,6 +16,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Copies scan sessions out of the app's own storage (which only the app and
@@ -45,11 +46,31 @@ object SessionExport {
         .filter { it.isFile && !it.name.startsWith(".") && !it.name.endsWith(".tmp") && it.name != MARKER }
         .toList()
 
+    /** Sessions a copy is running for: the library must not delete them under it. */
+    private val copying: MutableSet<File> = ConcurrentHashMap.newKeySet()
+
+    fun isCopying(dir: File): Boolean = dir in copying
+
+    /**
+     * Copy [dir] into Download. Copies run one at a time: two of the same
+     * session (its Finish and the start-up offer) would replace each other's
+     * entries half-written.
+     */
+    @Synchronized
+    fun copyToDownloads(ctx: Context, dir: File): Copied {
+        copying += dir
+        try {
+            return copyLocked(ctx, dir)
+        } finally {
+            copying -= dir
+        }
+    }
+
     /**
      * Copy every file of [dir]; throws on the first file that fails. The
      * files before it stay copied and are skipped when the copy is retried.
      */
-    fun copyToDownloads(ctx: Context, dir: File): Copied {
+    private fun copyLocked(ctx: Context, dir: File): Copied {
         val files = contents(dir)
         if (files.isEmpty()) throw IOException("nothing was captured")
         val base = "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_DIR/${dir.name}"

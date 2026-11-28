@@ -222,8 +222,11 @@ pub struct Engine {
     recorder: Option<SessionRecorder>,
     /// When a running scan next writes its cloud into the open session.
     checkpoint_due: Instant,
-    /// Why the last Finish could not write the scan; the session stays open.
-    finish_error: Option<String>,
+    /// Why the open session's cloud could not be written last time (a full
+    /// disk): a Finish that failed keeps the session open, a checkpoint that
+    /// failed keeps scanning. Cleared by the next write that succeeds and
+    /// when the session closes.
+    save_error: Option<String>,
     /// Points of the cloud in the open session's `laser.ply`.
     laser_written: usize,
 }
@@ -279,7 +282,7 @@ impl Engine {
             gate_stats: GateStats::default(),
             recorder: None,
             checkpoint_due: Instant::now(),
-            finish_error: None,
+            save_error: None,
             laser_written: 0,
             cfg,
         };
@@ -445,8 +448,10 @@ impl Engine {
         self.scan_on = false;
         // closing the session clears its reason: the one set below is this end's
         self.close_photos(why);
+        // a write that failed in closing leaves the points unsaved: they go all the same
+        let saved = session && !self.cloud_unsaved;
         if session || had_points {
-            self.scan_stop = if session { scan_stop::SETUP_CHANGED } else { scan_stop::SETUP_DISCARDED };
+            self.scan_stop = if saved { scan_stop::SETUP_CHANGED } else { scan_stop::SETUP_DISCARDED };
             self.msgs.scan = format!("scan ended: {why}");
             self.events |= ev::MESSAGES;
         }
@@ -932,10 +937,9 @@ impl Engine {
         if moved {
             // the board was laid down anew: the cloud so far is in the old
             // placement's frame, and the laser lines were met on the old shape
-            let session = self.photos.is_some();
             self.end_scan("board moved");
-            // its points went into the session's files; without one, end_scan's reason says they were dropped
-            if session {
+            // its points went into the session's files; when they did not, end_scan's reason says they were dropped
+            if self.scan_stop == scan_stop::SETUP_CHANGED {
                 self.scan_stop = scan_stop::BOARD_MOVED;
             }
             self.board_shape_changed();
@@ -1195,9 +1199,11 @@ impl Engine {
         }
     }
 
-    /// The scan's cloud, for tests that need points without rendering an object.
+    /// The scan's cloud, for tests that need points without rendering an
+    /// object; what they push counts as not yet written.
     #[cfg(test)]
     pub(crate) fn cloud_mut(&mut self) -> &mut PointCloud {
+        self.cloud_unsaved = true;
         &mut self.cloud
     }
 
@@ -1445,7 +1451,12 @@ impl Engine {
         }
         match self.write_session_clouds() {
             Ok(_) => ", saved".to_string(),
-            Err(e) => format!(", NOT saved: {e}"),
+            Err(e) => {
+                let why = io_reason(&e);
+                self.save_error = Some(why.clone());
+                self.events |= ev::MESSAGES;
+                format!(", NOT saved: {why}")
+            }
         }
     }
 
@@ -1455,6 +1466,7 @@ impl Engine {
         let clean = self.write_scan_ply(&s.dir().join(SESSION_SCAN_PLY))?;
         write_bytes_atomic(&s.dir().join(SESSION_SUMMARY), serde_json::to_string_pretty(&self.scan_summary(&clean))?)?;
         self.cloud_unsaved = false;
+        self.save_error = None;
         Ok(n)
     }
 
@@ -1479,10 +1491,20 @@ impl Engine {
         let res = self.write_session_laser();
         let took = t0.elapsed();
         self.checkpoint_due = Instant::now() + CHECKPOINT_INTERVAL.max(took * CHECKPOINT_DUTY);
-        if let Err(e) = res {
-            log::warn!("scan checkpoint failed: {e}");
-            self.msgs.scan = format!("scanning — the points so far could NOT be saved: {e}");
-            self.events |= ev::MESSAGES;
+        match res {
+            Ok(_) if self.save_error.is_some() => {
+                // the disk takes the points again
+                self.save_error = None;
+                self.events |= ev::MESSAGES;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                log::warn!("scan checkpoint failed: {e}");
+                let why = io_reason(&e);
+                self.msgs.scan = format!("scanning — the points so far could NOT be saved: {why}");
+                self.save_error = Some(why);
+                self.events |= ev::MESSAGES;
+            }
         }
     }
 
@@ -1568,7 +1590,7 @@ impl Engine {
     /// The user finishes the scan: its cloud is written, then the session
     /// closes. A session whose cloud cannot be written (a full disk) stays
     /// open with the cloud in memory, so Finish can be tried again;
-    /// `finish_error` tells the app.
+    /// `save_error` tells the app.
     fn finish_session(&mut self) -> String {
         self.scan_on = false;
         if self.photos.is_some()
@@ -1576,12 +1598,12 @@ impl Engine {
             && let Err(e) = self.write_session_clouds()
         {
             log::warn!("finish: the cloud was not written: {e}");
-            let msg = format!("the scan was NOT saved: {e}");
-            self.finish_error = Some(msg.clone());
+            let why = io_reason(&e);
+            let msg = format!("the scan was NOT saved: {why}");
+            self.save_error = Some(why);
             self.events |= ev::MESSAGES;
             return msg;
         }
-        self.finish_error = None;
         self.close_photos("stopped")
     }
 
@@ -1595,6 +1617,8 @@ impl Engine {
         // reason left over from it for the next one
         self.scan_on = false;
         self.scan_stop = scan_stop::NONE;
+        // an error belongs to the session's files: the next session starts without one
+        self.save_error = None;
         for st in self.stills.drain(..) {
             let _ = fs::remove_file(&st.file);
         }
@@ -1607,7 +1631,7 @@ impl Engine {
         } else {
             match self.write_session_clouds() {
                 Ok(n) => format!("laser.ply + {SESSION_SCAN_PLY} {n} pts"),
-                Err(e) => format!("the cloud was NOT written: {e}"),
+                Err(e) => format!("the cloud was NOT written: {}", io_reason(&e)),
             }
         };
         let recording = self.recorder.take().map(SessionRecorder::finish);
@@ -1744,7 +1768,7 @@ impl Engine {
             "scan": self.msgs.scan,
             "photos": self.msgs.photos,
             "surface": self.msgs.surface,
-            "finish_error": self.finish_error,
+            "save_error": self.save_error,
             "intrinsics": format!("{intr}{focus_note}"),
             "plane_file": match (self.plane, self.usable_plane()) {
                 (None, _) => "no laser plane in this session",
@@ -1781,6 +1805,19 @@ fn surface_colour(f: &YuvFrame, (u, v): (usize, usize), (dx, dy): (isize, isize)
     };
     let (a, b) = (at(-1), at(1));
     [0, 1, 2].map(|c| ((u16::from(a[c]) + u16::from(b[c])) / 2) as u8)
+}
+
+/// Why a write failed, in words for the user: a full disk says so, anything
+/// else is the system's own message without its error number.
+fn io_reason(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        return "the phone's storage is full".to_string();
+    }
+    let msg = e.to_string();
+    match msg.find(" (os error") {
+        Some(i) => msg[..i].to_string(),
+        None => msg,
+    }
 }
 
 /// Remove a photo session's `photos/` and the session directory itself when

@@ -48,9 +48,10 @@ data class GuidedScreen(
     val sessionOpen: Boolean,
     /** Finish was pressed and the scan is being written. */
     val finishing: Boolean = false,
-    /** Why the last Finish could not write the scan (its session stays open), null when it could. */
-    val finishError: String? = null,
-    /** The laser-plane calibration's own account of its last line or fit. */
+    /** Why the open session's cloud could not be written (a failed Finish keeps the session open), null when it was. */
+    val saveError: String? = null,
+    /** Why the core ended the last scan by itself, until the next one starts. */
+    val endedReason: String? = null,
     /** The camera calibration's own account, when it stopped for a reason the user did not give. */
     val calibStopped: String?,
     /** The board shape's fits disagree and it is being measured again. */
@@ -312,8 +313,9 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val laserMoved = stop == ScanStop.LASER_MOVED
         // the cloud holds all it can: only finishing goes on
         val full = stop == ScanStop.CLOUD_FULL
-        // the last Finish could not write the scan: its points are still here, Finish again is the way on
-        val mustFinish = full || s.finishError != null
+        // the scan could not be written: its points are still here, Finish again is the way on
+        val saveError = s.saveError.takeIf { s.sessionOpen }
+        val mustFinish = full || saveError != null && !s.scanOn
         val calibrateLaser = PanelAction(ctx.getString(R.string.act_calibrate_laser), enabled = !s.finishing) {
             actions.openStep(Step.LASER)
         }
@@ -358,9 +360,11 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             detail = listOfNotNull(r?.let { text.planeCheck(it, s.scanOn) }, r?.let { text.surface(it) }, text.motion(s.motion))
                 .joinToString("\n").ifEmpty { null },
             notice = when {
-                s.finishError != null -> Notice(ctx.getString(R.string.scan_not_saved_notice, s.finishError), Notice.Level.WARNING)
+                saveError != null -> Notice(ctx.getString(R.string.scan_not_saved_notice, saveError), Notice.Level.WARNING)
                 full -> Notice(ctx.getString(R.string.scan_stopped_full), Notice.Level.WARNING)
                 laserMoved -> Notice(ctx.getString(R.string.scan_laser_moved_notice), Notice.Level.WARNING)
+                // the core ended the last scan: say why until the next one starts
+                !s.sessionOpen && s.endedReason != null -> Notice(s.endedReason, Notice.Level.WARNING)
                 else -> r?.let { text.surfaceNotice(it) } ?: text.motionNotice(s.motion)
             },
             primary = when {
@@ -368,13 +372,18 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 laserMoved -> calibrateLaser
                 else -> resume
             },
-            // nothing to finish before a session is open
-            secondary = finish.takeIf { s.sessionOpen && !mustFinish },
+            secondary = when {
+                // nothing to finish before a session is open
+                !mustFinish -> finish.takeIf { s.sessionOpen }
+                // a scan that could not be written can still go on while there is room in memory
+                !full -> resume
+                else -> null
+            },
             overflow = listOfNotNull(
                 // the laser may not have moved after all: scanning on is the user's call
                 resume.takeIf { laserMoved },
-                if (photos) PanelAction(ctx.getString(R.string.act_photo_now)) { actions.snapPhoto() } else null,
-                if (s.sessionOpen) PanelAction(ctx.getString(R.string.act_discard)) { actions.discardScan() } else null,
+                if (photos) PanelAction(ctx.getString(R.string.act_photo_now), enabled = !s.finishing) { actions.snapPhoto() } else null,
+                if (s.sessionOpen) PanelAction(ctx.getString(R.string.act_discard), enabled = !s.finishing) { actions.discardScan() } else null,
             ),
         )
     }

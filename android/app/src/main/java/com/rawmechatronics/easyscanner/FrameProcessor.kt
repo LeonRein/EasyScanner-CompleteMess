@@ -82,7 +82,11 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
     /** Run [cmd] on the core's thread; [done] gets its reply on the main thread. */
     fun command(cmd: Cmd, arg: String? = null, done: (String) -> Unit = {}) {
         handler.post {
-            if (handle == 0L) return@post
+            if (handle == 0L) {
+                // a caller waiting on the answer (Finish, a session start) must not wait for ever
+                main.post { done("the scanner core is not running") }
+                return@post
+            }
             val msg = try {
                 NativeLib.nativeCommand(handle, cmd.code, arg)
             } catch (e: RuntimeException) {

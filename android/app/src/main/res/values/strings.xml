@@ -172,7 +172,7 @@
     <string name="scan_stopped_full">The scan stopped: the point cloud is full. Finish the scan to save it.</string>
     <string name="scan_stopped_board_moved">The scan stopped: the board was moved, so the points so far belong to its old position. They were saved with the scan; start a new scan.</string>
     <string name="instr_scan_full">The point cloud is full. Press Finish to save this scan.</string>
-    <string name="scan_not_saved_notice">The scan could not be saved (%1$s). Its points are still here: free some storage, then press Finish again.</string>
+    <string name="scan_not_saved_notice">The scan could not be saved: %1$s. Its points are still here. Make room in the phone\'s storage, then press Finish again.</string>
     <string name="act_finishing">Saving…</string>
     <string name="scan_stopped_laser_moved">The scan paused: the laser line on the board no longer matches the laser calibration. The laser probably moved in its holder. Calibrate the laser again (this ends the scan and saves it), or resume if it did not move.</string>
     <string name="motion_full">Motion correction: gyro and rolling shutter in use.</string>
@@ -235,7 +235,7 @@
     <string name="library_delete_title">Delete %1$s?</string>
     <string name="library_delete_body">The scan is removed from the app. Its copy in Download/EasyScanner stays.</string>
     <string name="library_delete_body_not_copied">The scan was never copied to Download: it is lost for good.</string>
-    <string name="library_delete_in_use">This scan is still open on the scanner screen. Finish or discard it first.</string>
+    <string name="library_delete_in_use">This scan is still open on the scanner screen or being copied to Download. Finish it, or wait for the copy, then try again.</string>
     <string name="library_delete_failed">The scan could not be deleted completely.</string>
     <string name="act_delete">Delete</string>
     <string name="cloud_none">No cloud in this scan</string>

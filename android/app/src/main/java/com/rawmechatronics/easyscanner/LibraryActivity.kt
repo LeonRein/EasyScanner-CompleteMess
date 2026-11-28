@@ -45,7 +45,7 @@ class LibraryActivity : AppCompatActivity() {
 
     /** Delete a scan from the phone after a yes; the copy in Download is the user's and stays. */
     private fun confirmDelete(item: ScanLibrary.Item) {
-        if (item.dir != null && item.dir == ScanLibrary.inUse) {
+        if (item.dir != null && (item.dir == ScanLibrary.inUse || SessionExport.isCopying(item.dir))) {
             Snackbar.make(b.root, R.string.library_delete_in_use, Snackbar.LENGTH_LONG).show()
             return
         }

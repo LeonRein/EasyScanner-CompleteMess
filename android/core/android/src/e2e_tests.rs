@@ -8,7 +8,7 @@
 //! Toolchain).
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use opencv::core::{self, Mat, Scalar, Size};
@@ -862,6 +862,67 @@ fn a_paused_cloud_without_a_session_is_dropped_with_a_reason() {
     let out = step(&mut e, &still);
     assert_eq!(out[h::CLOUD_POINTS], 0.0);
     assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::SETUP_DISCARDED);
+}
+
+/// A session holding `n` points pushed straight into the cloud, and the
+/// directory it writes to.
+fn session_with_points(name: &str, n: usize) -> (Engine, PathBuf) {
+    let k = truth_k();
+    let (mut e, dir) = engine(name, k);
+    let session = dir.join("session");
+    let arg = serde_json::json!({"dir": session, "session_id": "t", "started_utc": "2026-11-29T00:00:00Z"});
+    assert!(e.command(cmd::PHOTOS_START, &arg.to_string()).starts_with("photos on"), "{}", e.messages());
+    for i in 0..n {
+        assert!(e.cloud_mut().push([i as f64, 0.0, 10.0], [200, 100, 50]));
+    }
+    (e, session)
+}
+
+/// Makes `scan.ply` unwritable: a directory with a file in it stands where it goes.
+fn block_scan_ply(session: &Path) -> PathBuf {
+    let blocker = session.join("scan.ply");
+    std::fs::create_dir_all(&blocker).unwrap();
+    std::fs::write(blocker.join("x"), b"x").unwrap();
+    blocker
+}
+
+fn save_error(e: &Engine) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(&e.messages()).unwrap()["save_error"].clone()
+}
+
+#[test]
+fn a_finish_that_cannot_write_keeps_the_session_and_finishing_again_saves() {
+    let (mut e, session) = session_with_points("finish_fails", 50);
+    let blocker = block_scan_ply(&session);
+    let msg = e.command(cmd::PHOTOS_STOP, "");
+    assert!(msg.contains("NOT saved"), "{msg}");
+    assert!(save_error(&e).is_string(), "{}", e.messages());
+    let yuv = Renderer::new().render(&truth_k(), &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), None);
+    let out = step(&mut e, &yuv);
+    assert_ne!(f64::from(out[h::PHOTO_STATE]), photo_state::OFF, "the session closed on a failed write");
+    assert_eq!(out[h::CLOUD_POINTS], 50.0);
+
+    // room again: the same Finish saves and closes, and the error is gone
+    std::fs::remove_dir_all(&blocker).unwrap();
+    let msg = e.command(cmd::PHOTOS_STOP, "");
+    assert!(msg.contains("scan.ply"), "{msg}");
+    assert!(session.join("scan.ply").is_file() && session.join("scan.json").is_file());
+    assert!(save_error(&e).is_null(), "{}", e.messages());
+}
+
+#[test]
+fn a_setup_change_after_a_failed_finish_says_the_points_were_not_saved() {
+    let (mut e, session) = session_with_points("finish_fails_then_setup", 50);
+    block_scan_ply(&session);
+    assert!(e.command(cmd::PHOTOS_STOP, "").contains("NOT saved"));
+    // the focus moves: the session ends with its points unwritten
+    configure_focus(&mut e, truth_k(), 2.0);
+    let yuv = Renderer::new().render(&truth_k(), &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), None);
+    let out = step(&mut e, &yuv);
+    assert_eq!(f64::from(out[h::PHOTO_STATE]), photo_state::OFF);
+    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::SETUP_DISCARDED, "{}", e.messages());
+    // the next session starts clean
+    assert!(save_error(&e).is_null(), "{}", e.messages());
 }
 
 #[test]
