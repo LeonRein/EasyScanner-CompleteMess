@@ -5,8 +5,8 @@ import androidx.annotation.DrawableRes
 /**
  * What the scanner screen's bottom panel shows for the current guided step or
  * expert mode, as plain data: the activity builds it from the latest frame and
- * [PanelView] puts it on screen. Every field but [instruction] and [primary]
- * is optional and hidden when absent.
+ * [PanelView] puts it on screen. Every field but [instruction] is optional
+ * and hidden when absent.
  */
 data class PanelContent(
     /** "Step 3 of 5" above the title; null in expert mode. */
@@ -30,8 +30,11 @@ data class PanelContent(
     val detail: String? = null,
     /** Something that needs the user's attention before going on. */
     val notice: Notice? = null,
-    /** The step's main action: always present, so it keeps its place. */
-    val primary: PanelAction,
+    /**
+     * The step's main action; none while the step runs by itself with
+     * nothing for the user to press (its progress says what goes on).
+     */
+    val primary: PanelAction?,
     val secondary: PanelAction? = null,
     /** Rare or destructive actions, behind the overflow button (destructive ones confirm first). */
     val overflow: List<PanelAction> = emptyList(),
@@ -56,6 +59,12 @@ data class Progress(val fraction: Float?, val label: String) {
 
 data class Notice(val text: String, val level: Level) {
     enum class Level { INFO, WARNING }
+
+    /** Its first line, what to do now: the panel keeps a notice short enough to fit (principle P6). */
+    val lead get() = copy(text = text.substringBefore('\n'))
+
+    /** The lines after the first, for the panel's secondary detail; null for a one-line notice. */
+    val rest get() = text.substringAfter('\n', "").ifEmpty { null }
 }
 
 /** The pill over the top-left corner of the camera picture: is the board in view? */

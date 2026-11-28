@@ -58,11 +58,12 @@ class ExpertPanels(private val ctx: Context, private val actions: ExpertActions)
             )
             ExpertMode.CAMERA -> {
                 val c = r?.let { CalibrationStatus.of(it) }
+                val coverage = c?.let { calib.notice(it) }
                 PanelContent(
                     instruction = ctx.getString(R.string.hint_camera),
                     progress = c?.let { calib.progress(it) },
-                    notice = c?.let { calib.notice(it) },
-                    detail = details,
+                    notice = coverage?.lead,
+                    detail = listOfNotNull(coverage?.rest, details).joinToString("\n").ifEmpty { null },
                     primary = c?.let { calib.primary(it, actions::command) }
                         ?: startPause(false) { actions.command(Cmd.CALIB_START) },
                     secondary = PanelAction(ctx.getString(R.string.act_capture), enabled = c?.collecting == true) {

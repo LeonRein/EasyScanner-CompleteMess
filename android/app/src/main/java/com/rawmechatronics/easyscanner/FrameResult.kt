@@ -134,7 +134,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val FOREIGN_MARKERS = 75
         /** While scanning: the on-board stripe's median distance (mm) from the saved laser plane; NaN until known. */
         const val PLANE_CHECK_MM = 76
-        const val LEN = 77
+        /** While the laser plane calibration runs: what to change, a [PlaneAdvice] value. */
+        const val PLANE_ADVICE = 77
+        const val LEN = 78
     }
 
     /** States in [H.GYRO_STATE], mirroring `scan_algo::fusion::GyroState`. */
@@ -198,6 +200,17 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val INTRINSICS_SAVED = 2
         const val PLANE_SAVED = 4
         const val PHOTO_DUE = 8
+        /** A saved calibration became the session's (expert "Use saved"). */
+        const val CALIBRATION_ADOPTED = 16
+    }
+
+    /** Values of [H.PLANE_ADVICE], mirroring `frame_out::plane_advice`. */
+    object PlaneAdvice {
+        const val NONE = 0
+        /** The last fit was too uncertain: more height and tilt between the lines. */
+        const val NEED_TILT = 1
+        /** The lines do not lie on one plane: something other than the empty board is in the stripe. */
+        const val NOT_FLAT = 2
     }
 
     /** Photo keyframe states in [H.PHOTO_STATE], mirroring `frame_out::photo_state`. */
@@ -239,6 +252,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val LASER_MOVED = 3
         /** The board, camera, focus, camera calibration or laser plane changed. */
         const val SETUP_CHANGED = 4
+        /** As [SETUP_CHANGED], with no session open: the points were discarded. */
+        const val SETUP_DISCARDED = 5
     }
 
     /** Calibration states in [H.CALIB_STATE], mirroring `calib::CalibState`. */

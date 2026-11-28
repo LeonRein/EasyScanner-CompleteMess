@@ -220,7 +220,11 @@ unless the user opened an earlier step to redo it (section 4.7).
     session's files are copied to Download.
   - Laser moved in its holder (on-board stripe off the plane): the scan pauses;
     a note says so; the user re-calibrates the laser (step 4) or resumes.
-  - Cloud full: the scan stops; a note says so.
+  - Cloud full: the scan stops; a note says so; only *Finish* goes on.
+  - Any other change of section 5 that closes the session: a note names it
+    and says the points went into the session's files. In expert mode a
+    scan without a session has nowhere to keep its points: they are dropped,
+    and the note says so too, also when the scan was paused.
   - Back while a scan session is open: asks *Finish / Discard / Keep scanning*.
   - App paused: the scan pauses and its cloud is checkpointed to disk; it
     resumes into the same session.
@@ -254,7 +258,7 @@ Shows where the scan was copied and what it holds, *Share PLY* and *New scan*.
 | Board changed (here or in Settings) | 1–5, open scan session closed | 1 |
 | Camera changed in Settings | 2–5, scan session closed | 2 |
 | Focus unlocked or changed | 3–5, scan session closed | 2 |
-| New camera calibration saved | board shape (re-measured through the new K), laser plane, scan session | 3 (shape part) |
+| New camera calibration saved, or a saved one adopted (expert mode) | board shape (re-measured through the new K), laser plane, scan session | 3 (shape part) |
 | Board moved (shape replaced) | shape re-measured automatically; laser lines in progress; scan session closed | stays (no step undone) |
 | Laser moved (plane check) | scan paused | 5, with a hint to redo 4 |
 | Laser plane re-fitted | scan session with points closed | 5 |
@@ -284,7 +288,8 @@ Shows where the scan was copied and what it holds, *Share PLY* and *New scan*.
   section 5 applies to what changed; the focus lock of this session is
   re-applied, not reset (P2 applies to process starts only).
 - **Expert mode toggled:** leaving it returns to the guided flow at
-  `firstOpen`; calibrations saved in expert mode count as done in this
+  `firstOpen` (a step being redone before is left; a finished scan's Saved
+  step stays); calibrations saved in expert mode count as done in this
   session (they are the user's action in this process).
 - **Laser not plugged in / ESP32 not connected:** only visible as *no laser
   line seen* in steps 4 and 5.

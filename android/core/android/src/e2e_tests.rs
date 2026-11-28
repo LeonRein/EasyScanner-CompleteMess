@@ -805,13 +805,81 @@ fn a_scan_without_a_session_ends_when_the_setup_changes() {
     for _ in 0..10 {
         step(&mut e, &still);
     }
-    // another board in the settings: the scan stops and its cloud goes, session or not
+    // another board in the settings: the scan stops, and with no session its cloud is dropped
     configure(&mut e, k, r#","board":{"squares_x":6,"squares_y":8,"square_mm":45.0,"marker_mm":33.3,"dict":5}"#);
     let out = step(&mut e, &still);
     assert_eq!(out[h::SCAN_ON], 0.0, "{}", e.messages());
-    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::SETUP_CHANGED);
+    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::SETUP_DISCARDED);
     assert_eq!(out[h::CLOUD_POINTS], 0.0);
     assert_eq!(out[h::K_OK], 0.0, "a calibration against the old board's geometry does not carry over");
+}
+
+#[test]
+fn a_scan_in_a_session_ends_with_its_reason_when_the_setup_changes() {
+    let k = truth_k();
+    let (n_true, d_true) = truth_plane();
+    let (mut e, dir) = engine("setup_changed_session", k);
+    config::save_plane(&dir, "test", &config::SavedPlane { n: n_true, d: d_true, k: Some(k) }, 0.3, 1000).unwrap();
+    calibrated(&mut e, &dir, k);
+    let arg = serde_json::json!({"dir": dir.join("session"), "session_id": "s", "started_utc": "x", "serial": 3});
+    assert!(e.command(cmd::PHOTOS_START, &arg.to_string()).starts_with("photos on"), "{}", e.messages());
+    let r = Renderer::new();
+    let still = r.render(&k, &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), Some((n_true, d_true)));
+    assert!(e.command(cmd::SCAN_START, "").starts_with("scanning"), "{}", e.messages());
+    for _ in 0..10 {
+        step(&mut e, &still);
+    }
+    // the lens refocused: the session closes with its points, and says why
+    configure_focus(&mut e, k, 2.0);
+    let out = step(&mut e, &still);
+    assert_eq!(out[h::SCAN_ON], 0.0, "{}", e.messages());
+    assert_eq!(f64::from(out[h::PHOTO_STATE]), photo_state::OFF);
+    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::SETUP_CHANGED);
+}
+
+#[test]
+fn a_paused_cloud_without_a_session_is_dropped_with_a_reason() {
+    let k = truth_k();
+    let (n_true, d_true) = truth_plane();
+    let (mut e, dir) = engine("setup_discarded", k);
+    config::save_plane(&dir, "test", &config::SavedPlane { n: n_true, d: d_true, k: Some(k) }, 0.3, 1000).unwrap();
+    calibrated(&mut e, &dir, k);
+    let r = Renderer::new();
+    let still = r.render(&k, &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), Some((n_true, d_true)));
+    assert!(e.command(cmd::SCAN_START, "").starts_with("scanning"), "{}", e.messages());
+    for _ in 0..10 {
+        step(&mut e, &still);
+    }
+    e.command(cmd::SCAN_STOP, "");
+    // the rendered scene holds no object: a few points stand in for what the scan kept
+    for i in 0..5 {
+        assert!(e.cloud_mut().push([f64::from(i), 0.0, 10.0], [255, 0, 0]));
+    }
+    let out = step(&mut e, &still);
+    assert_eq!(out[h::CLOUD_POINTS], 5.0, "{}", e.messages());
+    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::NONE);
+    configure_focus(&mut e, k, 2.0);
+    let out = step(&mut e, &still);
+    assert_eq!(out[h::CLOUD_POINTS], 0.0);
+    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::SETUP_DISCARDED);
+}
+
+#[test]
+fn adopting_the_saved_calibration_ends_a_running_scan() {
+    let k = truth_k();
+    let (n_true, d_true) = truth_plane();
+    let (mut e, dir) = engine("adopt_ends_scan", k);
+    config::save_plane(&dir, "test", &config::SavedPlane { n: n_true, d: d_true, k: Some(k) }, 0.3, 1000).unwrap();
+    calibrated(&mut e, &dir, k);
+    let r = Renderer::new();
+    let still = r.render(&k, &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), Some((n_true, d_true)));
+    assert!(e.command(cmd::SCAN_START, "").starts_with("scanning"), "{}", e.messages());
+    step(&mut e, &still);
+    // the same model again: the plane is replaced all the same, so the scan ends
+    assert!(e.command(cmd::ADOPT_SAVED, "").ends_with("in use"), "{}", e.messages());
+    let out = step(&mut e, &still);
+    assert_eq!(out[h::SCAN_ON], 0.0, "{}", e.messages());
+    assert_ne!(out[h::EVENTS] as u32 & ev::CALIBRATION_ADOPTED, 0);
 }
 
 #[test]

@@ -220,6 +220,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+      # the same pictures, small, as text in the log: for reviewers whose network
+      # reaches the GitHub API but not the artifact storage
+      - name: Print panel screenshots
+        if: always()
+        run: |
+          if [ -d app/build/screenshots-small ]; then
+            echo "-----BEGIN PANEL SCREENSHOTS (tar.gz, base64)-----"
+            tar czf - -C app/build/screenshots-small . | base64 -w 120
+            echo "-----END PANEL SCREENSHOTS-----"
+          fi
+
       - name: Unit test reports
         if: failure()
         uses: actions/upload-artifact@v7

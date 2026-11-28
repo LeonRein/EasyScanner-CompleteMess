@@ -30,6 +30,11 @@ impl PointCloud {
         true
     }
 
+    /// No room for another point.
+    pub fn is_full(&self) -> bool {
+        self.xyz.len() >= self.max_points
+    }
+
     pub fn clear(&mut self) {
         self.xyz.clear();
         self.rgb.clear();
@@ -46,11 +51,6 @@ impl PointCloud {
     /// Every point (board frame, mm) with its colour.
     pub fn points(&self) -> impl Iterator<Item = (V3, [u8; 3])> + '_ {
         self.xyz.iter().zip(&self.rgb).map(|(p, &c)| ([p[0] as f64, p[1] as f64, p[2] as f64], c))
-    }
-
-    /// No further point fits.
-    pub fn is_full(&self) -> bool {
-        self.xyz.len() >= self.max_points
     }
 
     pub fn nbytes(&self) -> usize {

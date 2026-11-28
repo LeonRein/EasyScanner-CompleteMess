@@ -81,9 +81,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private var calibActive = false
     private var planeActive = false
     private var scanOn = false
+    /** Whether the panel shows expert mode, to notice leaving it. */
+    private var shownExpert = false
+    /** The scan stop reason of the latest frame: a note is shown when one first appears. */
+    private var stopReasonShown = ScanStop.NONE
 
-    /** The open photo session's directory (set on the UI thread, read on the still thread). */
-    /** Back while a scan session is open asks first instead of leaving it behind. */
     /** Back in the guided flow goes to the previous step before it leaves the app. */
     private val stepBack = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -91,9 +93,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             renderWizard()
         }
     }
+
+    /** Back while a scan session is open asks first instead of leaving it behind. */
     private val leaveScanGuard = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = confirmLeaveScan()
     }
+
+    /** The open photo session's directory (set on the UI thread, read on the still thread). */
     @Volatile private var photoDir: File? = null
         set(value) {
             field = value
@@ -278,7 +284,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             cameraStarted = false
             return
         }
-        if (info?.id?.let { it != inf.id } == true) {
+        // the first open of this screen, or another camera than before the pause
+        val cameraChanged = info?.id != inf.id
+        if (info != null && cameraChanged) {
             // a lock belongs to the lens it was set on: another camera starts on autofocus
             AppStart.begin(prefs())
             st = AppSettings.load(this)
@@ -305,9 +313,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             ResolutionGovernor(sizes.map { FrameSize(it.width, it.height) }, st.targetFps, first)
                 .also { it.limitTo(largest, System.nanoTime()) }
         } else null
-        // the gyro calibration and the shutter timing belong to this camera;
-        // reset on the thread that feeds it
-        processor.handler.post { motion.reset() }
+        // the gyro calibration and the shutter timing belong to the camera:
+        // a resume keeps them (the core keeps its gyro fit), another camera
+        // starts over; reset on the thread that feeds it
+        if (cameraChanged) processor.handler.post { motion.reset() }
         camera.open(inf, b.texture.surfaceTexture!!, sizes[first], st)
         renderPanel()
         offerPending()
@@ -318,7 +327,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val sizes = info?.analysisSizes ?: return
         val next = sizes.indexOf(size) + 1
         if (next <= 0 || next > sizes.lastIndex) {
-            onError("camera session failed at ${size.width}x${size.height}")
+            // nothing left to try: say so until the camera opens again
+            onCameraError("camera session failed at ${size.width}x${size.height}")
             return
         }
         refusedSizes += size
@@ -357,6 +367,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 }
             }
         }
+        if (r.events() and Ev.CALIBRATION_ADOPTED != 0) {
+            // as for a solve: the shape so far was seen through the old calibration
+            main.post { session.newCalibration() }
+        }
         val saved = r.events() and (Ev.INTRINSICS_SAVED or Ev.PLANE_SAVED)
         if (saved != 0) {
             val rms = r[if (saved and Ev.INTRINSICS_SAVED != 0) H.CALIB_RMS else H.PLANE_RMS]
@@ -365,7 +379,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 if (saved and Ev.INTRINSICS_SAVED != 0) session.newCalibration()
                 // a calibration step is complete: say so, as the guided flow moves on to the next step
                 showNote(savedNote(saved, rms))
-                wizard.completed(currentReadiness())
+                // only the step that ran it moves on: a solve that lands while
+                // the user looks at another step leaves them there
+                if (wizard.step == Step.CALIBRATE && saved and Ev.INTRINSICS_SAVED != 0 ||
+                    wizard.step == Step.LASER && saved and Ev.PLANE_SAVED != 0
+                ) {
+                    wizard.completed(currentReadiness())
+                }
             }
         }
         b.overlay.postInvalidateOnAnimation()
@@ -476,8 +496,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             // its files are kept: hand them to Download right away rather than at the next start
             dir?.let { exportClosed(it, stopReasonText(stopReason)) }
         }
+        // a cloud dropped while paused ends no running scan, but its points are gone all the same
+        val discarded = stopReason == ScanStop.SETUP_DISCARDED && stopReasonShown != ScanStop.SETUP_DISCARDED
+        stopReasonShown = stopReason
+        if (!closedByCore && (scanOn && !newScan || discarded)) stopReasonText(stopReason)?.let { showNote(it) }
         if (newCalib != calibActive || newPlane != planeActive || newScan != scanOn) {
-            if (scanOn && !newScan && !closedByCore) stopReasonText(stopReason)?.let { showNote(it) }
             calibActive = newCalib
             planeActive = newPlane
             scanOn = newScan
@@ -506,7 +529,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      */
     private fun stallHint(r: FrameResult, st: AppSettings): String? {
         val running = when (mode) {
-            ExpertMode.CAMERA -> calibActive
+            // in the guided flow the calibration step's one pass goes on after
+            // the camera solve: the board shape and the gyro still need the board
+            ExpertMode.CAMERA -> calibActive || !expert && wizard.step == Step.CALIBRATE && !readiness.done(Step.CALIBRATE)
             // whether the line is in view matters before Start too: it is the check that the laser is plugged in
             ExpertMode.LASER -> true
             ExpertMode.SCAN -> scanOn
@@ -571,6 +596,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** Guided steps or the expert mode toggle, and the debug overlay, as the settings say. */
     private fun applyInterface() {
         val e = expert
+        if (shownExpert && !e) wizard.resume(currentReadiness())
+        shownExpert = e
         b.modes.showIf(e)
         b.hud.showIf(settings?.debugOverlay == true)
         if (e) {
@@ -777,9 +804,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         finishing = finishing,
         // engine.rs finish_session: the scan could not be written, its session stays open
         finishError = if (messages.isNull("finish_error")) null else messages.optString("finish_error"),
-        planeMessage = messages.optString("plane", "").ifEmpty { null },
         // engine.rs: a calibration the core ended by itself (the setup changed under it)
         calibStopped = messages.optString("calib", "").takeIf { it.startsWith("camera calibration stopped") },
+        // engine.rs surface_settled: a fit that disagreed, measured again
+        shapeRechecking = messages.optString("surface", "").let { it.contains("views disagree") || it.contains("— checking") },
         result = SavedResult(copyNote, copyDetail, copied?.scanUri),
     )
 
@@ -843,6 +871,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         override fun newScan() = this@MainActivity.newScan()
 
         override fun sharePly(uri: Uri) = this@MainActivity.sharePly(uri)
+
+        override fun next() {
+            wizard.completed(currentReadiness())
+            renderWizard()
+        }
     }
 
     /** How high above the board the phone is now (mm), when the board is in view. */
@@ -905,6 +938,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         ScanStop.BOARD_MOVED -> getString(R.string.scan_stopped_board_moved)
         ScanStop.LASER_MOVED -> getString(R.string.scan_stopped_laser_moved)
         ScanStop.SETUP_CHANGED -> getString(R.string.scan_stopped_setup_changed)
+        ScanStop.SETUP_DISCARDED -> getString(R.string.scan_stopped_setup_discarded)
         else -> null
     }
 

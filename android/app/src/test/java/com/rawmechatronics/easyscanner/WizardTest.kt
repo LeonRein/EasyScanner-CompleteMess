@@ -49,13 +49,25 @@ class WizardTest {
     fun aRedoneStepStaysUntilItIsDoneAgain() {
         val w = Wizard()
         w.update(ready)
-        assertTrue(w.open(Step.CALIBRATE, ready))
+        assertTrue(w.open(Step.LASER, ready))
         // still done from before: the user has not redone it yet
-        assertEquals(Step.CALIBRATE, w.update(ready))
-        // calibrating again drops the old calibration, then solves a new one
-        val recalibrating = ready.copy(calibrated = false, shapeMeasured = false, planeReady = false)
-        assertEquals(Step.CALIBRATE, w.update(recalibrating))
+        assertEquals(Step.LASER, w.update(ready))
+        // a re-fit drops the old plane for a moment, then holds the new one
         assertEquals(Step.LASER, w.update(ready.copy(planeReady = false)))
+        assertEquals(Step.SCAN, w.update(ready))
+    }
+
+    @Test
+    fun leavingExpertModeResumesAtTheFirstOpenStep() {
+        val w = Wizard()
+        w.update(ready)
+        assertTrue(w.open(Step.FOCUS, ready))
+        w.resume(ready)
+        assertEquals(Step.SCAN, w.step)
+        // a finished scan's result stays on screen
+        w.finished()
+        w.resume(ready)
+        assertEquals(Step.DONE, w.step)
     }
 
     @Test
@@ -73,8 +85,10 @@ class WizardTest {
         val w = Wizard()
         w.update(ready)
         assertTrue(w.open(Step.LASER, ready))
-        // another focus while the laser step is open: the calibration is gone
-        assertEquals(Step.CALIBRATE, w.update(ready.copy(focusLocked = false, calibrated = false, planeReady = false)))
+        // the calibration is gone while the laser step is open: back to it
+        assertEquals(Step.CALIBRATE, w.update(ready.copy(calibrated = false, shapeMeasured = false, planeReady = false)))
+        // the lens unlocked too: the focus comes first
+        assertEquals(Step.FOCUS, w.update(ready.copy(focusLocked = false, calibrated = false, planeReady = false)))
     }
 
     @Test
