@@ -288,6 +288,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             if (portrait) "${pv.height}:${pv.width}" else "${pv.width}:${pv.height}"
         b.previewFrame.requestLayout()
         b.overlay.sensorOrientation = inf.sensorOrientation
+        guidedPanels.sensorOrientation = inf.sensorOrientation
+        expertPanels.sensorOrientation = inf.sensorOrientation
 
         processor.configure(st.nativeConfig(inf))
         if (inf.gyroClockShared) gyro.start() else gyro.stop()

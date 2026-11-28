@@ -86,6 +86,9 @@ interface GuidedActions {
 class GuidedPanels(private val ctx: Context, private val actions: GuidedActions) {
 
     private val calib = CameraCalibrationPanel(ctx)
+
+    /** How the camera's frames are turned onto the screen, for naming the phone's sides. */
+    var sensorOrientation by calib::sensorOrientation
     private val text = StatusText(ctx)
 
     fun content(s: GuidedScreen): PanelContent {
@@ -177,16 +180,18 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val help = ctx.getString(R.string.help_calibrate)
         val status = text.calibrationChecks(rd, s.frame, s.motion)
         if (!rd.calibrated) {
+            // the guidance: one pose at a time, drawn over the picture and said in words here
             return PanelContent(
                 title = title,
-                instruction = ctx.getString(R.string.instr_calibrate),
+                instruction = c?.let { calib.instruction(it) } ?: ctx.getString(R.string.instr_calibrate),
                 help = help,
                 progress = c?.let { calib.progress(it) },
-                status = status,
+                status = c?.let { calib.status(it) } ?: status,
                 notice = c?.let { calib.notice(it) }
                     ?: s.calibStopped?.let { Notice(it, Notice.Level.WARNING) },
                 primary = c?.let { calib.primary(it, actions::calibration) }
                     ?: PanelAction(ctx.getString(R.string.act_start), icon = R.drawable.ic_play_arrow) { actions.calibration(Cmd.CALIB_START) },
+                secondary = c?.let { calib.skip(it, actions::calibration) },
                 overflow = listOfNotNull(c?.let { calib.reset(it, actions::calibration) }),
             )
         }

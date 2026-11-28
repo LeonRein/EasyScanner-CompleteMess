@@ -38,6 +38,9 @@ class ExpertPanels(private val ctx: Context, private val actions: ExpertActions)
 
     private val calib = CameraCalibrationPanel(ctx)
 
+    /** How the camera's frames are turned onto the screen, for naming the phone's sides. */
+    var sensorOrientation by calib::sensorOrientation
+
     fun content(s: ExpertScreen): PanelContent {
         val r = s.frame
         val details = s.details.joinToString("\n").ifEmpty { null }
@@ -59,8 +62,9 @@ class ExpertPanels(private val ctx: Context, private val actions: ExpertActions)
             ExpertMode.CAMERA -> {
                 val c = r?.let { CalibrationStatus.of(it) }
                 PanelContent(
-                    instruction = ctx.getString(R.string.hint_camera),
+                    instruction = c?.let { calib.instruction(it) } ?: ctx.getString(R.string.hint_camera),
                     progress = c?.let { calib.progress(it) },
+                    status = c?.let { calib.status(it) },
                     notice = c?.let { calib.notice(it) },
                     detail = details,
                     primary = c?.let { calib.primary(it, actions::command) }
@@ -69,6 +73,7 @@ class ExpertPanels(private val ctx: Context, private val actions: ExpertActions)
                         actions.command(Cmd.CALIB_CAPTURE)
                     },
                     overflow = listOfNotNull(
+                        c?.let { calib.skip(it, actions::command) },
                         c?.let { calib.reset(it, actions::command) },
                         // a calibration file from an earlier session, at this focus: only on purpose (principle P1)
                         PanelAction(ctx.getString(R.string.act_adopt_saved)) { actions.command(Cmd.ADOPT_SAVED) },

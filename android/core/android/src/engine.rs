@@ -16,9 +16,9 @@ use std::time::Instant;
 
 use opencv::core::{CV_8UC1, Mat, Point2f, Vector};
 use scan_algo::atomic_file::write_atomic;
-use scan_algo::calib_coverage::{ImageGrid, ViewSide};
+use scan_algo::calib_guide::{Phase, RangeHint, TargetState};
 use scan_algo::cloud::PointCloud;
-use scan_algo::config::{self, Config, IntrinsicsFile, SavedPlane};
+use scan_algo::config::{self, BoardSpec, Config, IntrinsicsFile, SavedPlane};
 use scan_algo::corner_sharpness::{MAX_SHARP_SIGMA_PX, edge_sigma, is_sharp};
 use scan_algo::focus::laplacian_variance;
 use scan_algo::fusion::PoseFusion;
@@ -42,8 +42,8 @@ use serde::Deserialize;
 
 use crate::board::{BoardTracker, PoseResult, corner_bbox, distance};
 use crate::calib::record::{CalibRecorder, FrameLine, PoseLine};
-use crate::calib::{CalibState, Calibration, Capture, LiveCalibrator, Outcome, Start};
-use crate::frame_out::{FrameOut, ev, h, laser_state, layer, photo_state, scan_stop};
+use crate::calib::{CalibState, Calibration, Frame as CalibFrame, LiveCalibrator, Outcome, Start, Step};
+use crate::frame_out::{FrameOut, calib_fit, calib_phase, calib_target, ev, h, laser_state, layer, photo_state, scan_stop};
 use crate::session_calib::{SessionCalibration, SessionPlane};
 use crate::surface::{Settled, SurfaceTracker};
 
@@ -81,6 +81,8 @@ pub mod cmd {
     /// use the saved camera calibration (and the laser plane fitted through
     /// it) as this session's: expert mode only, the guided flow measures anew
     pub const ADOPT_SAVED: i32 = 22;
+    /// the user cannot reach the calibration's current target: show the next
+    pub const CALIB_SKIP: i32 = 23;
 }
 
 /// The Z-up cloud a session keeps next to orbiter-native's `laser.ply`.
@@ -206,6 +208,8 @@ pub struct Engine {
     sharp_corners: Vector<Point2f>,
     sharp_ids: Vector<i32>,
     image_speed: Option<f64>,
+    /// What the calibration did with this frame, while it collects.
+    calib_step: Option<Step>,
     /// Gyro samples, the gyro calibration and the recent motion.
     fusion: PoseFusion,
     trigger: Trigger,
@@ -229,7 +233,7 @@ impl Engine {
         let surface = SurfaceTracker::new(&dir, cfg.board, cfg.board_surface);
         let mut e = Engine {
             surface,
-            calib: LiveCalibrator::new(cfg.calib_views),
+            calib: LiveCalibrator::new(cfg.board),
             plane_cal: PlaneCalibrator::new(cfg.plane_views),
             plane_check: PlaneCheck::new(cfg.plane_check),
             cloud: PointCloud::new(cfg.max_cloud_points),
@@ -266,6 +270,7 @@ impl Engine {
             sharp_corners: Vector::new(),
             sharp_ids: Vector::new(),
             image_speed: None,
+            calib_step: None,
             fusion: PoseFusion::new(cfg.fusion),
             trigger: Trigger::default(),
             photos: None,
@@ -316,7 +321,7 @@ impl Engine {
         }
         self.fusion.set_cfg(cfg.fusion);
         self.fusion.set_platform_mount(cfg.camera.cam_from_imu);
-        self.calib.set_target(cfg.calib_views);
+        self.calib.set_board(cfg.board);
         self.plane_cal.min_lines = cfg.plane_views.max(3);
         self.plane_cal.fit = cfg.plane_fit;
         self.plane_check.set_cfg(cfg.plane_check);
@@ -612,41 +617,33 @@ impl Engine {
             self.surface_settled(settled);
         }
 
-        // ── live intrinsics calibration: every genuinely new, steady view ──
-        // (blur and the rolling shutter's shear would go into K)
-        let steady = self.cfg.view_gate.check_still(image_speed).is_ok();
+        // ── camera calibration: one target pose at a time, taken when held ──
+        // (still: blur and the rolling shutter's shear would go into K)
+        self.calib_step = None;
         if self.calib.collecting() {
-            let (verdict, msg) = match &pose_res {
-                None => ("no_pose", None),
-                Some(_) if !steady => {
-                    ("moving", Some(format!("hold the phone steadier — {}/{} views", self.calib.count(), self.calib.target())))
-                }
-                Some(p) => match self.calib.offer(&self.sharp_corners, &self.sharp_ids, (w, hgt), &p.pose) {
-                    Capture::Added => ("added", Some(self.calib_progress())),
-                    Capture::NotNeeded => ("not_needed", Some(self.calib_progress())),
-                    // the board is there, but out of the depth of field
-                    Capture::TooFewCorners if n_corners >= self.calib.min_corners() => (
-                        "blurred",
-                        Some(format!(
-                            "only {} of {n_corners} corners sharp — change the distance or tilt less — {}/{} views",
-                            self.sharp_corners.len(),
-                            self.calib.count(),
-                            self.calib.target()
-                        )),
-                    ),
-                    Capture::TooFewCorners => ("too_few_corners", None),
-                    Capture::Duplicate => ("duplicate", None),
-                    Capture::Full => ("full", None),
-                    Capture::NotCollecting => ("not_collecting", None),
-                },
+            let still = self.cfg.view_gate.check_still(image_speed).is_ok();
+            let frame = CalibFrame {
+                ts_ns,
+                wh: (w, hgt),
+                pose: pose_res.as_ref().map(|p| (&p.pose, &k)),
+                sharp_corners: &self.sharp_corners,
+                sharp_ids: &self.sharp_ids,
+                n_corners,
+                still,
             };
-            if let Some(m) = msg {
-                self.set_calib_msg(m);
+            let step = self.calib.step(&frame);
+            self.calib_step = Some(step);
+            if step == Step::Guided(Phase::Capture) {
+                self.events |= ev::CALIB_CAPTURED;
+                self.set_calib_msg(self.calib_progress());
             }
             let pose = pose_res.as_ref().map(|p| p.pose);
-            self.record_calib_frame(ts_ns, (w, hgt), (f.luma(), f.y_stride()), pose.as_ref(), verdict);
-            if self.calib.maybe_solve(self.cfg.board, self.k_base, self.surface.degree()) {
+            self.record_calib_frame(ts_ns, (w, hgt), (f.luma(), f.y_stride()), pose.as_ref(), step_verdict(step));
+            if self.calib.maybe_solve(self.k_base, self.surface.degree()) {
                 self.set_calib_msg(format!("solving over {} views… this takes a few seconds", self.calib.count()));
+            } else if let Some(r) = self.calib.rejection().filter(|_| self.calib.collecting() && step == Step::Guided(Phase::Finished)) {
+                // too few views to solve: targets were added
+                self.set_calib_msg(format!("not solved: {r} — {} more targets", self.calib.guide().targets().len() - self.calib.count()));
             }
         }
 
@@ -835,7 +832,7 @@ impl Engine {
             "camera_id": self.cfg.camera.id,
             "focus_diopters": self.cfg.camera.focus_diopters,
             "k_start": { "fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist, "width": k.width, "height": k.height },
-            "views_target": self.calib.target(),
+            "targets": self.calib.guide().targets().map(|(t, _)| serde_json::json!({ "aim_mm": t.aim_mm, "tilt_deg": t.tilt.deg, "toward_deg": t.tilt.toward_deg })).collect::<Vec<_>>(),
             "view_gate": self.cfg.view_gate,
             "max_sharp_sigma_px": MAX_SHARP_SIGMA_PX,
         });
@@ -897,17 +894,17 @@ impl Engine {
         }
     }
 
+    /// Where the collection stands, for the calibration's message.
     fn calib_progress(&self) -> String {
-        let c = &self.calib;
-        let (n, t) = (c.count(), c.target());
-        let tilted: Vec<String> = ViewSide::TILTED.iter().map(|&s| format!("{s} {}/{}", c.side_count(s), c.per_side())).collect();
-        let coverage = format!("tilted from {}; {} of {} image cells unseen", tilted.join(", "), c.missing_cells().len(), ImageGrid::CELLS);
-        if n < t {
-            format!("collecting {n}/{t} — {coverage}")
-        } else if !(c.missing().is_empty() && c.missing_cells().is_empty()) && !c.exhausted() {
-            format!("{n} views — still missing views: {coverage}")
-        } else {
-            format!("{n} views — {} more before the next try", c.views_to_go())
+        let g = self.calib.guide();
+        let total = g.targets().len();
+        let skipped = match g.skipped() {
+            0 => String::new(),
+            n => format!(", {n} skipped"),
+        };
+        match g.current_index() {
+            Some(i) => format!("{} of {total} views{skipped} — next: target {}", g.done(), i + 1),
+            None => format!("{} of {total} views{skipped}", g.done()),
         }
     }
 
@@ -967,9 +964,12 @@ impl Engine {
             }
             Some(Outcome::Rejected(reason)) => {
                 self.record_calib_outcome(serde_json::json!({ "solved": false, "rejected": reason.to_string() }));
-                // the collection stops: the user reads why and decides
-                let next = if self.calib.exhausted() { "reset and start over" } else { "add views from steeper angles, or reset" };
-                self.msgs.calib = format!("not saved: {reason} — {next}");
+                // more targets were added, or the calibration stopped on it
+                self.msgs.calib = if self.calib.exhausted() {
+                    format!("not saved: {reason} — start over")
+                } else {
+                    format!("not saved yet: {reason} — {} more targets", self.calib.guide().targets().len() - self.calib.count())
+                };
                 self.events |= ev::MESSAGES;
             }
             None => {}
@@ -1157,16 +1157,13 @@ impl Engine {
         o.set(h::CALIB_STATE, self.calib.state() as i32 as f64);
         o.set(h::CALIB_ACTIVE, self.calib.collecting() as u8 as f64);
         o.set(h::CALIB_COUNT, self.calib.count() as f64);
-        o.set(h::CALIB_TARGET, self.calib.target() as f64);
         o.set(h::CALIB_RMS, self.calib.last_rms().unwrap_or(f64::NAN));
-        o.set(h::CALIB_REJECTION, self.calib.rejection().map_or(0.0, |r| f64::from(r.code())));
-        o.set(h::CALIB_MISSING_SIDES, f64::from(self.calib.missing().bits()));
+        let rejection = self.calib.rejection().map_or(0.0, |r| f64::from(r.code()));
+        o.set(h::CALIB_REJECTION, if self.calib.exhausted() { rejection } else { 0.0 });
+        o.set(h::CALIB_RETRY_REASON, rejection);
         o.set(h::CALIB_EXHAUSTED, self.calib.exhausted() as u8 as f64);
-        o.set(h::CALIB_SIDE_VIEWS, f64::from(self.calib.side_counts()));
-        o.set(h::CALIB_SIDE_NEED, self.calib.per_side() as f64);
-        o.set(h::CALIB_CELLS_MISSING, f64::from(self.calib.missing_cells().bits()));
-        o.set(h::CALIB_GRID, (ImageGrid::COLS + 16 * ImageGrid::ROWS) as f64);
         o.set(h::CALIB_SHARP_CORNERS, self.sharp_corners.len() as f64);
+        guidance_header(o, &self.calib, self.calib_step);
         o.set(h::VIEW_SPEED, self.image_speed.unwrap_or(f64::NAN));
         o.set(h::VIEW_SPEED_MAX, self.cfg.view_gate.max_image_speed_px_s);
         o.set(h::PLANE_ACTIVE, self.plane_active as u8 as f64);
@@ -1201,19 +1198,12 @@ impl Engine {
     fn emit_layers(&mut self, k: &Intrinsics, pose: Option<Pose>, vol: &Volume, classified: bool, stripe: Option<&BoardStripe>) {
         let draw = self.cfg.draw;
         let b = self.cfg.board;
-        if draw.corners && self.calib.collecting() {
-            // while calibrating: the corners that count, and those too blurred to
-            for (sharp, kind) in [(true, layer::CORNERS_SHARP), (false, layer::CORNERS_BLURRED)] {
-                self.pts.clear();
-                let corners = self.tracker.corners.iter().zip(&self.corner_sigma);
-                self.pts.extend(corners.filter(|(_, s)| is_sharp(**s) == sharp).map(|(p, _)| [p.x, p.y]));
-                self.out.points(kind, &self.pts);
-            }
-        } else if draw.corners {
+        if draw.corners {
             self.pts.clear();
             self.pts.extend(self.tracker.corners.iter().map(|p| [p.x, p.y]));
             self.out.points(layer::CORNERS, &self.pts);
         }
+        guidance_layers(&mut self.out, &self.calib, &self.cfg.board);
         if let Some(p) = pose {
             let (nx, ny, sq) = (b.squares_x as usize, b.squares_y as usize, b.square_mm as f64);
             if draw.grid {
@@ -1269,24 +1259,27 @@ impl Engine {
                 self.scan_on = false;
                 match how {
                     Some(Start::Resumed) => self.calib_progress(),
-                    _ => "collecting views — move the phone around the board at varied angles".to_string(),
+                    _ => "calibrating — hold the phone as each target shows".to_string(),
                 }
             }
             cmd::CALIB_STOP => {
                 self.calib.pause();
                 format!("calibration paused ({} views kept)", self.calib.count())
             }
-            cmd::CALIB_CAPTURE => match self.track.latest().map(|p| p.pose) {
-                // the newest frame's pose, which the newest corners belong to
-                Some(pose) if !solving => match self.calib.offer(&self.sharp_corners, &self.sharp_ids, self.last_wh, &pose) {
-                    Capture::Added => format!("captured {}/{}", self.calib.count(), self.calib.target()),
-                    Capture::NotCollecting => "start the calibration first".to_string(),
-                    Capture::Full => "the set is full — reset and start over".to_string(),
-                    Capture::NotNeeded => "view not needed — tilt the phone to the missing sides".to_string(),
-                    Capture::TooFewCorners | Capture::Duplicate => "view rejected (too few corners or a near-duplicate)".to_string(),
-                },
-                _ => "no board to capture".to_string(),
-            },
+            cmd::CALIB_CAPTURE if solving => "solving… please wait".to_string(),
+            cmd::CALIB_CAPTURE => {
+                if self.calib.capture_now(&self.sharp_corners, &self.sharp_ids, self.last_wh) {
+                    format!("captured — {} views", self.calib.count())
+                } else if !self.calib.collecting() {
+                    "start the calibration first".to_string()
+                } else {
+                    format!("view not taken: fewer than {} sharp corners", self.calib.min_corners())
+                }
+            }
+            cmd::CALIB_SKIP => {
+                self.calib.skip();
+                self.calib_progress()
+            }
             cmd::CALIB_RESET => {
                 self.calib.reset();
                 self.end_calib_record();
@@ -1420,7 +1413,7 @@ impl Engine {
             _ => format!("unknown command {code}"),
         };
         match code {
-            cmd::CALIB_START..=cmd::CALIB_RESET | cmd::FORGET_INTRINSICS | cmd::ADOPT_SAVED => self.msgs.calib = msg.clone(),
+            cmd::CALIB_START..=cmd::CALIB_RESET | cmd::CALIB_SKIP | cmd::FORGET_INTRINSICS | cmd::ADOPT_SAVED => self.msgs.calib = msg.clone(),
             cmd::PLANE_START..=cmd::PLANE_FORCE | cmd::FORGET_PLANE => self.msgs.plane = msg.clone(),
             cmd::PHOTOS_START..=cmd::PHOTO_FAILED | cmd::PHOTOS_OFF => self.msgs.photos = msg.clone(),
             cmd::FORGET_SURFACE => self.msgs.surface = msg.clone(),
@@ -1752,4 +1745,101 @@ fn recording_header(cfg: &Config) -> Header {
 
 fn default_guess() -> Intrinsics {
     Intrinsics { fx: 1500.0, fy: 1500.0, cx: 960.0, cy: 540.0, dist: [0.0; 5], width: 1920.0, height: 1080.0 }
+}
+
+/// What a calibration frame did, for the calibration's record.
+fn step_verdict(step: Step) -> &'static str {
+    match step {
+        Step::Idle => "not_collecting",
+        Step::Blurred => "blurred",
+        Step::Guided(Phase::Finished) => "finished",
+        Step::Guided(Phase::NoBoard) => "no_pose",
+        Step::Guided(Phase::Aligning { .. }) => "aligning",
+        Step::Guided(Phase::Holding { still: false, .. }) => "holding_moving",
+        Step::Guided(Phase::Holding { sharp: false, .. }) => "holding_blurred",
+        Step::Guided(Phase::Holding { .. }) => "holding",
+        Step::Guided(Phase::Capture) => "captured",
+    }
+}
+
+/// The calibration's guidance in the header: the target, what fits of it,
+/// the ring and the tilt ball.
+fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>) {
+    let g = calib.guide();
+    o.set(h::CALIB_TARGET, g.targets().len() as f64);
+    o.set(h::CALIB_DONE_MASK, f64::from(g.mask(TargetState::Done)));
+    o.set(h::CALIB_SKIPPED_MASK, f64::from(g.mask(TargetState::Skipped)));
+    o.set(h::CALIB_RANGE_MM, g.range_mm().unwrap_or(f64::NAN));
+    let Some(step) = step else {
+        o.set(h::CALIB_PHASE, calib_phase::NONE);
+        return;
+    };
+    if let Some((i, t)) = g.current_index().zip(g.current()) {
+        o.set(h::CALIB_TARGET_INDEX, i as f64);
+        o.set(h::CALIB_TILT_DEG, t.tilt.deg);
+        o.set(h::CALIB_TILT_TOWARD_DEG, t.tilt.toward_deg);
+        let [bx, by] = t.tilt.ball();
+        o.set(h::CALIB_BALL_TARGET_X, bx);
+        o.set(h::CALIB_BALL_TARGET_Y, by);
+        let cfg = g.cfg();
+        o.set(h::CALIB_BALL_RING, if t.tilt.is_square_on() { cfg.square_on_enter } else { cfg.tilt_enter });
+    }
+    if let Some(a) = g.alignment() {
+        o.set(h::CALIB_AIM_X, a.aim_px.map_or(f64::NAN, |p| p[0]));
+        o.set(h::CALIB_AIM_Y, a.aim_px.map_or(f64::NAN, |p| p[1]));
+        o.set(h::CALIB_RING_PX, a.ring_px);
+        o.set(h::CALIB_BALL_X, a.ball[0]);
+        o.set(h::CALIB_BALL_Y, a.ball[1]);
+    }
+    let (phase, fit, hold, range) = match step {
+        Step::Idle | Step::Guided(Phase::Finished) => (calib_phase::NONE, 0, 0.0, RangeHint::Fine),
+        Step::Guided(Phase::NoBoard) => (calib_phase::NO_BOARD, 0, 0.0, RangeHint::Fine),
+        Step::Guided(Phase::Aligning { fit, range }) => (calib_phase::ALIGNING, u32::from(fit.bits()), 0.0, range),
+        Step::Guided(Phase::Holding { progress, still, sharp }) => {
+            let bits = calib_fit::AIM | calib_fit::RANGE | calib_fit::TILT;
+            let bits = bits | if still { calib_fit::STILL } else { 0 } | if sharp { calib_fit::SHARP } else { 0 };
+            (calib_phase::HOLDING, bits, progress, RangeHint::Fine)
+        }
+        Step::Guided(Phase::Capture) => (calib_phase::CAPTURED, 0, 1.0, RangeHint::Fine),
+        Step::Blurred => (calib_phase::BLURRED, calib_fit::AIM | calib_fit::RANGE | calib_fit::TILT | calib_fit::STILL, 1.0, RangeHint::Fine),
+    };
+    o.set(h::CALIB_PHASE, phase);
+    o.set(h::CALIB_FIT, f64::from(fit));
+    o.set(h::CALIB_HOLD, hold);
+    o.set(
+        h::CALIB_RANGE_HINT,
+        match range {
+            RangeHint::Fine => 0.0,
+            RangeHint::TooClose => -1.0,
+            RangeHint::TooFar => 1.0,
+        },
+    );
+}
+
+/// The calibration's layers: the target's patch on the board, and the
+/// plan for the panel's map of the board.
+fn guidance_layers(o: &mut FrameOut, calib: &LiveCalibrator, board: &BoardSpec) {
+    if !calib.collecting() {
+        return;
+    }
+    let g = calib.guide();
+    if let Some(patch) = g.alignment().and_then(|a| a.patch_px) {
+        o.points(layer::CALIB_PATCH, &patch.map(|p| [p[0] as f32, p[1] as f32]));
+    }
+    let current = g.current_index();
+    let (w, hgt) = (board.width_mm(), board.height_mm());
+    let plan: Vec<[f32; 4]> = g
+        .targets()
+        .enumerate()
+        .map(|(i, (t, state))| {
+            let state = match state {
+                _ if Some(i) == current => calib_target::CURRENT,
+                TargetState::Open => calib_target::OPEN,
+                TargetState::Done => calib_target::DONE,
+                TargetState::Skipped => calib_target::SKIPPED,
+            };
+            [(t.aim_mm[0] / w) as f32, (t.aim_mm[1] / hgt) as f32, state, t.tilt.deg as f32]
+        })
+        .collect();
+    o.segments(layer::CALIB_PLAN, &plan);
 }

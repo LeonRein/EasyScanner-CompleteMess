@@ -90,25 +90,23 @@ pub mod h {
     /// Why the last camera calibration solve was not saved
     /// (`calib::Rejection::code`), while that is its state; 0 otherwise.
     pub const CALIB_REJECTION: usize = 65;
-    /// The sides still short of tilted calibration views
-    /// (`calib_coverage::SideSet` bits: left, right, above, below).
-    pub const CALIB_MISSING_SIDES: usize = 66;
-    /// 1 when the calibration's set is full: a rejection then needs a reset.
+    /// The guided calibration's target on screen (index into its plan);
+    /// NaN when there is none (not collecting, or every target done).
+    pub const CALIB_TARGET_INDEX: usize = 66;
+    /// 1 when the last rejection stopped the calibration: only a fresh
+    /// start helps.
     pub const CALIB_EXHAUSTED: usize = 67;
     /// Why the core ended the scan by itself (`scan_stop`); 0 while it runs
     /// or when the app stopped it.
     pub const SCAN_STOP_REASON: usize = 68;
-    /// Tilted calibration views per side, four bits each (capped at 15):
-    /// left in the lowest, then right, above, below
-    /// (`calib_coverage::Coverage::packed`).
-    pub const CALIB_SIDE_VIEWS: usize = 69;
-    /// Tilted views each side needs.
-    pub const CALIB_SIDE_NEED: usize = 70;
-    /// The image cells still short of calibration views
-    /// (`calib_coverage::CellSet` bits, row by row from the top left of
-    /// the frame), and the grid as `cols + 16 * rows`.
-    pub const CALIB_CELLS_MISSING: usize = 71;
-    pub const CALIB_GRID: usize = 72;
+    /// The calibration targets taken and skipped, one bit per target in
+    /// plan order (`calib_guide::Guide::mask`).
+    pub const CALIB_DONE_MASK: usize = 69;
+    pub const CALIB_SKIPPED_MASK: usize = 70;
+    /// This frame's guidance, `calib_phase`.
+    pub const CALIB_PHASE: usize = 71;
+    /// What fits of the current target: `calib_fit` bits.
+    pub const CALIB_FIT: usize = 72;
     /// How fast the board's corners move in the image (px/s at 1920 px
     /// wide; NaN when unknown), and the fastest a measuring view may move
     /// (`gate::ViewGateCfg`): the camera calibration and the board-shape
@@ -123,7 +121,33 @@ pub mod h {
     pub const PLANE_CHECK_MM: usize = 76;
     /// While calibrating: the corners of this frame sharp enough to count.
     pub const CALIB_SHARP_CORNERS: usize = 77;
-    pub const LEN: usize = 78;
+    /// How far the hold on the current target has come, 0–1.
+    pub const CALIB_HOLD: usize = 78;
+    /// Which way the distance is off: −1 too close, 0 right, 1 too far.
+    pub const CALIB_RANGE_HINT: usize = 79;
+    /// The aimed point of the board in the frame (px; NaN when it does not
+    /// project), and the radius of the ring it belongs in, centred in the
+    /// frame (px).
+    pub const CALIB_AIM_X: usize = 80;
+    pub const CALIB_AIM_Y: usize = 81;
+    pub const CALIB_RING_PX: usize = 82;
+    /// The tilt ball now and its target, in the frame's axes (sin of the
+    /// tilt; `calib_guide::ball`), and the radius of the target ring.
+    pub const CALIB_BALL_X: usize = 83;
+    pub const CALIB_BALL_Y: usize = 84;
+    pub const CALIB_BALL_TARGET_X: usize = 85;
+    pub const CALIB_BALL_TARGET_Y: usize = 86;
+    pub const CALIB_BALL_RING: usize = 87;
+    /// The current target's tilt (degrees) and the side of the phone it
+    /// lowers, in the frame's axes (degrees, 0 = +x, 90 = +y).
+    pub const CALIB_TILT_DEG: usize = 88;
+    pub const CALIB_TILT_TOWARD_DEG: usize = 89;
+    /// The distance the first view set (mm from the aimed point; NaN before).
+    pub const CALIB_RANGE_MM: usize = 90;
+    /// Why the targets added since were needed: the rejection code of the
+    /// last solve (`calib::Rejection::code`), 0 when none was rejected.
+    pub const CALIB_RETRY_REASON: usize = 91;
+    pub const LEN: usize = 92;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -133,6 +157,40 @@ pub mod ev {
     pub const PLANE_SAVED: u32 = 4;
     /// take a photo keyframe now (the app requests a still)
     pub const PHOTO_DUE: u32 = 8;
+    /// a calibration view was taken (the app confirms it with a haptic)
+    pub const CALIB_CAPTURED: u32 = 16;
+}
+
+/// Values of `h::CALIB_PHASE`.
+pub mod calib_phase {
+    /// Not collecting, or every target done.
+    pub const NONE: f64 = 0.0;
+    pub const NO_BOARD: f64 = 1.0;
+    pub const ALIGNING: f64 = 2.0;
+    pub const HOLDING: f64 = 3.0;
+    /// This frame was taken; the next target is on.
+    pub const CAPTURED: f64 = 4.0;
+    /// The hold was complete, but too few corners were sharp to take it.
+    pub const BLURRED: f64 = 5.0;
+}
+
+/// Bits of `h::CALIB_FIT`.
+pub mod calib_fit {
+    pub const AIM: u32 = 1;
+    pub const RANGE: u32 = 2;
+    pub const TILT: u32 = 4;
+    /// The board is still enough in the image.
+    pub const STILL: u32 = 8;
+    /// Enough of its corners are sharp.
+    pub const SHARP: u32 = 16;
+}
+
+/// The state of a target in the `layer::CALIB_PLAN` layer.
+pub mod calib_target {
+    pub const OPEN: f32 = 0.0;
+    pub const DONE: f32 = 1.0;
+    pub const SKIPPED: f32 = 2.0;
+    pub const CURRENT: f32 = 3.0;
 }
 
 /// Values of `h::LASER_STATE`.
@@ -189,10 +247,12 @@ pub mod layer {
     pub const LASER_IN: f32 = 10.0;
     pub const LASER_OUT: f32 = 11.0;
     pub const LASER_FIT: f32 = 12.0;
-    /// While calibrating, instead of [`CORNERS`]: the corners that count,
-    /// and those too blurred to.
-    pub const CORNERS_SHARP: f32 = 13.0;
-    pub const CORNERS_BLURRED: f32 = 14.0;
+    /// The calibration target's patch of the board: its four corners (px).
+    pub const CALIB_PATCH: f32 = 15.0;
+    /// The calibration plan, four numbers per target: the aimed point as a
+    /// fraction of the board's width and height, its `calib_target`
+    /// state, and its tilt in degrees (0 square-on).
+    pub const CALIB_PLAN: f32 = 16.0;
 }
 
 #[derive(Default)]

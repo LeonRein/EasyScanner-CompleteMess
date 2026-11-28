@@ -1,0 +1,166 @@
+//! The guided camera calibration end to end, as a person does it: the
+//! frames come from a phone camera ([`super::camera`]) over the A2 board
+//! at a locked focus, the person ([`super::hand`]) sees only what the
+//! screen shows and moves the phone accordingly, and the engine guides,
+//! takes the views and solves.
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use scan_algo::board_surface::BoardSurface;
+use scan_algo::calib_guide::{Target, Tilt, target_pose};
+use scan_algo::config;
+use scan_algo::geom::Intrinsics;
+
+use super::camera::{A2, Lens, Light, PhoneCamera, phone_k};
+use super::hand::{Hand, Person, Screen};
+use super::{CLOCK_NS, configure, step_at};
+use crate::engine::{Engine, cmd};
+use crate::frame_out::{calib_phase, ev, h};
+
+/// Analysis frames per second the simulation runs at.
+const FPS: f64 = 15.0;
+
+/// A printed A2 sheet lying on a table: 1.5 mm of sag and a little twist.
+fn printed_a2() -> BoardSurface {
+    BoardSurface::for_board(A2.width_mm(), A2.height_mm(), 3).with_coeffs(vec![-1.2, 0.4, -1.0, 0.0, 0.1, 0.0, -0.08]).unwrap()
+}
+
+/// How one guided calibration went.
+#[derive(Debug, Default)]
+struct Run {
+    /// Seconds from start to the saved calibration.
+    saved_after_s: Option<f64>,
+    /// When each view was taken (s).
+    captures: Vec<f64>,
+    /// Times the target on screen changed without a view taken: must be 0.
+    target_jumps: usize,
+    /// Times "fits" (the hold) was left again before the view was taken.
+    holds_broken: usize,
+    /// Frames the board was out of view.
+    no_board: usize,
+}
+
+/// Run the calibration with `person` until it saves or `limit_s` pass.
+fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64, limit_s: f64) -> (Run, PathBuf, Engine) {
+    let dir = PathBuf::from(format!("./e2e_guided_{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = Engine::new(dir.clone()).unwrap();
+    // the camera's own estimate: a few per cent off, no distortion
+    let k = cam.k;
+    let guess = Intrinsics { fx: k.fx * 1.04, fy: k.fy * 1.04, cx: k.width / 2.0, cy: k.height / 2.0, dist: [0.0; 5], ..k };
+    let sessions = dir.join("sessions");
+    let extra = format!(
+        r#","board":{{"squares_x":{},"squares_y":{},"square_mm":{},"marker_mm":{},"dict":{}}},"sessions_root":{:?}"#,
+        A2.squares_x, A2.squares_y, A2.square_mm, A2.marker_mm, A2.dict, sessions
+    );
+    configure(&mut e, guess, &extra);
+    e.command(cmd::CALIB_START, "");
+
+    // the person starts over the middle of the board, roughly square-on
+    let start = target_pose(
+        &Target { aim_mm: [0.5 * A2.width_mm() + 25.0, 0.5 * A2.height_mm() - 30.0], tilt: Tilt { deg: 6.0, toward_deg: 40.0 } },
+        start_range_mm,
+        25.0,
+    );
+    let mut hand = Hand::new(person, start, 7);
+    let t0 = CLOCK_NS.fetch_add(10_000_000_000_000, Ordering::Relaxed);
+    let mut run = Run::default();
+    let (mut last_target, mut was_holding) = (None, false);
+    let dt = 1.0 / FPS;
+    let mut t = 0.0;
+    let mut frame = 0u64;
+    while t < limit_s {
+        let yuv = cam.shoot(|tau| hand.pose_at(t, tau), t, frame);
+        let out = step_at(&mut e, &yuv, t0 + (t * 1e9) as i64);
+        let s = Screen::read(&out);
+        let events = out[h::EVENTS] as u32;
+        if events & ev::CALIB_CAPTURED != 0 {
+            run.captures.push(t);
+        } else if s.target != last_target && last_target.is_some() && s.target.is_some() {
+            run.target_jumps += 1;
+        }
+        let holding = s.phase == calib_phase::HOLDING;
+        if was_holding && s.phase == calib_phase::ALIGNING {
+            run.holds_broken += 1;
+        }
+        if s.phase == calib_phase::NO_BOARD {
+            run.no_board += 1;
+        }
+        was_holding = holding;
+        last_target = s.target;
+        if events & ev::INTRINSICS_SAVED != 0 {
+            run.saved_after_s = Some(t);
+            break;
+        }
+        if out[h::CALIB_STATE] == 2.0 {
+            // the solve runs on its own thread: the person waits
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        hand.see(t, s);
+        hand.advance(t, dt);
+        t += dt;
+        frame += 1;
+    }
+    eprintln!("{name}: {run:?}\n{}", e.messages());
+    (run, dir, e)
+}
+
+fn check_k(dir: &std::path::Path, truth: &Intrinsics) -> config::IntrinsicsFile {
+    let f = config::load_intrinsics(dir, "test").unwrap();
+    eprintln!(
+        "calibrated fx {:.1} fy {:.1} cx {:.1} cy {:.1} dist {:?} rms {:?} (truth fx {} cx {} cy {} dist {:?})",
+        f.fx, f.fy, f.cx, f.cy, f.dist, f.rms_px, truth.fx, truth.cx, truth.cy, truth.dist
+    );
+    assert!((f.fx / truth.fx - 1.0).abs() < 0.004 && (f.fy / truth.fy - 1.0).abs() < 0.004, "fx {} fy {}", f.fx, f.fy);
+    assert!((f.cx - truth.cx).abs() < 6.0 && (f.cy - truth.cy).abs() < 6.0, "cx {} cy {}", f.cx, f.cy);
+    // the distortion, where it matters: the image's corners
+    let solved = Intrinsics { fx: f.fx, fy: f.fy, cx: f.cx, cy: f.cy, dist: [f.dist[0], f.dist[1], f.dist[2], f.dist[3], f.dist[4]], ..*truth };
+    for (x, y) in [(0.0, 0.0), (1279.0, 0.0), (0.0, 959.0), (1279.0, 959.0), (640.0, 0.0), (0.0, 480.0)] {
+        let p = truth.ray(x, y);
+        let q = solved.project([p[0] * 200.0, p[1] * 200.0, 200.0]).unwrap();
+        let err = (q[0] - x).hypot(q[1] - y);
+        assert!(err < 2.5, "a ray through ({x}, {y}) lands {err:.2} px off");
+    }
+    f
+}
+
+#[test]
+fn a_careful_person_calibrates_at_20_cm_by_following_the_screen() {
+    let k = phone_k();
+    let cam = PhoneCamera::new(A2, k, Lens::PHONE_20CM, 0.016, Light::ROOM, printed_a2());
+    let (run, dir, _e) = calibrate("careful", Person::CAREFUL, &cam, 215.0, 240.0);
+    let saved = run.saved_after_s.unwrap_or_else(|| panic!("no calibration after 240 s: {run:?}"));
+    // the screen never changed its instruction under the person's hand
+    assert_eq!(run.target_jumps, 0);
+    // every target was reached: no skip needed
+    assert!(run.captures.len() >= 13, "{run:?}");
+    // two minutes, as a calibration wizard takes (pose_calib: ~1.5 min)
+    assert!(saved < 150.0, "{saved:.0} s");
+    check_k(&dir, &k);
+    // the board's shape came with it, measured through the new K
+    let measured = config::load_surface(&dir, &A2).expect("the calibration measured the board");
+    let err = measured.surface.max_difference(&printed_a2(), A2.width_mm(), A2.height_mm());
+    eprintln!("shape off by {err:.2} mm (sigma {:.2})", measured.height_sigma_mm);
+    assert!(err < 0.8, "shape off by {err:.2} mm");
+    // the calibration was recorded for replays
+    let rec = std::fs::read_dir(dir.join("sessions")).unwrap().map(|d| d.unwrap().path()).find(|p| p.is_dir()).expect("a record");
+    let lines = std::fs::read_to_string(rec.join(crate::calib::record::FILE_NAME)).unwrap();
+    assert!(lines.contains("\"captured\"") && lines.contains("\"outcome\""));
+}
+
+#[test]
+fn a_shaky_hand_in_dim_light_still_gets_there() {
+    // a longer exposure (dim room, ~1/30 s) blurs every movement, the hand
+    // trembles more and the light is poorer
+    let k = phone_k();
+    let dim = Light { black: 30.0, white: 150.0, noise: 4.0, ..Light::ROOM };
+    let cam = PhoneCamera::new(A2, k, Lens::PHONE_20CM, 0.033, dim, printed_a2());
+    let (run, dir, _e) = calibrate("shaky", Person::SHAKY, &cam, 240.0, 300.0);
+    let saved = run.saved_after_s.unwrap_or_else(|| panic!("no calibration after 300 s: {run:?}"));
+    assert_eq!(run.target_jumps, 0);
+    assert!(saved < 240.0, "{saved:.0} s");
+    check_k(&dir, &k);
+}
