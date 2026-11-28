@@ -48,6 +48,29 @@ class WizardTest {
     }
 
     @Test
+    fun theFocusOpensFromEveryStepSoALockCanAlwaysBeUndone() {
+        val w = Wizard()
+        // a fresh start: the board is not confirmed yet, which may need another focus
+        assertEquals(Step.BOARD, w.update(none))
+        assertTrue(w.open(Step.FOCUS, none))
+        // switching to autofocus completes nothing: the focus step stays on screen
+        assertEquals(Step.FOCUS, w.update(none))
+        // Back returns to the board, and so does locking the focus
+        assertTrue(w.back(none))
+        assertEquals(Step.BOARD, w.update(none))
+        assertTrue(w.open(Step.FOCUS, none))
+        w.completed(none.copy(focusLocked = true))
+        assertEquals(Step.BOARD, w.step)
+        // later steps still wait for their prerequisites
+        assertFalse(w.open(Step.CAMERA, none.copy(focusLocked = true)))
+        // and from a later step too
+        val calibrating = none.copy(boardConfirmed = true, focusLocked = true)
+        assertEquals(Step.CAMERA, w.update(calibrating))
+        assertTrue(w.open(Step.FOCUS, calibrating))
+        assertEquals(Step.FOCUS, w.update(calibrating))
+    }
+
+    @Test
     fun theResultStaysUntilANewScan() {
         val w = Wizard()
         w.update(ready)

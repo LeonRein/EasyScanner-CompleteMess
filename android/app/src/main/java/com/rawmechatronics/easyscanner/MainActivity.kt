@@ -167,6 +167,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         onBackPressedDispatcher.addCallback(this, leaveScanGuard)
         // the confirmation lived in the settings once; it is per app start now
         prefs().edit().remove(LEGACY_BOARD_CONFIRMED).apply()
+        // before the settings are first read: the camera opens on autofocus
+        AppStart.begin(prefs())
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mgr = getSystemService(CameraManager::class.java)
         processor = FrameProcessor(filesDir.absolutePath, this)
@@ -1105,7 +1107,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val closest = ((info?.maxDiopters ?: 10f) * 10).toInt().coerceIn(0, 100)
         val tenths = (diopters * 10).roundToInt().coerceIn(0, closest)
         prefs().edit()
-            .putBoolean("manual_focus", true)
+            .putBoolean(AppStart.KEY_MANUAL_FOCUS, true)
             .putInt("focus_tenths", tenths)
             .apply()
         applySettingsLive()
@@ -1114,7 +1116,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     private fun unlockFocus() {
-        prefs().edit().putBoolean("manual_focus", false).apply()
+        prefs().edit().putBoolean(AppStart.KEY_MANUAL_FOCUS, false).apply()
         applySettingsLive()
     }
 
