@@ -89,9 +89,11 @@ What it says (for this geometry, synthetic data):
   with the re-calibrated one. Re-calibrate the plane after every camera
   calibration (the app already invalidates it).
 - **The laser plane must be good to ~0.01°/0.05 mm**: 0.1° tilt or 0.5 mm
-  shift already give 1.3–1.6 mm. The app's 6 mm RMS gate for the plane fit
-  is far too loose to guarantee that; the simulated calibration reaches
-  0.003°.
+  shift already give 1.3–1.6 mm. An RMS gate cannot guarantee that (the
+  points of one line share their frame's pose error), so the app also gates
+  on the plane's jackknife uncertainty over the lines (0.1° / 0.3 mm one
+  sigma by default, to be tightened with real recordings); the simulated
+  calibration reaches 0.003°.
 
 ## Board shape and hard stripe cases
 

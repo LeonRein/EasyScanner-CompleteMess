@@ -157,7 +157,7 @@ data class AppSettings(
                 volumeHeightMm = dbl("volume_height_mm", 0.0),
                 volumeMarginMm = dbl("volume_margin_mm", 20.0),
                 calibViews = p.getInt("calib_views", 64),
-                planeViews = p.getInt("plane_views", 10),
+                planeViews = p.getInt("plane_views", 30),
                 aruco3 = p.getBoolean("aruco3", false),
                 roiTracking = p.getBoolean("roi_tracking", true),
                 draw = Draw(

@@ -86,6 +86,7 @@
     <string name="surface_verified">Board shape: measured, %1$.1f mm off flat</string>
     <string name="surface_replaced">The board was moved, so its shape was measured again.</string>
     <string name="board_mismatch">Markers seen, but they do not fit this board: pick the board you printed.</string>
+    <string name="board_larger">Markers of a larger board are in view: the printed board is bigger than this one. Pick the board you printed.</string>
     <string name="act_board_ok">Board is right</string>
     <string name="act_board_change">Other board</string>
     <string name="board_pick">The board you printed</string>
@@ -102,6 +103,12 @@
     <string name="focus_distance">%1$.0f cm</string>
     <string name="act_focus_lock">Lock focus</string>
     <string name="act_focus_calibrated">Use calibrated focus</string>
+    <string name="instr_focus_keep">The focus is still locked at %1$s from last time. Keep it if you scan from that distance again, or switch to autofocus and lock it anew.</string>
+    <string name="act_focus_keep">Keep %1$s</string>
+    <string name="camera_saved_offer">A camera calibration taken at this focus (%1$s) is saved. Use it, or calibrate again.</string>
+    <string name="laser_saved_offer">A laser calibration for this camera calibration is saved. Use it only if the laser has not moved in its holder since; otherwise calibrate it again.</string>
+    <string name="act_use_saved">Use saved</string>
+    <string name="act_do_again">Calibrate again</string>
     <string name="act_focus_auto">Autofocus</string>
 
     <string name="title_camera">Calibrate the camera</string>
@@ -160,6 +167,14 @@
     <string name="photo_hold_steady">photo due: hold steady</string>
     <string name="scan_stopped_full">The scan stopped: the point cloud is full. Finish the scan to save it.</string>
     <string name="scan_stopped_board_moved">The scan stopped: the board was moved. The points so far belong to its old position: export or clear them before scanning on.</string>
+    <string name="scan_stopped_laser_moved">The scan paused: the laser line on the board no longer matches the laser calibration. The laser probably moved in its holder. Calibrate the laser again, then scan on.</string>
+    <string name="motion_full">Motion correction: gyro and rolling shutter in use.</string>
+    <string name="motion_gyro_calibrating">Gyro calibrating: turn the phone a little.</string>
+    <string name="motion_turn_phone">Turn the phone a little, about two directions: the gyro calibrates itself and then helps correct the rolling-shutter distortion of every frame.</string>
+    <string name="motion_gyro_only">Gyro in use. This camera reports no row timing, so the rolling shutter is not corrected: move slowly.</string>
+    <string name="motion_board_only">No gyro for this camera: the rolling shutter is corrected from the board alone.</string>
+    <string name="motion_none">No gyro and no rolling-shutter correction for this camera: move slowly.</string>
+    <string name="plane_check">The laser line on the board matches the laser calibration (%1$s mm off).</string>
     <string name="act_resume">Resume</string>
     <string name="act_finish">Finish</string>
     <string name="act_discard">Discard scan</string>
