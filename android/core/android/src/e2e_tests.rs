@@ -7,8 +7,8 @@
 //! device or emulator, or on the host against a local build (see README →
 //! Toolchain).
 
+use std::cell::Cell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use opencv::core::{self, Mat, Scalar, Size};
@@ -205,13 +205,22 @@ impl Yuv {
     }
 }
 
-/// Sensor timestamps of the frames the tests feed: 30 fps, never repeating.
-static CLOCK_NS: AtomicI64 = AtomicI64::new(1_000_000_000);
+thread_local! {
+    /// Sensor time of the frames a test feeds: 30 fps, never repeating. One
+    /// clock per test thread, so tests running in parallel cannot put gaps
+    /// into each other's holds.
+    static CLOCK_NS: Cell<i64> = const { Cell::new(1_000_000_000) };
+}
 const FRAME_NS: i64 = 33_333_333;
+
+/// Advances the test's clock by `dt_ns`, returning the time before.
+fn advance(dt_ns: i64) -> i64 {
+    CLOCK_NS.with(|c| c.replace(c.get() + dt_ns))
+}
 
 /// One frame through the engine, as the JNI bridge does it.
 fn step(e: &mut Engine, yuv: &Yuv) -> Vec<f32> {
-    step_at(e, yuv, CLOCK_NS.fetch_add(FRAME_NS, Ordering::Relaxed))
+    step_at(e, yuv, advance(FRAME_NS))
 }
 
 fn step_at(e: &mut Engine, yuv: &Yuv, ts_ns: i64) -> Vec<f32> {
@@ -317,14 +326,20 @@ fn laser_plane_calibration_recovers_the_plane_and_scan_classifies() {
     calibrated(&mut e, &dir, k);
     e.command(cmd::PLANE_START, "");
     let mut saved = false;
-    for (i, p) in viewpoints(40).iter().enumerate() {
+    // the user holds the line still, then moves to the next height and
+    // tilt: lines are taken only from held views, one hold apart
+    'holds: for (i, p) in viewpoints(40).iter().enumerate() {
         let yuv = r.render(&k, p, Some((n_true, d_true)));
-        let out = step(&mut e, &yuv);
-        eprintln!("view {i}: laser {} pts, lines {}, spread {:.2}", out[h::LASER_POINTS], out[h::PLANE_LINES], out[h::PLANE_SPREAD]);
-        if out[h::EVENTS] as u32 & ev::PLANE_SAVED != 0 {
-            saved = true;
-            break;
+        advance(1_500_000_000);
+        let mut out = Vec::new();
+        for _ in 0..HOLD_FRAMES {
+            out = step(&mut e, &yuv);
+            if out[h::EVENTS] as u32 & ev::PLANE_SAVED != 0 {
+                saved = true;
+                break 'holds;
+            }
         }
+        eprintln!("hold {i}: laser {} pts, lines {}, spread {:.0} mm", out[h::LASER_POINTS], out[h::PLANE_LINES], out[h::PLANE_SPREAD]);
     }
     assert!(saved, "plane never saved: {}", e.messages());
     let config::SavedPlane { n, d, k: plane_k } = config::load_plane(&dir, "test").unwrap();
@@ -806,7 +821,7 @@ fn gyro_and_row_timing_reach_the_pose() {
     let (mut e, _) = engine("gyro", k);
     let p = pose(500.0, 0.3, -0.2, 0.4, [10.0, -5.0]);
     let yuv = Renderer::new().render(&k, &p, None);
-    let start = CLOCK_NS.fetch_add(20 * FRAME_NS, Ordering::Relaxed);
+    let start = advance(20 * FRAME_NS);
     let mut gyro_t = start - 100_000_000;
     let mut out = Vec::new();
     for i in 0..12 {
@@ -1149,7 +1164,7 @@ fn a_hand_calibrates_the_camera_and_measures_the_board_at_20_cm() {
     configure(&mut e, guess, r#","board":{"squares_x":8,"squares_y":10,"square_mm":45,"marker_mm":33.3,"dict":5}"#);
     let r = Renderer::for_board(A2);
     let all = ((A2.squares_x - 1) * (A2.squares_y - 1)) as f32;
-    let t0 = CLOCK_NS.fetch_add(1_000_000_000_000, Ordering::Relaxed);
+    let t0 = advance(1_000_000_000_000);
     let at = |t: f64| t0 + (t * 1e9) as i64;
 
     // the camera step: views until the calibration saves

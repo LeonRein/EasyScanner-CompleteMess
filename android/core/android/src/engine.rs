@@ -15,9 +15,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use opencv::core::{CV_8UC1, Mat};
-use scan_algo::atomic_file::write_atomic;
+use scan_algo::atomic_file::{write_atomic, write_bytes_atomic};
 use scan_algo::calib_coverage::{ImageGrid, ViewSide};
 use scan_algo::cloud::PointCloud;
+use scan_algo::cloud_filter::{self, CleanStats};
 use scan_algo::config::{self, Config, IntrinsicsFile, SavedPlane};
 use scan_algo::focus::laplacian_variance;
 use scan_algo::fusion::PoseFusion;
@@ -83,6 +84,8 @@ pub mod cmd {
 
 /// The Z-up cloud a session keeps next to orbiter-native's `laser.ply`.
 const SESSION_SCAN_PLY: &str = "scan.ply";
+/// What the session's clouds are and how they were measured.
+const SESSION_SUMMARY: &str = "scan.json";
 
 /// A running scan writes its cloud into the open session at least this
 /// often, so a crash or a dead battery loses at most this much of a sweep.
@@ -221,6 +224,8 @@ pub struct Engine {
     checkpoint_due: Instant,
     /// Why the last Finish could not write the scan; the session stays open.
     finish_error: Option<String>,
+    /// Points of the cloud in the open session's `laser.ply`.
+    laser_written: usize,
 }
 
 impl Engine {
@@ -275,6 +280,7 @@ impl Engine {
             recorder: None,
             checkpoint_due: Instant::now(),
             finish_error: None,
+            laser_written: 0,
             cfg,
         };
         e.reload_calibrations(true);
@@ -665,12 +671,16 @@ impl Engine {
         }
 
         // ── laser-plane calibration: on-board stripes across tilts ──
+        // a line counts only while the phone is held still: blur and the
+        // rolling shutter's shear go into a moving frame's pose, and lines
+        // from a sweep share one error the jackknife cannot see
         if self.plane_active
             && plane_pose_ok
+            && steady
             && let Some(s) = &board_stripe
         {
             let before = self.plane_cal.n_lines();
-            let n_lines = self.plane_cal.add(&s.cam_pts);
+            let n_lines = self.plane_cal.add(&s.cam_pts, t_s);
             // only a new line changes the status: a fit's verdict stays
             // readable until the next line is in
             if n_lines != before {
@@ -697,6 +707,7 @@ impl Engine {
             // a frame that fails the gate is classified and shown, never kept
             let keep = self.scan_on && scan_verdict == Some(Ok(()));
             let (cloud, px, scan_on, surface) = (&mut self.cloud, &self.laser_px, keep, self.surface.surface());
+            let beside = colour_offset(px, f.width());
             stripe::to_laser_plane(px, &k, n, d, |i, x| {
                 // the point in the camera frame of the instant the pose describes
                 let x = correction.as_ref().map_or(x, |c| c.stripe_point(x, px[i][1] as f64));
@@ -705,7 +716,7 @@ impl Engine {
                     inside[i] = true;
                     if scan_on {
                         let (u, v) = (px[i][0].round() as usize, px[i][1].round() as usize);
-                        if cloud.push(b, f.rgb_at(u, v)) {
+                        if cloud.push(b, surface_colour(f, (u, v), beside)) {
                             pushed = true;
                         } else {
                             full = true;
@@ -1070,7 +1081,7 @@ impl Engine {
         o.set(h::PLANE_ACTIVE, self.plane_active as u8 as f64);
         o.set(h::PLANE_LINES, self.plane_cal.n_lines() as f64);
         o.set(h::PLANE_TARGET, self.plane_cal.min_lines as f64);
-        o.set(h::PLANE_SPREAD, self.plane_cal.spread());
+        o.set(h::PLANE_SPREAD, self.plane_cal.spread_mm());
         o.set(h::PLANE_RMS, self.plane_cal.last_rms.unwrap_or(f64::NAN));
         o.set(h::PLANE_OK, plane_ok as u8 as f64);
         o.set(h::PLANE_STALE, (self.plane.is_some() && !plane_ok) as u8 as f64);
@@ -1328,18 +1339,53 @@ impl Engine {
             return "nothing to export yet".to_string();
         }
         match self.write_scan_ply(Path::new(path)) {
-            Ok(n) => format!("exported {n} pts -> {path}"),
+            Ok(st) => format!("exported {} pts ({} raw) -> {path}", st.merged - st.isolated, st.raw_points),
             Err(e) => format!("export failed: {e}"),
         }
     }
 
-    /// The cloud as a Z-up PLY over the board, through a temporary file so a
-    /// reader never finds half of one.
-    fn write_scan_ply(&self, path: &Path) -> std::io::Result<usize> {
+    /// The cloud, cleaned ([`cloud_filter`]), as a Z-up PLY over the board,
+    /// through a temporary file so a reader never finds half of one.
+    fn write_scan_ply(&self, path: &Path) -> std::io::Result<CleanStats> {
         // Z up over the board: OpenCV's board +Z points away from the camera, so
         // in the board frame objects sit at -Z and viewers show them upside down
         let frame = FaceOutFrame::cornered(self.cfg.board.height_mm());
-        write_atomic(path, |w| self.cloud.write_ply_in(w, &frame))
+        let (clean, stats) = cloud_filter::clean(&self.cloud, &self.cfg.export_clean);
+        log::info!("scan.ply: {} raw points, {} voxels, {} isolated dropped", stats.raw_points, stats.merged, stats.isolated);
+        write_atomic(path, |w| clean.write_ply_in(w, &frame))?;
+        Ok(stats)
+    }
+
+    /// `scan.json`: what the session's clouds are and what they were
+    /// measured through, so a scan can be judged and reused without the app.
+    fn scan_summary(&self, clean: &CleanStats) -> serde_json::Value {
+        let b = self.cfg.board;
+        let k = &self.k_base;
+        serde_json::json!({
+            "schema": "easyscanner.scan/1",
+            "units": "mm",
+            SESSION_SCAN_PLY: {
+                "frame": "the board frame turned Z up: x along the board, y = board height - board y, z up from the board surface",
+                "points": clean.merged - clean.isolated,
+                "raw_points": clean.raw_points,
+                "voxel_mm": self.cfg.export_clean.voxel_mm,
+                "isolated_dropped": clean.isolated,
+            },
+            "laser.ply": { "frame": "board centre, z out of the printed face (orbiter-recon)", "points": clean.raw_points },
+            "board": { "squares_x": b.squares_x, "squares_y": b.squares_y, "square_mm": b.square_mm, "marker_mm": b.marker_mm },
+            "board_shape": self.surface.measured().map(|m| serde_json::json!({
+                "peak_to_valley_mm": m.surface.peak_to_valley(b.width_mm(), b.height_mm()),
+                "height_sigma_mm": m.height_sigma_mm,
+            })),
+            "camera": {
+                "id": self.cfg.camera.id,
+                "calibrated_in_session": self.k_ok(),
+                "focus_diopters": self.cfg.camera.focus_diopters,
+                "intrinsics": { "width": k.width, "height": k.height, "fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist },
+            },
+            "laser_plane": self.usable_plane().map(|(n, d)| serde_json::json!({ "n": n, "d": d, "frame": "camera, mm" })),
+            "frames": self.gate_stats,
+        })
     }
 
     /// Write the cloud into the open session (`laser.ply` for orbiter-recon,
@@ -1362,10 +1408,20 @@ impl Engine {
     }
 
     fn write_session_clouds(&mut self) -> std::io::Result<usize> {
+        let n = self.write_session_laser()?;
+        let Some(s) = &self.photos else { return Ok(0) };
+        let clean = self.write_scan_ply(&s.dir().join(SESSION_SCAN_PLY))?;
+        write_bytes_atomic(&s.dir().join(SESSION_SUMMARY), serde_json::to_string_pretty(&self.scan_summary(&clean))?)?;
+        self.cloud_unsaved = false;
+        Ok(n)
+    }
+
+    /// Only the raw `laser.ply` of the open session: quick enough for a
+    /// running scan's checkpoint, and all a crash needs to keep.
+    fn write_session_laser(&mut self) -> std::io::Result<usize> {
         let Some(s) = &self.photos else { return Ok(0) };
         let n = s.write_laser(&self.cloud)?.unwrap_or(0);
-        self.write_scan_ply(&s.dir().join(SESSION_SCAN_PLY))?;
-        self.cloud_unsaved = false;
+        self.laser_written = self.cloud.len();
         Ok(n)
     }
 
@@ -1373,11 +1429,12 @@ impl Engine {
     /// A failure is reported and retried at the next interval; the points
     /// stay in memory either way.
     fn checkpoint_if_due(&mut self) {
-        if !(self.scan_on && self.cloud_unsaved && self.photos.is_some()) || Instant::now() < self.checkpoint_due {
+        let new_points = self.cloud.len() != self.laser_written;
+        if !(self.scan_on && new_points && self.photos.is_some()) || Instant::now() < self.checkpoint_due {
             return;
         }
         let t0 = Instant::now();
-        let res = self.write_session_clouds();
+        let res = self.write_session_laser();
         let took = t0.elapsed();
         self.checkpoint_due = Instant::now() + CHECKPOINT_INTERVAL.max(took * CHECKPOINT_DUTY);
         if let Err(e) = res {
@@ -1391,10 +1448,13 @@ impl Engine {
     fn remove_session_clouds(&self) -> std::io::Result<()> {
         let Some(s) = &self.photos else { return Ok(()) };
         s.remove_laser()?;
-        match fs::remove_file(s.dir().join(SESSION_SCAN_PLY)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+        for name in [SESSION_SCAN_PLY, SESSION_SUMMARY] {
+            match fs::remove_file(s.dir().join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         }
+        Ok(())
     }
 
     /// No more photos in the open session; it carries on with the scan alone.
@@ -1449,6 +1509,7 @@ impl Engine {
                 }
                 // whatever the cloud holds now is not in this session yet
                 self.cloud_unsaved = !self.cloud.is_empty();
+                self.laser_written = 0;
                 let max_bytes = self.cfg.recording_max_mb << 20;
                 self.recorder = self.cfg.record_sessions.then(|| SessionRecorder::new(s.dir(), max_bytes, self.current_setup()));
                 self.photos = Some(s);
@@ -1651,6 +1712,32 @@ impl Engine {
         })
         .to_string()
     }
+}
+
+/// Where a stripe point's surface colour is read: beside the stripe, across
+/// it, where the laser does not tint it red. The stripe's direction is the
+/// longer side of its points' bounding box; the offset clears a wide stripe
+/// (12 px at 1920 px width).
+fn colour_offset(px: &[[f32; 2]], width: usize) -> (isize, isize) {
+    let span = |axis: usize| {
+        let (lo, hi) = px.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p[axis]), hi.max(p[axis])));
+        hi - lo
+    };
+    let off = ((12 * width) / 1920).max(4) as isize;
+    // a stripe running down the picture is read beside it, left and right
+    if span(1) > span(0) { (off, 0) } else { (0, off) }
+}
+
+/// The surface's colour at stripe point `(u, v)`: the mean of the two pixels
+/// `off` to either side of it (the frame's border pixel past its edge).
+fn surface_colour(f: &YuvFrame, (u, v): (usize, usize), (dx, dy): (isize, isize)) -> [u8; 3] {
+    let at = |s: isize| {
+        let x = (u as isize + s * dx).clamp(0, f.width() as isize - 1) as usize;
+        let y = (v as isize + s * dy).clamp(0, f.height() as isize - 1) as usize;
+        f.rgb_at(x, y)
+    };
+    let (a, b) = (at(-1), at(1));
+    [0, 1, 2].map(|c| ((u16::from(a[c]) + u16::from(b[c])) / 2) as u8)
 }
 
 /// Remove a photo session's `photos/` and the session directory itself when

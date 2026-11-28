@@ -350,7 +350,8 @@ pub fn calibrate_plane(cfg: &BenchCfg, surface: &BoardSurface, frames: usize, mi
         let obs = cam.observe(&|_| truth, 0.0);
         let Some(pose) = solve_corners(&cfg.board, surface, &k_est, &obs.corners) else { continue };
         if let Some(s) = stripe::on_board(&obs.laser_px, &k_est, &pose, None, surface, &vol) {
-            let n = cal.add(&s.cam_pts);
+            // each simulated view is a hold of its own
+            let n = cal.add(&s.cam_pts, i as f64 * 2.0 * crate::plane::HOLD_GAP_S);
             if cal.ready() && n != solved_at {
                 solved_at = n;
                 if let Some(fit) = cal.solve(false) {
@@ -360,9 +361,9 @@ pub fn calibrate_plane(cfg: &BenchCfg, surface: &BoardSurface, frames: usize, mi
         }
     }
     Err(format!(
-        "simulated plane calibration did not converge: {} lines, spread {:.2}, last fit {:?} mm",
+        "simulated plane calibration did not converge: {} lines, spread {:.1} mm, last fit {:?} mm",
         cal.n_lines(),
-        cal.spread(),
+        cal.spread_mm(),
         cal.last_rms
     ))
 }

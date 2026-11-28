@@ -10,6 +10,7 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 
 use crate::atomic_file::write_bytes_atomic;
+use crate::cloud_filter::CleanCfg;
 
 use crate::fusion::FusionCfg;
 use crate::gate::{ScanGateCfg, ViewGateCfg};
@@ -188,6 +189,8 @@ pub struct Config {
     pub calib_views: usize,
     pub plane_views: usize,
     pub max_cloud_points: usize,
+    /// How the exported `scan.ply` is cleaned (the raw `laser.ply` is not).
+    pub export_clean: CleanCfg,
     /// Stream every scan session's raw observations into its
     /// `recording.jsonl` (`recording::session`), to replay it offline.
     pub record_sessions: bool,
@@ -214,8 +217,9 @@ impl Default for Config {
             calib_views: 64,
             // the fewest lines before a fit is tried; the fit's own uncertainty
             // decides when it is saved (`PlaneFitCfg`)
-            plane_views: 30,
+            plane_views: 12,
             max_cloud_points: 6_000_000,
+            export_clean: CleanCfg::default(),
             record_sessions: true,
             recording_max_mb: 2048,
         }

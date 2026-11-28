@@ -1055,6 +1055,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             SessionExport.SCAN_PLY.takeIf { it in c.names },
             "laser.ply".takeIf { it in c.names },
             if (c.photos > 0) resources.getQuantityString(R.plurals.photos, c.photos, c.photos) else null,
+            "scan.json".takeIf { it in c.names },
             "session.json".takeIf { it in c.names },
             "recording.jsonl".takeIf { it in c.names },
         )

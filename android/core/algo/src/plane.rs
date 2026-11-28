@@ -45,8 +45,10 @@ impl Default for PlaneFitCfg {
 }
 
 /// How well the collected lines pin the plane down: jackknife estimates
-/// over the lines (each refit leaves one line out), so the error a line's
-/// points share, its frame's pose error, is counted once per line.
+/// over the holds (each refit leaves the lines of one hold out), so the
+/// error a hold's points share, its pose error, is counted once per hold:
+/// lines taken a moment apart share most of it, and leaving one of them
+/// out alone barely moves the fit while its near twin stays.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlaneUncertainty {
     /// One sigma of the normal's direction (degrees).
@@ -104,14 +106,14 @@ impl PointSums {
     }
 }
 
-/// The jackknife over `lines` (each a set of points) of the plane `fit`,
-/// on the points within `tol_mm` of it: `None` with fewer than three lines.
-fn jackknife(lines: &[&[V3]], fit: &PlaneFit, tol_mm: f64) -> Option<PlaneUncertainty> {
-    let per_line: Vec<PointSums> = lines
+/// The jackknife over `groups` (each a set of points) of the plane `fit`,
+/// on the points within `tol_mm` of it: `None` with fewer than three groups.
+fn jackknife(groups: &[Vec<&[V3]>], fit: &PlaneFit, tol_mm: f64) -> Option<PlaneUncertainty> {
+    let per_line: Vec<PointSums> = groups
         .iter()
-        .map(|pts| {
+        .map(|lines| {
             let mut sums = PointSums::default();
-            pts.iter().filter(|&&p| (dot(fit.n, p) - fit.d).abs() < tol_mm).for_each(|&p| sums.push(p));
+            lines.iter().flat_map(|pts| pts.iter()).filter(|&&p| (dot(fit.n, p) - fit.d).abs() < tol_mm).for_each(|&p| sums.push(p));
             sums
         })
         .filter(|sums| sums.count > 0.0)
@@ -124,7 +126,9 @@ fn jackknife(lines: &[&[V3]], fit: &PlaneFit, tol_mm: f64) -> Option<PlaneUncert
     let (n_all, centroid) = total.plane()?;
     let (mut tilt_sq, mut offset_sq, mut used) = (0.0, 0.0, 0usize);
     for (n, m) in per_line.iter().filter_map(|line| total.combined(line, -1.0).plane()) {
-        tilt_sq += dot(n, n_all).clamp(-1.0, 1.0).acos().powi(2);
+        // normals are only oriented by n.z ≤ 0, which flips for a sheet
+        // through the optical axis (n.z ≈ 0): compare directions, not signs
+        tilt_sq += dot(n, n_all).abs().min(1.0).acos().powi(2);
         // how far this plane passes from the full fit's centroid
         offset_sq += dot(n, sub(centroid, m)).powi(2);
         used += 1;
@@ -135,6 +139,10 @@ fn jackknife(lines: &[&[V3]], fit: &PlaneFit, tol_mm: f64) -> Option<PlaneUncert
     let k = (used - 1) as f64 / used as f64;
     Some(PlaneUncertainty { tilt_deg: (k * tilt_sq).sqrt().to_degrees(), offset_mm: (k * offset_sq).sqrt() })
 }
+
+/// Lines taken less than this far apart (seconds) belong to one hold, and
+/// share its pose error.
+pub const HOLD_GAP_S: f64 = 1.0;
 
 /// Small, fast, seedable PRNG (xorshift64*) for RANSAC sampling.
 #[derive(Clone, Debug)]
@@ -222,7 +230,14 @@ pub struct PlaneCalibrator {
     pub line_min_pts: usize,
     pub dup_angle_deg: f64,
     pub dup_offset_mm: f64,
+    /// Least spread of the points across the lines (mm, the cloud's second
+    /// principal standard deviation) before a fit is tried.
+    pub min_spread_mm: f64,
     lines: Vec<(V3, V3)>,
+    /// The hold each line was taken in (lines less than [`HOLD_GAP_S`]
+    /// apart share one), and when the last line was taken.
+    line_hold: Vec<usize>,
+    last_line_s: Option<f64>,
     pts: Vec<V3>,
     /// Where each line's points end in `pts`.
     line_ends: Vec<usize>,
@@ -246,7 +261,10 @@ impl PlaneCalibrator {
             line_min_pts: 8,
             dup_angle_deg: 4.0,
             dup_offset_mm: 8.0,
+            min_spread_mm: 10.0,
             lines: Vec::new(),
+            line_hold: Vec::new(),
+            last_line_s: None,
             pts: Vec::new(),
             line_ends: Vec::new(),
             sum: [0.0; 3],
@@ -258,9 +276,9 @@ impl PlaneCalibrator {
         }
     }
 
-    /// Add one frame's laser-on-board points. Returns the number of distinct
-    /// lines held.
-    pub fn add(&mut self, cam_pts: &[V3]) -> usize {
+    /// Add one frame's laser-on-board points, taken at `t_s` (seconds, any
+    /// monotonic clock). Returns the number of distinct lines held.
+    pub fn add(&mut self, cam_pts: &[V3], t_s: f64) -> usize {
         if cam_pts.len() < self.line_min_pts {
             return self.lines.len();
         }
@@ -279,6 +297,13 @@ impl PlaneCalibrator {
                 return self.lines.len();
             }
         }
+        let hold = match (self.last_line_s, self.line_hold.last()) {
+            (Some(last), Some(&h)) if (t_s - last).abs() < HOLD_GAP_S => h,
+            (_, Some(&h)) => h + 1,
+            _ => 0,
+        };
+        self.line_hold.push(hold);
+        self.last_line_s = Some(t_s);
         self.lines.push((dir, cen));
         for &p in cam_pts {
             self.sum = add(self.sum, p);
@@ -295,6 +320,8 @@ impl PlaneCalibrator {
 
     pub fn reset(&mut self) {
         self.lines.clear();
+        self.line_hold.clear();
+        self.last_line_s = None;
         self.pts.clear();
         self.line_ends.clear();
         self.sum = [0.0; 3];
@@ -312,9 +339,12 @@ impl PlaneCalibrator {
         self.pts.len()
     }
 
-    /// Ratio of the 2nd to 1st singular value of the collected cloud: ~0 when
-    /// every line is parallel (degenerate), higher = real 2-D coverage.
-    pub fn spread(&self) -> f64 {
+    /// How far the collected points spread across the lines: the standard
+    /// deviation (mm) along the cloud's second principal axis. ~0 when every
+    /// line lies on one line (degenerate); a hand moving the phone 5 cm up
+    /// and down between holds gives some 15 mm. Unlike a ratio of singular
+    /// values it does not shrink when a wider view makes the lines longer.
+    pub fn spread_mm(&self) -> f64 {
         let n = self.pts.len() as f64;
         if n < 3.0 {
             return 0.0;
@@ -327,17 +357,23 @@ impl PlaneCalibrator {
             }
         }
         let (vals, _) = sym3_eigen(&s);
-        if vals[0] > 1e-9 { (vals[1].max(0.0) / vals[0]).sqrt() } else { 0.0 }
+        (vals[1].max(0.0) / n).sqrt()
+    }
+
+    /// Distinct holds so far.
+    pub fn n_holds(&self) -> usize {
+        self.line_hold.last().map_or(0, |h| h + 1)
     }
 
     /// Enough lines with real 2-D coverage; fit quality is gated in `solve`.
     pub fn ready(&self) -> bool {
-        self.n_lines() >= self.min_lines && self.spread() >= 0.2
+        self.n_lines() >= self.min_lines && self.spread_mm() >= self.min_spread_mm
     }
 
-    /// Fit + validate. `force` accepts the best fit even when it fails the
-    /// quality gate ([`PlaneFitCfg`]: inlier RMS, inlier share, and how well
-    /// the lines pin the plane down).
+    /// Fit + validate. `force` saves a fit the lines do not pin down well
+    /// enough yet, but never one that is not a plane: its inlier RMS and
+    /// share must pass ([`PlaneFitCfg`]) and its lines must spread at least
+    /// half of [`Self::min_spread_mm`].
     pub fn solve(&mut self, force: bool) -> Option<PlaneFit> {
         if self.n_lines() < 3 {
             return None;
@@ -356,26 +392,29 @@ impl PlaneCalibrator {
         let fit = fit_plane_ransac(&sample, self.fit.ransac_tol_mm, 250, &mut self.rng)?;
         self.last_rms = Some(fit.rms_mm);
         self.last_inlier_frac = Some(fit.inliers as f64 / sample.len() as f64);
+        let mut groups: Vec<Vec<&[V3]>> = vec![Vec::new(); self.n_holds()];
         let mut start = 0;
-        let lines: Vec<&[V3]> = self
-            .line_ends
-            .iter()
-            .map(|&end| {
-                let line = &self.pts[start..end];
-                start = end;
-                line
-            })
-            .collect();
-        self.last_uncertainty = jackknife(&lines, &fit, self.fit.ransac_tol_mm);
-        if !force && !self.acceptable(&fit, sample.len()) {
-            return None;
+        for (&end, &hold) in self.line_ends.iter().zip(&self.line_hold) {
+            groups[hold].push(&self.pts[start..end]);
+            start = end;
         }
-        Some(fit)
+        self.last_uncertainty = jackknife(&groups, &fit, self.fit.ransac_tol_mm);
+        let accepted = if force {
+            self.is_plane(&fit, sample.len()) && self.spread_mm() >= 0.5 * self.min_spread_mm
+        } else {
+            self.acceptable(&fit, sample.len())
+        };
+        accepted.then_some(fit)
     }
 
     /// The fit passes the quality gate.
     pub fn acceptable(&self, fit: &PlaneFit, n_points: usize) -> bool {
-        fit.rms_mm <= self.fit.max_rms_mm && (fit.inliers as f64) >= self.fit.min_inlier_frac * n_points as f64 && self.pinned_down()
+        self.is_plane(fit, n_points) && self.pinned_down()
+    }
+
+    /// The points lie on a plane: inlier RMS and share pass.
+    fn is_plane(&self, fit: &PlaneFit, n_points: usize) -> bool {
+        fit.rms_mm <= self.fit.max_rms_mm && (fit.inliers as f64) >= self.fit.min_inlier_frac * n_points as f64
     }
 
     /// The last fit's lines pin the plane down well enough.
@@ -428,13 +467,13 @@ mod tests {
         let mut rng = Rng::new(3);
         let mut cal = PlaneCalibrator::new(5);
         let line = plane_line(n, -160.0, [1.0, 0.0, 0.2], 0.0, &mut rng);
-        assert_eq!(cal.add(&line), 1);
-        assert_eq!(cal.add(&line), 1, "duplicate orientation must not count");
+        assert_eq!(cal.add(&line, 0.0), 1);
+        assert_eq!(cal.add(&line, 0.1), 1, "duplicate orientation must not count");
         for k in 1..6 {
-            cal.add(&plane_line(n, -160.0, [1.0, k as f64 * 0.5, 0.2], k as f64 * 20.0, &mut rng));
+            cal.add(&plane_line(n, -160.0, [1.0, k as f64 * 0.5, 0.2], k as f64 * 20.0, &mut rng), 10.0 * k as f64);
         }
         assert!(cal.n_lines() >= 5);
-        assert!(cal.spread() > 0.2, "spread {}", cal.spread());
+        assert!(cal.spread_mm() > cal.min_spread_mm, "spread {}", cal.spread_mm());
         assert!(cal.ready());
         let fit = cal.solve(false).unwrap();
         assert!(dot(fit.n, n).abs() > 0.999);
@@ -452,7 +491,7 @@ mod tests {
                 let g: f64 = (0..4).map(|_| rng.below(1_000_000) as f64 / 1e6 - 0.5).sum::<f64>() * (3.0f64).sqrt();
                 *p = add(*p, scale(n, g * sigma));
             }
-            cal.add(&line);
+            cal.add(&line, 10.0 * k as f64);
         }
         for i in 0..outliers {
             let f = i as f64;
@@ -474,7 +513,8 @@ mod tests {
             PlaneFitCfg { ransac_tol_mm: 3.0, max_rms_mm: 6.0, min_inlier_frac: 0.4, max_tilt_sigma_deg: 0.0, max_offset_sigma_mm: 0.0 };
         noisy.fit = old;
         assert!(noisy.solve(false).is_some(), "the old thresholds accepted it");
-        assert!(noisy_calibrator(2.0, 0).solve(true).is_some(), "force still saves");
+        // force saves a loose plane, never one its points do not lie on
+        assert!(noisy_calibrator(2.0, 0).solve(true).is_none(), "force saved a noisy fit");
 
         // half the points off the plane
         let mut cal = noisy_calibrator(0.3, 480);
@@ -495,7 +535,7 @@ mod tests {
                 .into_iter()
                 .map(|p| add(p, scale(n, shift)))
                 .collect();
-            cal.add(&line);
+            cal.add(&line, 10.0 * k as f64);
         }
         cal
     }
@@ -504,7 +544,7 @@ mod tests {
     fn a_low_rms_from_a_few_close_lines_does_not_pin_the_plane_down() {
         // ten lines within 4 cm: every point lies on a plane, the tilt is loose
         let mut close = lines_with_pose_error(10, 4.0, 0.6);
-        assert!(close.ready(), "spread {}", close.spread());
+        assert!(close.ready(), "spread {}", close.spread_mm());
         assert!(close.solve(false).is_none());
         assert!(close.last_rms.unwrap() < PlaneFitCfg::default().max_rms_mm);
         let u = close.last_uncertainty.unwrap();
@@ -517,6 +557,52 @@ mod tests {
         let u = wide.last_uncertainty.unwrap();
         let cfg = PlaneFitCfg::default();
         assert!(u.tilt_deg < cfg.max_tilt_sigma_deg && u.offset_mm < cfg.max_offset_sigma_mm, "{u:?}");
+    }
+
+    #[test]
+    fn lines_taken_in_one_hold_count_once() {
+        // twelve holds, each giving three slightly different lines a moment
+        // apart that share the hold's pose error
+        let n = normalize([0.8, -0.2, -0.5]).unwrap();
+        let build = |gap_s: f64| {
+            let mut rng = Rng::new(9);
+            let mut cal = PlaneCalibrator::new(3);
+            for hold in 0..12 {
+                let shift = (rng.below(1000) as f64 / 1000.0 - 0.5) * 1.2;
+                for twin in 0..3 {
+                    let line: Vec<V3> =
+                        plane_line(n, -160.0, [1.0, 0.1 * twin as f64, 0.2], hold as f64 * 12.0 + twin as f64 * 9.0, &mut rng)
+                            .into_iter()
+                            .map(|p| add(p, scale(n, shift)))
+                            .collect();
+                    cal.add(&line, hold as f64 * 10.0 + twin as f64 * gap_s);
+                }
+            }
+            cal.solve(true);
+            cal
+        };
+        let held = build(0.2);
+        assert_eq!(held.n_holds(), 12);
+        let as_if_independent = build(3.0);
+        assert_eq!(as_if_independent.n_holds(), 36);
+        let (u_held, u_ind) = (held.last_uncertainty.unwrap(), as_if_independent.last_uncertainty.unwrap());
+        // leaving one twin out hid the shared error: about sqrt(3) too small
+        assert!(u_held.tilt_deg > 1.4 * u_ind.tilt_deg, "{u_held:?} vs {u_ind:?}");
+    }
+
+    #[test]
+    fn a_sheet_through_the_optical_axis_has_a_sound_uncertainty() {
+        // n.z = 0: leave-one-out normals may come out with either sign
+        let n = normalize([1.0, 0.0, 0.0]).unwrap();
+        let mut rng = Rng::new(21);
+        let mut cal = PlaneCalibrator::new(3);
+        for k in 0..20 {
+            let line = plane_line(n, 60.0, [0.0, 0.3 * (k % 4) as f64, 1.0], k as f64 * 8.0 - 80.0, &mut rng);
+            cal.add(&line, 10.0 * k as f64);
+        }
+        cal.solve(true).unwrap();
+        let u = cal.last_uncertainty.unwrap();
+        assert!(u.tilt_deg < 0.1, "{u:?}");
     }
 
     #[test]

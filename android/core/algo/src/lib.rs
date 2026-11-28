@@ -14,6 +14,7 @@ pub mod bench;
 pub mod board_surface;
 pub mod calib_coverage;
 pub mod cloud;
+pub mod cloud_filter;
 pub mod config;
 pub mod focus;
 pub mod fusion;
