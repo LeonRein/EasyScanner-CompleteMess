@@ -5,7 +5,9 @@ import android.net.Uri
 import com.rawmechatronics.easyscanner.FrameResult.Calib
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.FrameResult.Photo
+import com.rawmechatronics.easyscanner.FrameResult.PlaneAdvice
 import com.rawmechatronics.easyscanner.FrameResult.ScanStop
+import java.text.DecimalFormat
 
 /** The lens as the camera reports it. */
 data class LensState(
@@ -45,7 +47,6 @@ data class GuidedScreen(
     /** A scan session is open (started, maybe paused). */
     val sessionOpen: Boolean,
     /** The laser-plane calibration's own account of its last line or fit. */
-    val planeMessage: String?,
     /** The camera calibration's own account, when it stopped for a reason the user did not give. */
     val calibStopped: String?,
     /** The board shape's fits disagree and it is being measured again. */
@@ -273,8 +274,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             instruction = ctx.getString(if (started) R.string.instr_laser_running else R.string.instr_laser),
             help = ctx.getString(R.string.help_laser),
             progress = countProgress(lines, s.f(H.PLANE_TARGET), R.string.laser_progress),
-            // the plane calibration's own account of why a fit is not saved yet
-            notice = s.planeMessage?.takeIf { s.planeActive }?.let { planeAdvice(it) }?.let { Notice(it, Notice.Level.INFO) },
+            // what to change, once a fit over the lines so far was not saved
+            notice = planeAdvice(s.f(H.PLANE_ADVICE).toInt())?.let { Notice(it, Notice.Level.INFO) },
             primary = PanelAction(
                 ctx.getString(
                     when {
@@ -291,15 +292,11 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         )
     }
 
-    /**
-     * The laser calibration's account (engine.rs) in the user's words: only
-     * what asks for something; the line count is in the progress already.
-     */
-    private fun planeAdvice(msg: String): String? = when {
-        msg.startsWith("laser lines: ") || msg.startsWith("SAVED") -> null
-        "inliers" in msg -> ctx.getString(R.string.laser_not_flat)
-        "higher and lower" in msg || "height and tilt" in msg -> ctx.getString(R.string.laser_need_tilt)
-        else -> msg.replaceFirstChar { it.uppercase() }
+    /** The laser calibration's advice ([H.PLANE_ADVICE]) in the user's words. */
+    private fun planeAdvice(advice: Int): String? = when (advice) {
+        PlaneAdvice.NEED_TILT -> ctx.getString(R.string.laser_need_tilt)
+        PlaneAdvice.NOT_FLAT -> ctx.getString(R.string.laser_not_flat)
+        else -> null
     }
 
     private fun scan(s: GuidedScreen): PanelContent {
@@ -389,7 +386,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
 
     private fun boardName(board: AppSettings.Board) =
         AppSettings.BOARD_PRESETS.firstOrNull { it.board == board }?.label
-            ?: ctx.getString(R.string.board_custom, board.squaresX, board.squaresY, "%.4g".format(board.squareMm).trimEnd('0').trimEnd('.'))
+            ?: ctx.getString(R.string.board_custom, board.squaresX, board.squaresY, DecimalFormat("0.##").format(board.squareMm))
 
     companion object {
         /** The steps the step list and the step bar show, in order. */

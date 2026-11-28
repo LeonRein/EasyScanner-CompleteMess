@@ -41,7 +41,7 @@ use serde::Deserialize;
 
 use crate::board::{BoardTracker, PoseResult, corner_bbox, distance};
 use crate::calib::{CalibState, Calibration, Capture, LiveCalibrator, Outcome, Start};
-use crate::frame_out::{FrameOut, ev, h, laser_state, layer, photo_state, scan_stop};
+use crate::frame_out::{FrameOut, ev, h, laser_state, layer, photo_state, plane_advice, scan_stop};
 use crate::session_calib::{SessionCalibration, SessionPlane};
 use crate::surface::{Settled, SurfaceTracker};
 
@@ -398,11 +398,15 @@ impl Engine {
         }
         self.next_calibration += 1;
         let k_before = self.k_base;
+        // the plane is replaced below even when the model stays: the scan
+        // measured through the old one ends either way
+        self.end_scan("saved calibration adopted");
         self.session_k = Some(calibration);
         self.reload_calibrations(false);
         if !self.k_base.same_model(&k_before) {
             self.camera_model_changed("saved calibration adopted");
         }
+        self.events |= ev::CALIBRATION_ADOPTED;
         let serial = self.next_calibration - 1;
         self.plane = config::load_plane(&self.dir, &self.cfg.camera.id)
             .filter(|p| p.fits(&file.intrinsics()))
@@ -415,15 +419,19 @@ impl Engine {
     /// End the scan and its session: the setup the cloud was measured
     /// through changed (`why`). Whatever the cloud holds is in the old
     /// setup's frame: it goes into the session's files, if one is open,
-    /// and never into a later scan.
+    /// and never into a later scan. The reason says which of the two
+    /// happened to the points.
     fn end_scan(&mut self, why: &str) {
-        if self.scan_on || self.photos.is_some() {
-            self.scan_stop = scan_stop::SETUP_CHANGED;
+        let session = self.photos.is_some();
+        let had_points = self.scan_on || !self.cloud.is_empty();
+        self.scan_on = false;
+        // closing the session clears its reason: the one set below is this end's
+        self.close_photos(why);
+        if session || had_points {
+            self.scan_stop = if session { scan_stop::SETUP_CHANGED } else { scan_stop::SETUP_DISCARDED };
             self.msgs.scan = format!("scan ended: {why}");
             self.events |= ev::MESSAGES;
         }
-        self.scan_on = false;
-        self.close_photos(why);
         self.cloud.clear();
         self.preview.clear();
         self.cloud_unsaved = false;
@@ -900,9 +908,10 @@ impl Engine {
         if moved {
             // the board was laid down anew: the cloud so far is in the old
             // placement's frame, and the laser lines were met on the old shape
-            let scanning = self.scan_on || self.photos.is_some();
+            let session = self.photos.is_some();
             self.end_scan("board moved");
-            if scanning {
+            // its points went into the session's files; without one, end_scan's reason says they were dropped
+            if session {
                 self.scan_stop = scan_stop::BOARD_MOVED;
             }
             self.board_shape_changed();
@@ -917,12 +926,35 @@ impl Engine {
         self.events |= ev::MESSAGES;
     }
 
+    /// The last plane fit's lines do not lie on one plane: something other
+    /// than the empty board was in the stripe.
+    fn plane_fit_scattered(&self) -> bool {
+        let (cal, cfg) = (&self.plane_cal, &self.cfg.plane_fit);
+        let rms = cal.last_rms.unwrap_or(f64::NAN);
+        let inliers = cal.last_inlier_frac.unwrap_or(f64::NAN);
+        !(rms <= cfg.max_rms_mm && inliers >= cfg.min_inlier_frac)
+    }
+
+    /// What the user should change while the laser plane calibration runs
+    /// (`h::PLANE_ADVICE`): only a fit that was tried over the lines so far
+    /// and not saved has advice.
+    fn plane_advice(&self) -> f64 {
+        let n_lines = self.plane_cal.n_lines();
+        if !self.plane_active || n_lines == 0 || n_lines != self.plane_solved_at {
+            plane_advice::NONE
+        } else if self.plane_fit_scattered() {
+            plane_advice::NOT_FLAT
+        } else {
+            plane_advice::NEED_TILT
+        }
+    }
+
     /// Why the plane fit over `n_lines` lines is not saved yet, and what to do.
     fn plane_not_yet(&self, n_lines: usize) -> String {
         let (cal, cfg) = (&self.plane_cal, &self.cfg.plane_fit);
         let rms = cal.last_rms.unwrap_or(f64::NAN);
         let inliers = cal.last_inlier_frac.unwrap_or(f64::NAN);
-        if !(rms <= cfg.max_rms_mm && inliers >= cfg.min_inlier_frac) {
+        if self.plane_fit_scattered() {
             return format!(
                 "{n_lines} lines — fit {rms:.1}mm, {:.0}% inliers (need ≤ {:.1}mm, ≥ {:.0}%): is the board empty? Vary the tilt, or force the fit",
                 100.0 * inliers,
@@ -1004,6 +1036,7 @@ impl Engine {
         roi_frac: f64,
     ) {
         let (plane_ok, k_ok, n_markers) = (self.usable_plane().is_some(), self.k_ok(), self.tracker.n_markers());
+        let plane_advice = self.plane_advice();
         let o = &mut self.out;
         o.set(h::FRAME_W, self.last_wh.0 as f64);
         o.set(h::FRAME_H, self.last_wh.1 as f64);
@@ -1058,6 +1091,7 @@ impl Engine {
         o.set(h::VIEW_SPEED, self.image_speed.unwrap_or(f64::NAN));
         o.set(h::VIEW_SPEED_MAX, self.cfg.view_gate.max_image_speed_px_s);
         o.set(h::PLANE_ACTIVE, self.plane_active as u8 as f64);
+        o.set(h::PLANE_ADVICE, plane_advice);
         o.set(h::PLANE_LINES, self.plane_cal.n_lines() as f64);
         o.set(h::PLANE_TARGET, self.plane_cal.min_lines as f64);
         o.set(h::PLANE_SPREAD, self.plane_cal.spread());
@@ -1135,6 +1169,12 @@ impl Engine {
                 self.out.segments(layer::LASER_FIT, &[seg]);
             }
         }
+    }
+
+    /// The scan's cloud, for tests that need points without rendering an object.
+    #[cfg(test)]
+    pub(crate) fn cloud_mut(&mut self) -> &mut PointCloud {
+        &mut self.cloud
     }
 
     pub fn command(&mut self, code: i32, arg: &str) -> String {

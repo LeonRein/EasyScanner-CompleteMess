@@ -121,7 +121,9 @@ pub mod h {
     /// While scanning: the median distance (mm) of the stripe on the board
     /// from the saved laser plane, over the recent frames; NaN until known.
     pub const PLANE_CHECK_MM: usize = 76;
-    pub const LEN: usize = 77;
+    /// While the laser plane calibration runs: what to change, a `plane_advice` value.
+    pub const PLANE_ADVICE: usize = 77;
+    pub const LEN: usize = 78;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -131,6 +133,9 @@ pub mod ev {
     pub const PLANE_SAVED: u32 = 4;
     /// take a photo keyframe now (the app requests a still)
     pub const PHOTO_DUE: u32 = 8;
+    /// a saved calibration became this session's (`cmd::ADOPT_SAVED`):
+    /// like `INTRINSICS_SAVED`, what was measured through the old one is redone
+    pub const CALIBRATION_ADOPTED: u32 = 16;
 }
 
 /// Values of `h::LASER_STATE`.
@@ -152,8 +157,21 @@ pub mod scan_stop {
     /// The stripe on the board left the saved laser plane: the laser moved.
     pub const LASER_MOVED: f64 = 3.0;
     /// The board, camera, lens focus, camera calibration or laser plane
-    /// changed: the cloud so far was measured through the old setup.
+    /// changed: the cloud so far was measured through the old setup, and
+    /// went into the session's files.
     pub const SETUP_CHANGED: f64 = 4.0;
+    /// As `SETUP_CHANGED`, with no session open: the points were dropped.
+    pub const SETUP_DISCARDED: f64 = 5.0;
+}
+
+/// Values of `h::PLANE_ADVICE`.
+pub mod plane_advice {
+    /// Collecting, or nothing tried yet.
+    pub const NONE: f64 = 0.0;
+    /// The last fit was too uncertain: the lines need more height and tilt between them.
+    pub const NEED_TILT: f64 = 1.0;
+    /// The lines do not lie on one plane: something other than the empty board is in the stripe.
+    pub const NOT_FLAT: f64 = 2.0;
 }
 
 /// Values of `h::PHOTO_STATE`.

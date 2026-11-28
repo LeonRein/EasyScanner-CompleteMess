@@ -96,6 +96,7 @@
     <string name="instr_focus_fixed">This camera has no adjustable focus: nothing to lock.</string>
     <string name="scan_laser_moved_notice">The laser line left its calibration. If the laser moved, calibrate it again: that ends and saves this scan.</string>
     <string name="act_calibrate_laser">Calibrate the laser again</string>
+    <string name="scan_stopped_setup_discarded">The scan ended: the board, camera, focus or a calibration changed. Its points were measured with the old setup and were discarded; start a new scan.</string>
     <string name="scan_stopped_setup_changed">The scan ended: the board, camera, focus or a calibration changed. Its points were saved with the session; start a new scan.</string>
     <string name="camera_failed">The camera stopped (%1$s). It is opened again as soon as it is available.</string>
     <string name="act_adopt_saved">Use the saved calibration</string>

@@ -90,7 +90,6 @@ abstract class PanelLayoutTest(
         planeActive = false,
         scanOn = false,
         sessionOpen = false,
-        planeMessage = null,
         calibStopped = null,
         result = SavedResult(""),
     )
@@ -163,7 +162,17 @@ abstract class PanelLayoutTest(
     fun laserRunning() = check(
         "laser-running",
         screen(Step.LASER, ready.copy(planeReady = false), frame(*board, H.PLANE_LINES to 5f, H.PLANE_TARGET to 12f))
-            .copy(planeActive = true, planeMessage = "5 lines — change the phone's height and tilt between holds"),
+            .copy(planeActive = true),
+    )
+
+    @Test
+    fun laserNeedsMoreTilt() = check(
+        "laser-need-tilt",
+        screen(
+            Step.LASER,
+            ready.copy(planeReady = false),
+            frame(*board, H.PLANE_LINES to 12f, H.PLANE_TARGET to 12f, H.PLANE_ADVICE to FrameResult.PlaneAdvice.NEED_TILT.toFloat()),
+        ).copy(planeActive = true),
     )
 
     @Test

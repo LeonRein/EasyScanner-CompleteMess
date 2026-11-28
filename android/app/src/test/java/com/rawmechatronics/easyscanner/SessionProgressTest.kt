@@ -120,4 +120,24 @@ class SessionProgressTest {
         assertFalse(p.readiness(held.copy(calibrated = false)).calibrated)
         assertFalse(p.readiness(held.copy(planeUsable = false)).planeReady)
     }
+
+    @Test
+    fun calibratingAgainMeasuresTheShapeAgainBeforeTheFlowGoesOn() {
+        // the production path: the old calibration holds until the new solve replaces it
+        val p = SessionProgress()
+        p.confirmBoard("8x8-45")
+        p.confirmFocus(FocusLock(2.9f, 260f))
+        val w = Wizard()
+        assertEquals(Step.SCAN, stepOf(p, held, w))
+        assertTrue(w.open(Step.CALIBRATE, p.readiness(held)))
+        assertEquals(Step.CALIBRATE, stepOf(p, held, w))
+        // INTRINSICS_SAVED: a new calibration; the core doubts the shape and drops the plane fitted through the old one
+        p.newCalibration()
+        val solved = held.copy(shapeMeasured = false, planeUsable = false)
+        w.completed(p.readiness(solved))
+        assertEquals(Step.CALIBRATE, w.step)
+        assertEquals(Step.CALIBRATE, stepOf(p, solved, w))
+        // the shape re-measured through the new calibration: on to the laser
+        assertEquals(Step.LASER, stepOf(p, solved.copy(shapeMeasured = true), w))
+    }
 }
