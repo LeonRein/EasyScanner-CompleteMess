@@ -80,7 +80,15 @@ pub(super) struct PhoneCamera {
     /// The board as it lies on the table.
     pub surface: BoardSurface,
     renderer: Renderer,
+    /// The true camera's rays at every [`GRID`]-th pixel, a row longer and
+    /// a column wider than the frame so every pixel lies inside a cell.
+    rays: Vec<[f64; 3]>,
+    grid_w: usize,
 }
+
+/// Pixels between the points the board is traced at; the board's image
+/// coordinates are smooth, so the pixels between are interpolated.
+const GRID: usize = 4;
 
 /// The blur levels the depths are interpolated between (Gaussian σ, px).
 const SIGMAS: [f64; 9] = [0.8, 1.2, 1.7, 2.4, 3.2, 4.2, 5.5, 7.0, 9.0];
@@ -89,7 +97,9 @@ const EXPOSURE_SAMPLES: usize = 3;
 
 impl PhoneCamera {
     pub fn new(spec: BoardSpec, k: Intrinsics, lens: Lens, exposure_s: f64, light: Light, surface: BoardSurface) -> PhoneCamera {
-        PhoneCamera { k, lens, exposure_s, light, surface, renderer: Renderer::for_board(spec) }
+        let (grid_w, grid_h) = (k.width as usize / GRID + 2, k.height as usize / GRID + 2);
+        let rays = (0..grid_h).flat_map(|r| (0..grid_w).map(move |c| k.ray((c * GRID) as f64, (r * GRID) as f64))).collect();
+        PhoneCamera { k, lens, exposure_s, light, surface, renderer: Renderer::for_board(spec), rays, grid_w }
     }
 
     /// The frame whose exposure is centred on `t` (s), the phone at
@@ -112,7 +122,19 @@ impl PhoneCamera {
         }
         let mean: Vec<f32> = sum.iter().map(|v| v / EXPOSURE_SAMPLES as f32).collect();
         let src = Mat::new_rows_cols_with_data(h as i32, w as i32, &mean).unwrap().try_clone().unwrap();
-        let levels: Vec<Vec<f32>> = SIGMAS
+        // each pixel's blur: a uniform disc of diameter b has σ = b / 4, on top of the lens's own
+        let blur: Vec<(usize, f64)> = depth
+            .iter()
+            .map(|&z| {
+                let sigma =
+                    if z.is_finite() { (SIGMAS[0].powi(2) + (self.lens.blur_px(self.k.fx, z) / 4.0).powi(2)).sqrt() } else { SIGMAS[0] };
+                let i = SIGMAS.iter().rposition(|&s| s <= sigma).unwrap_or(0).min(SIGMAS.len() - 2);
+                (i, ((sigma - SIGMAS[i]) / (SIGMAS[i + 1] - SIGMAS[i])).clamp(0.0, 1.0))
+            })
+            .collect();
+        // only the levels some pixel needs
+        let top = blur.iter().map(|&(i, _)| i + 1).max().unwrap_or(1);
+        let levels: Vec<Vec<f32>> = SIGMAS[..=top]
             .iter()
             .map(|&sg| {
                 let mut b = Mat::default();
@@ -128,11 +150,7 @@ impl PhoneCamera {
         for row in 0..h {
             for col in 0..w {
                 let j = row * w + col;
-                let z = depth[j];
-                // a uniform disc of diameter b has σ = b / 4, on top of the lens's own
-                let sigma = if z.is_finite() { (SIGMAS[0].powi(2) + (self.lens.blur_px(self.k.fx, z) / 4.0).powi(2)).sqrt() } else { SIGMAS[0] };
-                let i = SIGMAS.iter().rposition(|&s| s <= sigma).unwrap_or(0).min(SIGMAS.len() - 2);
-                let u = ((sigma - SIGMAS[i]) / (SIGMAS[i + 1] - SIGMAS[i])).clamp(0.0, 1.0);
+                let (i, u) = blur[j];
                 let g = f64::from(levels[i][j]) * (1.0 - u) + f64::from(levels[i + 1][j]) * u;
                 // the board image is 0 (black) to 255 (white)
                 let (dx, dy) = (col as f64 - cx, row as f64 - cy);
@@ -148,33 +166,62 @@ impl PhoneCamera {
     /// The board's image at `pose` through the true camera model (its
     /// rays, so the lens's distortion), and with `depth`, each pixel's
     /// depth along the optical axis (mm; infinite off the board).
+    ///
+    /// The board is traced at the [`GRID`] points and interpolated between
+    /// them: the board coordinates a pixel sees change smoothly, so this
+    /// differs from tracing every pixel by far less than the corner
+    /// detector's precision.
     fn sample(&self, pose: &Pose, depth: bool) -> (Mat, Option<Vec<f64>>) {
         let (w, h) = (self.k.width as usize, self.k.height as usize);
         let s = f64::from(BOARD_PX) / self.renderer.spec.width_mm();
+        // board pixel (x, y) and depth at each grid point; NaN where the ray misses
+        let traced: Vec<[f64; 3]> = self
+            .rays
+            .iter()
+            .map(|&ray| match self.surface.intersect(pose, ray) {
+                Some((cam, b)) => [b[0] * s, b[1] * s, cam[2]],
+                None => [f64::NAN; 3],
+            })
+            .collect();
         let mut map_x = Mat::new_rows_cols_with_default(h as i32, w as i32, core::CV_32FC1, Scalar::all(-1.0)).unwrap();
         let mut map_y = map_x.clone();
         let mut z = depth.then(|| vec![f64::INFINITY; w * h]);
         {
             let mx = map_x.data_typed_mut::<f32>().unwrap();
             let my = map_y.data_typed_mut::<f32>().unwrap();
+            let gw = self.grid_w;
             for row in 0..h {
+                let (gr, fy) = (row / GRID, (row % GRID) as f64 / GRID as f64);
                 for col in 0..w {
-                    let ray = self.k.ray(col as f64, row as f64);
-                    if let Some((cam, b)) = self.surface.intersect(pose, ray) {
-                        let j = row * w + col;
-                        mx[j] = (b[0] * s) as f32;
-                        my[j] = (b[1] * s) as f32;
-                        if let Some(z) = z.as_mut() {
-                            z[j] = cam[2];
-                        }
+                    let (gc, fx) = (col / GRID, (col % GRID) as f64 / GRID as f64);
+                    let i = gr * gw + gc;
+                    let (a, b, c, d) = (traced[i], traced[i + 1], traced[i + gw], traced[i + gw + 1]);
+                    let lerp = |k: usize| (a[k] * (1.0 - fx) + b[k] * fx) * (1.0 - fy) + (c[k] * (1.0 - fx) + d[k] * fx) * fy;
+                    let depth_here = lerp(2);
+                    if depth_here.is_nan() {
+                        continue;
+                    }
+                    let j = row * w + col;
+                    mx[j] = lerp(0) as f32;
+                    my[j] = lerp(1) as f32;
+                    if let Some(z) = z.as_mut() {
+                        z[j] = depth_here;
                     }
                 }
             }
         }
         let mut img = Mat::default();
         // off the board: the table, a mid grey
-        imgproc::remap(&self.renderer.board_img, &mut img, &map_x, &map_y, imgproc::INTER_LINEAR, core::BORDER_CONSTANT, Scalar::all(140.0))
-            .unwrap();
+        imgproc::remap(
+            &self.renderer.board_img,
+            &mut img,
+            &map_x,
+            &map_y,
+            imgproc::INTER_LINEAR,
+            core::BORDER_CONSTANT,
+            Scalar::all(140.0),
+        )
+        .unwrap();
         (img, z)
     }
 }

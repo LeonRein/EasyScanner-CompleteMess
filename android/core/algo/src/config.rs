@@ -185,7 +185,6 @@ pub struct Config {
     pub fusion: FusionCfg,
     /// Measuring the board's shape.
     pub board_surface: SurfaceCfg,
-    pub calib_views: usize,
     pub plane_views: usize,
     pub max_cloud_points: usize,
     /// Stream every scan session's raw observations into its
@@ -214,7 +213,6 @@ impl Default for Config {
             plane_check: PlaneCheckCfg::default(),
             fusion: FusionCfg::default(),
             board_surface: SurfaceCfg::default(),
-            calib_views: 64,
             // the fewest lines before a fit is tried; the fit's own uncertainty
             // decides when it is saved (`PlaneFitCfg`)
             plane_views: 30,
@@ -426,7 +424,6 @@ mod tests {
         assert_eq!(cfg.board.squares_x, 10);
         assert_eq!(cfg.board.squares_y, 8);
         assert_eq!(cfg.laser.laser_color(), LaserColor::Green);
-        assert_eq!(cfg.calib_views, 64);
         assert_eq!(cfg.scan_gate, ScanGateCfg::default());
         let cfg: Config = serde_json::from_str(r#"{"scan_gate":{"max_speed_mm_s":60},"plane_fit":{"max_rms_mm":0.8}}"#).unwrap();
         assert_eq!(cfg.scan_gate.max_speed_mm_s, 60.0);

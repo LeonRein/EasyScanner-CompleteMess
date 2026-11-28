@@ -51,7 +51,8 @@ pub fn align(pose: &Pose, k: &Intrinsics, target: &Target, half_mm: f64, target_
     let range_mm = norm(aim_cam);
     let reference = target_range_mm.unwrap_or(range_mm).max(1.0);
     let aim_px = k.project(aim_cam);
-    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(sx, sy)| k.project(pose.to_cam([ax + sx * half_mm, ay + sy * half_mm, 0.0])));
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(sx, sy)| k.project(pose.to_cam([ax + sx * half_mm, ay + sy * half_mm, 0.0])));
     let patch_px = corners.iter().all(Option::is_some).then(|| corners.map(|c| c.unwrap_or_default()));
     let f = 0.5 * (k.fx + k.fy);
     let ring_px = f * half_mm / reference;

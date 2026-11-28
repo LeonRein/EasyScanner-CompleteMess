@@ -27,7 +27,6 @@ data class AppSettings(
     val laserWithoutBoard: Boolean,
     val volumeHeightMm: Double,
     val volumeMarginMm: Double,
-    val calibViews: Int,
     val planeViews: Int,
     val aruco3: Boolean,
     val roiTracking: Boolean,
@@ -120,7 +119,6 @@ data class AppSettings(
             put("max_speed_mm_s", photos.maxSpeedMmS)
             put("max_turn_deg_s", photos.maxTurnDegS)
         })
-        put("calib_views", calibViews)
         put("plane_views", planeViews)
         put("record_sessions", recordSessions)
         sessionsRoot?.let { put("sessions_root", it) }
@@ -160,7 +158,6 @@ data class AppSettings(
                 laserWithoutBoard = p.getBoolean("laser_without_board", true),
                 volumeHeightMm = dbl("volume_height_mm", 0.0),
                 volumeMarginMm = dbl("volume_margin_mm", 20.0),
-                calibViews = p.getInt("calib_views", 64),
                 planeViews = p.getInt("plane_views", 30),
                 aruco3 = p.getBoolean("aruco3", false),
                 roiTracking = p.getBoolean("roi_tracking", true),

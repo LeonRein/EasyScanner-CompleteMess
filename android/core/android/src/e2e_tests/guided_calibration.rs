@@ -72,12 +72,39 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
     let dt = 1.0 / FPS;
     let mut t = 0.0;
     let mut frame = 0u64;
+    // with EASYSCANNER_SCREENS set, the frames and results of a few moments
+    // are saved there, for the app's screenshot tests
+    let screens = std::env::var_os("EASYSCANNER_SCREENS").map(PathBuf::from);
+    let mut screens_taken = SCREENS.to_vec();
+    let mut target_since = 0.0;
     while t < limit_s {
         let yuv = cam.shoot(|tau| hand.pose_at(t, tau), t, frame);
         let out = step_at(&mut e, &yuv, t0 + (t * 1e9) as i64);
         let s = Screen::read(&out);
+        if s.target != last_target {
+            target_since = t;
+        }
+        if let Some(dir) = &screens {
+            screens_taken.retain(|&(label, wanted)| {
+                let now = wanted(&s, t - target_since, out[h::CALIB_HOLD]);
+                if now {
+                    save_screen(dir, &format!("{name}-{label}"), &yuv, &out);
+                }
+                !now
+            });
+        }
         let events = out[h::EVENTS] as u32;
+        if frame.is_multiple_of(75) {
+            eprintln!(
+                "{name} {t:5.1} s: target {:?} phase {} fit {:#b} range {:?}",
+                s.target,
+                s.phase,
+                out[h::CALIB_FIT] as u32,
+                out[h::CALIB_RANGE_MM]
+            );
+        }
         if events & ev::CALIB_CAPTURED != 0 {
+            eprintln!("{name} {t:5.1} s: took target {:?}", last_target);
             run.captures.push(t);
         } else if s.target != last_target && last_target.is_some() && s.target.is_some() {
             run.target_jumps += 1;
@@ -108,6 +135,28 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
     (run, dir, e)
 }
 
+/// When a screen is saved: on the target's screen, `since` seconds after it
+/// came, with the hold at `hold`.
+type ScreenMoment = fn(&Screen, f64, f32) -> bool;
+
+/// The moments [`calibrate`] saves with `EASYSCANNER_SCREENS`.
+const SCREENS: [(&str, ScreenMoment); 4] = [
+    ("first", |s, since, _| s.target == Some(0) && since >= 0.6),
+    ("flat", |s, since, _| s.target == Some(2) && since >= 0.8),
+    ("tilted", |s, since, _| s.target == Some(6) && since >= 1.0),
+    ("holding", |s, _, hold| s.target == Some(6) && s.phase == calib_phase::HOLDING && hold >= 0.5),
+];
+
+/// The frame (its luma, as a PGM) and the engine's result (little-endian f32).
+fn save_screen(dir: &std::path::Path, name: &str, yuv: &super::Yuv, out: &[f32]) {
+    std::fs::create_dir_all(dir).unwrap();
+    let mut pgm = format!("P5\n{} {}\n255\n", yuv.w, yuv.h).into_bytes();
+    pgm.extend_from_slice(&yuv.y);
+    std::fs::write(dir.join(format!("{name}.pgm")), pgm).unwrap();
+    let bytes: Vec<u8> = out.iter().flat_map(|v| v.to_le_bytes()).collect();
+    std::fs::write(dir.join(format!("{name}.bin")), bytes).unwrap();
+}
+
 fn check_k(dir: &std::path::Path, truth: &Intrinsics) -> config::IntrinsicsFile {
     let f = config::load_intrinsics(dir, "test").unwrap();
     eprintln!(
@@ -117,7 +166,8 @@ fn check_k(dir: &std::path::Path, truth: &Intrinsics) -> config::IntrinsicsFile 
     assert!((f.fx / truth.fx - 1.0).abs() < 0.004 && (f.fy / truth.fy - 1.0).abs() < 0.004, "fx {} fy {}", f.fx, f.fy);
     assert!((f.cx - truth.cx).abs() < 6.0 && (f.cy - truth.cy).abs() < 6.0, "cx {} cy {}", f.cx, f.cy);
     // the distortion, where it matters: the image's corners
-    let solved = Intrinsics { fx: f.fx, fy: f.fy, cx: f.cx, cy: f.cy, dist: [f.dist[0], f.dist[1], f.dist[2], f.dist[3], f.dist[4]], ..*truth };
+    let solved =
+        Intrinsics { fx: f.fx, fy: f.fy, cx: f.cx, cy: f.cy, dist: [f.dist[0], f.dist[1], f.dist[2], f.dist[3], f.dist[4]], ..*truth };
     for (x, y) in [(0.0, 0.0), (1279.0, 0.0), (0.0, 959.0), (1279.0, 959.0), (640.0, 0.0), (0.0, 480.0)] {
         let p = truth.ray(x, y);
         let q = solved.project([p[0] * 200.0, p[1] * 200.0, 200.0]).unwrap();

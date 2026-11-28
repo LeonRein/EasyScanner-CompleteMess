@@ -128,14 +128,37 @@ unless the user opened an earlier step to redo it (section 4.7).
 - **Known at entry:** board, locked focus.
 - **Unknown:** the intrinsics at this focus, the board's shape in this
   placement, the gyro's clock offset and mount.
-- **User does:** presses *Start*, then moves the phone around the board at the
-  scan distance: a new angle or spot, hold still, repeat, so the board is seen
-  tilted from every side and reaches every part of the picture. Partial views
-  are enough.
-- **Screen:** progress (views of target, tilted sides, unseen image cells),
-  one live hint (hold still / board not found / out of focus), and a status
-  line each for the board shape and the gyro. After the solve: the result
-  (saved with error, or rejected with the reason and the next action).
+- **User does:** presses *Start*, then follows one target pose after the
+  other (13 in all). Each pose is shown in the picture, not described in
+  side names: a blue square drawn on the board must be brought into a fixed
+  circle in the middle of the picture, and the circle's size is the distance;
+  a level in the top-right corner shows a ball for the phone's tilt and a
+  ring where the ball must go. When the square and the ball sit in their
+  rings, both turn green, a ring around the circle fills while the phone is
+  held still (0.4 s), and the view is taken with a flash, a tick and a short
+  vibration. The next pose appears only after that.
+- **Plan:** the first pose is square-on over the middle of the board; its
+  distance (where the board is sharp) becomes the distance of every other
+  pose. Four more square-on poses move the square to the four quarters of the
+  board, so the board reaches every part of the picture. Eight poses are
+  tilted 30° toward eight directions (the phone's top, bottom, left and right
+  edges and its four corners), always with the square in the middle of the
+  picture, so the tilted strip near the centre stays in focus. Tilts stay well
+  inside the 40–45° that calibration guides (OpenCV's interactive calibration,
+  mrcal, calib.io) treat as the useful limit.
+- **Screen:** the panel says in one sentence what the pose asks, for example
+  *Lower the phone's top edge about 30° toward the table, until the ball sits
+  in its ring*. The sentence changes only with the pose. Below it, *Pose n
+  of 13* and three checks (square, distance, tilt) show which parts fit. At
+  most one notice tells what keeps the view from being taken (board not in
+  the picture, blurred, hold still, closer, farther). Every notice is held
+  steady: it appears after 0.6 s, stays at least 2.5 s, and goes 0.8 s after
+  its cause. A pose the user cannot reach can be skipped.
+- **Steadiness:** whether the square, the distance and the tilt fit uses
+  hysteresis (a fit is entered at 0.35 ring radii, 7 % of the distance and
+  about 6° of tilt, and only left at 0.6 radii, 11 % and about 9°), so hand
+  tremor never makes the screen flicker. Losing the board for less than
+  0.5 s does not reset the hold.
 - **Done when all three hold:**
   1. a camera calibration was solved and saved in this session at the locked
      focus (`INTRINSICS_SAVED` with this focus; `K_OK`);
@@ -149,25 +172,23 @@ unless the user opened an earlier step to redo it (section 4.7).
 - **What a view is:** every corner gets a sharpness value; only sharp corners
   (edge width about 2 px or less) count, so a tilted view contributes its
   in-focus strip and the part outside the depth of field is left out. The
-  calibration is solved after 64 views, sharp corners in all 12 image cells,
-  and views tilted at least 20° from each side; the solve must pass the RMS
-  and focal-length gates. The overlay shows counting corners green, blurred
-  ones grey, unvisited cells yellow, and the live tilt.
+  first view needs most of its corners sharp, as it sets the distance. The
+  solve runs once every pose is taken or skipped (at least 8 views) and must
+  pass the RMS and focal-length gates.
 - **Saved values:** per Leon's decision of 2026-11-28 the camera and the board
   are measured in every session. A saved calibration at the same focus is not
   offered in the guided flow. The camera's own reported intrinsics are only the
   start value of the solve; nothing phone-specific is built in, so the solve
   works on any phone from its own views.
 - **Exceptions:**
-  - Phone moving: views are not taken; the hint says *hold still*.
-  - Board blurred (phone left the locked distance): its corners are drawn
-    grey and do not count; when no board is found at all, the hint says
-    *board not found* with the distance measured at the lock. The Focus step
-    stays reachable.
-  - Solve rejected (too few views, RMS, implausible, focal not pinned,
-    failure): the reason is shown; *Add views* continues the same set; *Start
-    over* clears it; a full set allows only *Start over*. Never a loop that
-    asks for views it cannot take.
+  - Phone moving while the pose fits: the hold pauses and the notice says
+    *hold the phone still*; the pose stays on screen.
+  - Board blurred (phone left the locked distance): the view is not taken
+    and the notice says so. The Focus step stays reachable.
+  - Solve rejected (too few views, RMS, implausible, focal not pinned): the
+    calibration adds four more poses tilted 35° and says why; after two such
+    rounds it stops with the reason and offers *Start over*. Never a loop
+    that asks for views it cannot take.
   - App paused (Settings, home, screen off): collected views are kept; the
     camera reopens at the same analysis size so the set stays valid.
   - Focus, camera or board change: views are dropped and the user is told.

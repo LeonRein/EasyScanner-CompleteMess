@@ -200,13 +200,6 @@
 
     <PreferenceCategory android:title="Calibration">
         <SeekBarPreference
-            android:key="calib_views"
-            android:title="Camera calibration views"
-            android:defaultValue="64"
-            android:max="128"
-            app:min="8"
-            app:showSeekBarValue="true" />
-        <SeekBarPreference
             android:key="plane_views"
             android:title="Laser plane distinct lines"
             android:defaultValue="30"

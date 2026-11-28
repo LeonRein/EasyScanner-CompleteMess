@@ -7,7 +7,7 @@
 //! moves a phone it watches, through the lag of the arm, with the tremor
 //! of a hand held still and a slow drift.
 
-use scan_algo::geom::{Pose, V3, add, cross, mat_t_vec, mat_mul, mat_vec, rodrigues, scale, sub};
+use scan_algo::geom::{Pose, V3, add, cross, mat_mul, mat_t_vec, mat_vec, rodrigues, scale, sub};
 
 use crate::frame_out::{calib_phase, h};
 

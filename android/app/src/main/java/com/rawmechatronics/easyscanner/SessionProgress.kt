@@ -47,11 +47,16 @@ class SessionProgress {
 
     private var shapeMeasured = false
 
+    /**
+     * The user asked to measure the shape again: frames made before the core
+     * forgot it still report it measured, so none counts until one reports
+     * it unmeasured.
+     */
+    private var shapeForgotten = false
+
     /** The user confirmed that the board [key] lies on the table. */
     fun confirmBoard(key: String) {
         confirmedBoard = key
-        // the board on the table is measured anew, whatever was measured before
-        shapeMeasured = false
     }
 
     /** The user locked the focus. */
@@ -68,9 +73,10 @@ class SessionProgress {
         shapeMeasured = false
     }
 
-    /** The board was moved or the user asked to measure it again. */
+    /** The user asked to measure the board again; the core is told to forget its shape. */
     fun forgetShape() {
         shapeMeasured = false
+        shapeForgotten = true
     }
 
     /**
@@ -87,7 +93,8 @@ class SessionProgress {
             true -> focusConfirmed(f)
         }
         val calibrated = f.calibrated
-        if (board && calibrated && f.shapeMeasured) shapeMeasured = true
+        if (!f.shapeMeasured) shapeForgotten = false
+        if (board && calibrated && f.shapeMeasured && !shapeForgotten) shapeMeasured = true
         if (!board || !calibrated) shapeMeasured = false
         return Readiness(
             boardConfirmed = board,

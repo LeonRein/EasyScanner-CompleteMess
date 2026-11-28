@@ -71,11 +71,12 @@ impl Default for GuideCfg {
 struct Latch(bool);
 
 impl Latch {
-    /// In when `err` is within `enter`, out beyond `exit`, else as it was.
+    /// In when `err` is within `enter`, out beyond `exit` (or unknown,
+    /// NaN), else as it was.
     fn update(&mut self, err: f64, enter: f64, exit: f64) -> bool {
         if err <= enter {
             self.0 = true;
-        } else if !(err <= exit) {
+        } else if err.is_nan() || err > exit {
             self.0 = false;
         }
         self.0
@@ -394,7 +395,10 @@ mod tests {
         let far = pose_at(target.aim_mm, 240.0, target.tilt, 0.0);
         t += FRAME;
         let phase = g.step(t, Some(Observation { pose: &far, k: &k(), still: true, sharp: true }));
-        assert!(matches!(phase, Phase::Aligning { fit: Fit { aim: true, range: false, tilt: true }, range: RangeHint::TooFar }), "{phase:?}");
+        assert!(
+            matches!(phase, Phase::Aligning { fit: Fit { aim: true, range: false, tilt: true }, range: RangeHint::TooFar }),
+            "{phase:?}"
+        );
     }
 
     #[test]

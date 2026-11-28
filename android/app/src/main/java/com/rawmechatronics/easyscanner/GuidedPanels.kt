@@ -2,6 +2,7 @@ package com.rawmechatronics.easyscanner
 
 import android.content.Context
 import android.net.Uri
+import com.rawmechatronics.easyscanner.FrameResult.Calib
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.FrameResult.Photo
 import com.rawmechatronics.easyscanner.FrameResult.ScanStop
@@ -47,6 +48,8 @@ data class GuidedScreen(
     val planeMessage: String?,
     /** The camera calibration's own account, when it stopped for a reason the user did not give. */
     val calibStopped: String?,
+    /** The board shape's fits disagree and it is being measured again. */
+    val shapeRechecking: Boolean = false,
     val result: SavedResult,
 )
 
@@ -123,6 +126,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 mismatch -> Notice(ctx.getString(R.string.board_mismatch), Notice.Level.WARNING)
                 larger -> Notice(ctx.getString(R.string.board_larger), Notice.Level.WARNING)
                 lockedBlind -> Notice(ctx.getString(R.string.board_focus_locked), Notice.Level.WARNING)
+                // found, but too little of it to trust: say why the button waits
+                seen && s.f(H.N_CORNERS) < MIN_BOARD_CORNERS -> Notice(ctx.getString(R.string.board_too_little), Notice.Level.INFO)
                 else -> null
             },
             primary = PanelAction(
@@ -179,7 +184,10 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val title = ctx.getString(R.string.title_calibrate)
         val help = ctx.getString(R.string.help_calibrate)
         val status = text.calibrationChecks(rd, s.frame, s.motion)
-        if (!rd.calibrated) {
+        // collecting for a new calibration while the last one still holds ("Calibrate again"):
+        // the collection's own progress, notices and buttons
+        val collecting = c != null && c.state != Calib.IDLE && c.state != Calib.SAVED
+        if (!rd.calibrated || collecting) {
             // the guidance: one pose at a time, drawn over the picture and said in words here
             return PanelContent(
                 title = title,
@@ -223,6 +231,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             status = status,
             notice = when {
                 !rd.shapeMeasured && moving -> Notice(ctx.getString(R.string.hold_still), Notice.Level.WARNING)
+                !rd.shapeMeasured && s.shapeRechecking -> Notice(ctx.getString(R.string.shape_rechecking), Notice.Level.INFO)
                 !rd.gyroReady -> Notice(ctx.getString(R.string.motion_turn_phone), Notice.Level.INFO)
                 else -> null
             },
@@ -263,7 +272,13 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val photoState = s.f(H.PHOTO_STATE).toInt()
         val photos = s.sessionOpen && photoState != Photo.NO_PHOTOS && photoState != Photo.OFF
         // the core paused the scan: the laser left its plane; resuming or re-calibrating clears it
-        val laserMoved = !s.scanOn && s.f(H.SCAN_STOP_REASON).toInt() == ScanStop.LASER_MOVED
+        val stop = if (s.sessionOpen && !s.scanOn) s.f(H.SCAN_STOP_REASON).toInt() else ScanStop.NONE
+        val laserMoved = stop == ScanStop.LASER_MOVED
+        // the cloud holds all it can: only finishing goes on
+        val full = stop == ScanStop.CLOUD_FULL
+        val finish = PanelAction(ctx.getString(R.string.act_finish), enabled = s.sessionOpen, icon = R.drawable.ic_check) {
+            actions.finishScan()
+        }
         val instruction = when {
             !s.sessionOpen -> ctx.getString(R.string.instr_scan_place)
             s.settings.photos.withScan -> ctx.getString(R.string.instr_scan) + " " + ctx.getString(R.string.instr_scan_photos)
@@ -285,9 +300,10 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             detail = listOfNotNull(r?.let { text.surface(it) }, text.motion(s.motion)).joinToString("\n").ifEmpty { null },
             notice = when {
                 laserMoved -> Notice(ctx.getString(R.string.scan_laser_moved_notice), Notice.Level.WARNING)
+                full -> Notice(ctx.getString(R.string.scan_full_notice), Notice.Level.WARNING)
                 else -> r?.let { text.surfaceNotice(it) } ?: text.motionNotice(s.motion)
             },
-            primary = PanelAction(
+            primary = if (full) finish else PanelAction(
                 ctx.getString(
                     when {
                         s.scanOn -> R.string.act_pause
@@ -297,9 +313,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 ),
                 icon = if (s.scanOn) R.drawable.ic_pause else R.drawable.ic_play_arrow,
             ) { actions.toggleScan() },
-            secondary = PanelAction(ctx.getString(R.string.act_finish), enabled = s.sessionOpen, icon = R.drawable.ic_check) {
-                actions.finishScan()
-            },
+            secondary = if (full) null else finish,
             overflow = listOfNotNull(
                 if (laserMoved) PanelAction(ctx.getString(R.string.act_calibrate_laser)) { actions.openStep(Step.LASER) } else null,
                 if (photos) PanelAction(ctx.getString(R.string.act_photo_now)) { actions.snapPhoto() } else null,

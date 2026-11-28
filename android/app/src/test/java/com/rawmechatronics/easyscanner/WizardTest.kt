@@ -73,8 +73,10 @@ class WizardTest {
         val w = Wizard()
         w.update(ready)
         assertTrue(w.open(Step.LASER, ready))
-        // another focus while the laser step is open: the calibration is gone
-        assertEquals(Step.CALIBRATE, w.update(ready.copy(focusLocked = false, calibrated = false, planeReady = false)))
+        // the calibration is gone while the laser step is open: back to it
+        assertEquals(Step.CALIBRATE, w.update(ready.copy(calibrated = false, shapeMeasured = false, planeReady = false)))
+        // the lens unlocked too: the focus comes first
+        assertEquals(Step.FOCUS, w.update(ready.copy(focusLocked = false, calibrated = false, planeReady = false)))
     }
 
     @Test

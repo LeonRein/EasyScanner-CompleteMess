@@ -117,10 +117,10 @@ pub fn plan(spec: &BoardSpec, cfg: &PlanCfg) -> Vec<Target> {
     // back and forth instead of walking around the table
     let tilted_aims = [(0.5, 0.5), (lo, 0.5), (hi, 0.5), (0.5, lo), (0.5, hi), (lo, lo), (hi, hi), (hi, lo), (lo, hi)];
     let toward = [0.0, 180.0, 90.0, 270.0, 45.0, 225.0, 135.0, 315.0];
-    let tilted = toward.into_iter().zip(tilted_aims).map(|(t, (x, y))| Target {
-        aim_mm: aim(spec, x, y),
-        tilt: Tilt { deg: cfg.tilt_deg, toward_deg: t },
-    });
+    let tilted = toward
+        .into_iter()
+        .zip(tilted_aims)
+        .map(|(t, (x, y))| Target { aim_mm: aim(spec, x, y), tilt: Tilt { deg: cfg.tilt_deg, toward_deg: t } });
     square_on.chain(tilted).collect()
 }
 

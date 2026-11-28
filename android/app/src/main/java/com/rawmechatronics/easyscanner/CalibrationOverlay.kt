@@ -74,6 +74,7 @@ class CalibrationOverlay(private val dp: Float) {
         strokeJoin = Paint.Join.ROUND
         color = Color.WHITE
     }
+    private val rect = RectF()
     private val path = Path()
     private val pts = FloatArray(8)
     private val vec = FloatArray(4)
@@ -112,7 +113,8 @@ class CalibrationOverlay(private val dp: Float) {
         canvas.drawCircle(cx, cy, radius, ring)
         if (fits && status.hold > 0f) {
             val arc = radius + 8 * dp
-            canvas.drawArc(RectF(cx - arc, cy - arc, cx + arc, cy + arc), -90f, 360f * status.hold, false, holdArc)
+            rect.set(cx - arc, cy - arc, cx + arc, cy + arc)
+            canvas.drawArc(rect, -90f, 360f * status.hold, false, holdArc)
         }
         drawArrow(canvas, r, m, cx, cy, radius)
         drawLevel(canvas, r, status, m, canvas.width.toFloat())
@@ -179,7 +181,8 @@ class CalibrationOverlay(private val dp: Float) {
         val size = 92 * dp
         val left = viewWidth - size - 12 * dp
         val top = 64 * dp
-        canvas.drawRoundRect(RectF(left, top, left + size, top + size + 18 * dp), 14 * dp, 14 * dp, card)
+        rect.set(left, top, left + size, top + size + 18 * dp)
+        canvas.drawRoundRect(rect, 14 * dp, 14 * dp, card)
         val cx = left + size / 2
         val cy = top + size / 2 + 2 * dp
         val outer = size / 2 - 10 * dp

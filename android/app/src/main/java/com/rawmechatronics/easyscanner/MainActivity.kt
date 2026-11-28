@@ -9,13 +9,16 @@ import android.hardware.SensorManager
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
+import android.view.HapticFeedbackConstants
 import android.view.TextureView
 import android.view.WindowManager
 import androidx.activity.OnBackPressedCallback
@@ -273,7 +276,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             cameraStarted = false
             return
         }
-        if (info?.id?.let { it != inf.id } == true) {
+        // the first open of this screen, or another camera than before the pause
+        val cameraChanged = info?.id != inf.id
+        if (info != null && cameraChanged) {
             // a lock belongs to the lens it was set on: another camera starts on autofocus
             AppStart.begin(prefs())
             st = AppSettings.load(this)
@@ -302,9 +307,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             ResolutionGovernor(sizes.map { FrameSize(it.width, it.height) }, st.targetFps, first)
                 .also { it.limitTo(largest, System.nanoTime()) }
         } else null
-        // the gyro calibration and the shutter timing belong to this camera;
-        // reset on the thread that feeds it
-        processor.handler.post { motion.reset() }
+        // the gyro calibration and the shutter timing belong to the camera:
+        // a resume keeps them (the core keeps its gyro fit), another camera
+        // starts over; reset on the thread that feeds it
+        if (cameraChanged) processor.handler.post { motion.reset() }
         camera.open(inf, b.texture.surfaceTexture!!, sizes[first], st)
         renderPanel()
         offerPending()
@@ -315,7 +321,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val sizes = info?.analysisSizes ?: return
         val next = sizes.indexOf(size) + 1
         if (next <= 0 || next > sizes.lastIndex) {
-            onError("camera session failed at ${size.width}x${size.height}")
+            // nothing left to try: say so until the camera opens again
+            onCameraError("camera session failed at ${size.width}x${size.height}")
             return
         }
         refusedSizes += size
@@ -362,9 +369,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 if (saved and Ev.INTRINSICS_SAVED != 0) session.newCalibration()
                 // a calibration step is complete: say so, as the guided flow moves on to the next step
                 showNote(savedNote(saved, rms))
-                wizard.completed(currentReadiness())
+                // only the step that ran it moves on: a solve that lands while
+                // the user looks at another step leaves them there
+                if (wizard.step == Step.CALIBRATE && saved and Ev.INTRINSICS_SAVED != 0 ||
+                    wizard.step == Step.LASER && saved and Ev.PLANE_SAVED != 0
+                ) {
+                    wizard.completed(currentReadiness())
+                }
             }
         }
+        if (r.events() and Ev.CALIB_CAPTURED != 0) main.post { confirmCapture() }
         b.overlay.postInvalidateOnAnimation()
         if (hudPending.compareAndSet(false, true)) {
             main.postDelayed({
@@ -484,6 +498,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         renderPanel()
     }
 
+    /** A calibration view was taken: a flash and a tick on the target, and a short buzz. */
+    private fun confirmCapture() {
+        b.overlay.captured(SystemClock.uptimeMillis())
+        val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
+        b.overlay.performHapticFeedback(effect)
+    }
+
     /** The core's latest messages, for the debug overlay and expert mode. */
     private fun coreMessages(): List<String> =
         messages.keys().asSequence().mapNotNull { messages.opt(it) as? String }.filter { it.isNotEmpty() }.toList()
@@ -503,12 +524,17 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      */
     private fun stallHint(r: FrameResult, st: AppSettings): String? {
         val running = when (mode) {
-            ExpertMode.CAMERA -> calibActive
+            // in the guided flow the calibration step's one pass goes on after
+            // the camera solve: the board shape and the gyro still need the board
+            ExpertMode.CAMERA -> calibActive || !expert && wizard.step == Step.CALIBRATE && !readiness.done(Step.CALIBRATE)
             ExpertMode.LASER -> planeActive
             ExpertMode.SCAN -> scanOn
             ExpertMode.VIEW -> false
         }
         if (!running) return null
+        // while the camera calibration collects, its own panel says when the
+        // board is lost, next to the pose it asks for: one message, not two
+        if (mode == ExpertMode.CAMERA && r[H.CALIB_STATE].toInt() == FrameResult.Calib.COLLECTING) return null
         // with a locked lens, a board out of sight is mostly a board out of
         // focus: the phone left the distance the focus was locked at
         if (!r.flag(H.DETECTED)) {
@@ -772,6 +798,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         planeMessage = messages.optString("plane", "").ifEmpty { null },
         // engine.rs: a calibration the core ended by itself (the setup changed under it)
         calibStopped = messages.optString("calib", "").takeIf { it.startsWith("camera calibration stopped") },
+        // engine.rs surface_settled: a fit that disagreed, measured again
+        shapeRechecking = messages.optString("surface", "").let { it.contains("views disagree") || it.contains("— checking") },
         result = SavedResult(copyNote, copyDetail, copied?.scanUri),
     )
 

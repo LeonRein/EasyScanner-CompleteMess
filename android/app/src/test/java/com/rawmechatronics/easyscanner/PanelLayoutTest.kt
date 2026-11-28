@@ -1,16 +1,21 @@
 package com.rawmechatronics.easyscanner
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.net.Uri
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.view.ContextThemeWrapper
 import com.google.android.material.button.MaterialButton
 import com.rawmechatronics.easyscanner.FrameResult.Calib
+import com.rawmechatronics.easyscanner.FrameResult.CalibFit
+import com.rawmechatronics.easyscanner.FrameResult.CalibPhase
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.FrameResult.ScanStop
 import com.rawmechatronics.easyscanner.FrameResult.Surface
@@ -24,6 +29,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.roundToInt
 
 /**
@@ -112,12 +119,15 @@ abstract class PanelLayoutTest(private val device: String, private val widthDp: 
         screen(Step.FOCUS, Readiness.NONE.copy(boardConfirmed = true), frame(*board)).copy(lens = LensState(null, false, false, lockable = false)),
     )
 
+    // a tilted pose with the square and the tilt in place, the distance not yet:
+    // the longest instruction, all three checks and a notice at once
     private val collecting = arrayOf(
         *board,
-        H.CALIB_STATE to Calib.COLLECTING.toFloat(), H.CALIB_COUNT to 64f, H.CALIB_TARGET to 64f,
-        H.CALIB_MISSING_SIDES to (Calib.SIDE_LEFT or Calib.SIDE_ABOVE).toFloat(),
-        H.CALIB_SIDE_VIEWS to (1 or (5 shl 4) or (2 shl 8) or (6 shl 12)).toFloat(), H.CALIB_SIDE_NEED to 4f,
-        H.CALIB_CELLS_MISSING to 0b1001.toFloat(), H.CALIB_GRID to (4 or (3 shl 4)).toFloat(),
+        H.CALIB_STATE to Calib.COLLECTING.toFloat(), H.CALIB_COUNT to 6f, H.CALIB_TARGET to 13f,
+        H.CALIB_TARGET_INDEX to 11f, H.CALIB_DONE_MASK to 0b11111110111.toFloat(), H.CALIB_SKIPPED_MASK to 0b1000.toFloat(),
+        H.CALIB_TILT_DEG to 30f, H.CALIB_TILT_TOWARD_DEG to 135f,
+        H.CALIB_PHASE to CalibPhase.ALIGNING.toFloat(), H.CALIB_FIT to (CalibFit.AIM or CalibFit.TILT).toFloat(),
+        H.CALIB_RANGE_HINT to 1f,
         H.SURFACE_VIEWS to 3f, H.SURFACE_VIEWS_MIN to 12f,
     )
 
@@ -142,6 +152,22 @@ abstract class PanelLayoutTest(private val device: String, private val widthDp: 
             State.GYRO_CALIBRATING,
         ),
     )
+
+    // the calibration as the person sees it: a frame of the simulated camera
+    // and the core's result for it (core e2e test guided_calibration, saved
+    // with EASYSCANNER_SCREENS), drawn by the real overlay and panel
+
+    @Test
+    fun calibrateFirstPose() = checkLive("calibrate-live-first", "careful-first")
+
+    @Test
+    fun calibrateFlatPose() = checkLive("calibrate-live-flat", "careful-flat")
+
+    @Test
+    fun calibrateTiltedPose() = checkLive("calibrate-live-tilted", "careful-tilted")
+
+    @Test
+    fun calibrateHolding() = checkLive("calibrate-live-holding", "careful-holding")
 
     @Test
     fun calibrateDone() = check("calibrate-done", screen(Step.CALIBRATE, ready.copy(planeReady = false), frame(*board)))
@@ -204,13 +230,53 @@ abstract class PanelLayoutTest(private val device: String, private val widthDp: 
 
     private fun check(name: String, s: GuidedScreen) = render(name, guided.content(s), expert = false)
 
+    private fun checkLive(name: String, fixture: String) {
+        val r = fixtureResult(fixture)
+        render(name, guided.content(screen(Step.CALIBRATE, calibrating, r, State.GYRO_CALIBRATING)), expert = false, live = r to fixtureFrame(fixture, r))
+    }
+
+    /** A result the core wrote, as the JNI hands it over. */
+    private fun fixtureResult(name: String): FrameResult {
+        val bytes = javaClass.getResourceAsStream("/calib-screens/$name.bin")!!.use { it.readBytes() }
+        val floats = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+        return FrameResult(floats.remaining()).apply {
+            floats.get(data)
+            length = data.size
+        }
+    }
+
+    /** The camera frame, at the analysis size and turned upright as the preview shows it (sensor at 90°). */
+    private fun fixtureFrame(name: String, r: FrameResult): Bitmap {
+        val jpeg = javaClass.getResourceAsStream("/calib-screens/$name.jpg")!!.use { BitmapFactory.decodeStream(it) }
+        val full = Bitmap.createScaledBitmap(jpeg, r[H.FRAME_W].toInt(), r[H.FRAME_H].toInt(), true)
+        return Bitmap.createBitmap(full, 0, 0, full.width, full.height, Matrix().apply { postRotate(90f) }, true)
+    }
+
     private fun checkExpert(name: String, s: ExpertScreen) = render(name, expert.content(s), expert = true)
 
-    private fun render(name: String, content: PanelContent, expert: Boolean) {
+    private fun render(name: String, content: PanelContent, expert: Boolean, live: Pair<FrameResult, Bitmap>? = null) {
         val b = ActivityMainBinding.inflate(LayoutInflater.from(ctx))
         b.previewFrame.setBackgroundColor(Color.DKGRAY)
         b.modes.showIf(expert)
-        val panel = PanelView(b)
+        live?.let { (r, picture) ->
+            b.previewFrame.addView(
+                ImageView(ctx).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setImageBitmap(picture)
+                },
+                0,
+            )
+            b.overlay.sensorOrientation = 90
+            b.overlay.source = TripleBuffer { FrameResult(r.data.size) }.apply {
+                writeBuffer().let { r.data.copyInto(it.data); it.length = r.length }
+                publish()
+            }
+        }
+        // the notice shows once it has held a moment: render twice, a second apart
+        var now = 0L
+        val panel = PanelView(b) { now }
+        panel.render(content)
+        now += 1000
         panel.render(content)
         if (!expert) panel.setStepPosition(2, GuidedPanels.STEPS.size)
 
@@ -259,6 +325,12 @@ abstract class PanelLayoutTest(private val device: String, private val widthDp: 
         root.draw(Canvas(bitmap))
         val dir = File("build/screenshots/$device").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        // a small copy at two pixels per dp, which CI also prints into its log for reviewers
+        // that cannot download the artifact
+        val scale = 2f / ctx.resources.displayMetrics.density
+        val small = Bitmap.createScaledBitmap(bitmap, (w * scale).roundToInt(), (h * scale).roundToInt(), true)
+        val smallDir = File("build/screenshots-small/$device").apply { mkdirs() }
+        File(smallDir, "$name.jpg").outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 80, it) }
     }
 
     private object NoGuidedActions : GuidedActions {

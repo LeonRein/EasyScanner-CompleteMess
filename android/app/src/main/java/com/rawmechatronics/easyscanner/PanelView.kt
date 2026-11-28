@@ -1,6 +1,7 @@
 package com.rawmechatronics.easyscanner
 
 import android.content.res.ColorStateList
+import android.os.SystemClock
 import android.view.View
 import android.widget.TextView
 import androidx.appcompat.content.res.AppCompatResources
@@ -16,11 +17,20 @@ import kotlin.math.roundToInt
  * Puts a [PanelContent] on the scanner screen's bottom panel and the board
  * status onto the preview. It is rendered every few frames, so every setter
  * skips unchanged values: no relayout, and no repeated TalkBack announcements.
+ *
+ * The notice and the coaching line come from live readings that may change
+ * every frame; they pass through a [StableLine] each, so whatever shows stays
+ * long enough to read. [clock] is the time base for that (uptime in ms).
  */
-class PanelView(private val b: ActivityMainBinding) {
+class PanelView(
+    private val b: ActivityMainBinding,
+    private val clock: () -> Long = SystemClock::uptimeMillis,
+) {
 
     private val ctx = b.root.context
     private var content: PanelContent? = null
+    private val notice = StableLine<Notice>()
+    private val coach = StableLine<String>()
 
     init {
         b.primaryAction.setOnClickListener { content?.primary?.takeIf { it.enabled }?.run?.invoke() }
@@ -46,7 +56,7 @@ class PanelView(private val b: ActivityMainBinding) {
         b.status.showText(c.status)
         b.detail.showText(c.detail)
         renderProgress(c.progress)
-        renderNotice(c.notice)
+        renderNotice(notice.update(c.notice, clock()))
 
         b.primaryAction.bind(c.primary)
         b.secondaryAction.showIf(c.secondary != null)
@@ -57,7 +67,11 @@ class PanelView(private val b: ActivityMainBinding) {
     /** Which guided step of [count] is on screen, 0-based; the bar fills up to it. */
     fun setStepPosition(index: Int, count: Int) {
         if (b.stepProgress.max != count) b.stepProgress.max = count
-        if (b.stepProgress.progress != index + 1) b.stepProgress.setProgressCompat(index + 1, true)
+        if (b.stepProgress.progress != index + 1) {
+            b.stepProgress.setProgressCompat(index + 1, true)
+            // what was said about the last step is of no use on this one
+            clearLiveLines()
+        }
     }
 
     fun renderBoardStatus(s: BoardStatus) {
@@ -76,7 +90,13 @@ class PanelView(private val b: ActivityMainBinding) {
     }
 
     /** The coaching line over the preview, or none. */
-    fun renderCoach(text: String?) = b.coach.showText(text)
+    fun renderCoach(text: String?) = b.coach.showText(coach.update(text, clock()))
+
+    /** Drop the notice and the coaching line at once, e.g. when another step comes on screen. */
+    fun clearLiveLines() {
+        notice.reset()
+        coach.reset()
+    }
 
     private fun renderProgress(p: Progress?) {
         b.progressRow.showIf(p != null)

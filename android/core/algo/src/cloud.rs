@@ -30,6 +30,11 @@ impl PointCloud {
         true
     }
 
+    /// No room for another point.
+    pub fn is_full(&self) -> bool {
+        self.xyz.len() >= self.max_points
+    }
+
     pub fn clear(&mut self) {
         self.xyz.clear();
         self.rgb.clear();

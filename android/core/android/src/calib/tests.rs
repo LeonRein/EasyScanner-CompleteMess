@@ -22,7 +22,8 @@ fn walk(c: &mut LiveCalibrator, t: &mut i64, sharp: usize, of: usize) -> usize {
         let pose = target_pose(&target, 200.0, 10.0);
         let cam = k();
         *t += 33_000_000;
-        let f = Frame { ts_ns: *t, wh: (1280, 960), pose: Some((&pose, &cam)), sharp_corners: &sc, sharp_ids: &si, n_corners: of, still: true };
+        let f =
+            Frame { ts_ns: *t, wh: (1280, 960), pose: Some((&pose, &cam)), sharp_corners: &sc, sharp_ids: &si, n_corners: of, still: true };
         match c.step(&f) {
             Step::Guided(Phase::Capture) => taken += 1,
             Step::Idle => break,
@@ -60,7 +61,8 @@ fn the_first_view_waits_for_a_mostly_sharp_board() {
     let cam = k();
     for _ in 0..60 {
         t += 33_000_000;
-        let f = Frame { ts_ns: t, wh: (1280, 960), pose: Some((&pose, &cam)), sharp_corners: &sc, sharp_ids: &si, n_corners: 30, still: true };
+        let f =
+            Frame { ts_ns: t, wh: (1280, 960), pose: Some((&pose, &cam)), sharp_corners: &sc, sharp_ids: &si, n_corners: 30, still: true };
         assert!(matches!(c.step(&f), Step::Guided(Phase::Holding { sharp: false, .. })));
     }
     assert_eq!(c.count(), 0);
