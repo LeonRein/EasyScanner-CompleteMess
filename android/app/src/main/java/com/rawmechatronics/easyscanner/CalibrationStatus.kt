@@ -18,14 +18,33 @@ data class CalibrationStatus(
     val missingSides: Int,
     /** The set is full: a rejection can only start over. */
     val exhausted: Boolean,
+    /** Tilted views per side, in the order of [Calib.SIDES]. */
+    val sideViews: List<Int> = List(Calib.SIDES.size) { 0 },
+    /** Tilted views each side needs. */
+    val sideNeed: Int = 0,
+    /** The image cells still short of views, bits row by row from the frame's top left. */
+    val missingCells: Int = 0,
+    val gridCols: Int = 0,
+    val gridRows: Int = 0,
+    /** The board moves too fast in the picture: views wait for the phone to be held still. */
+    val moving: Boolean = false,
 ) {
     val collecting get() = state == Calib.COLLECTING
 
     /** Views are held for a solve to come: the frame size must not change. */
     val holdsViews get() = count > 0 && state in listOf(Calib.COLLECTING, Calib.SOLVING, Calib.PAUSED, Calib.REJECTED)
 
-    /** Collecting, but only tilted views are still missing. */
+    /** Collecting, past the target, and tilted views are still missing. */
     val needsTilt get() = collecting && count >= target && missingSides != 0 && !exhausted
+
+    /** Collecting, past the target, and parts of the picture have not seen the board. */
+    val needsCells get() = collecting && count >= target && missingCells != 0 && !exhausted
+
+    /** The parts of the picture still to visit are worth showing: views are being or were collected. */
+    val showsCells get() = missingCells != 0 && gridCols > 0 && gridRows > 0 && state in listOf(Calib.COLLECTING, Calib.PAUSED)
+
+    /** Tilted views from `side`, a [Calib] `SIDE_*` bit. */
+    fun viewsFrom(side: Int) = sideViews.getOrElse(Calib.SIDES.indexOf(side)) { 0 }
 
     /** What the main button does now. */
     val action: Action
@@ -49,6 +68,14 @@ data class CalibrationStatus(
             rejection = r[H.CALIB_REJECTION].toInt(),
             missingSides = r[H.CALIB_MISSING_SIDES].toInt(),
             exhausted = r.flag(H.CALIB_EXHAUSTED),
+            sideViews = r[H.CALIB_SIDE_VIEWS].toIntOrZero().let { packed -> List(Calib.SIDES.size) { i -> packed shr (4 * i) and 0xF } },
+            sideNeed = r[H.CALIB_SIDE_NEED].toIntOrZero(),
+            missingCells = r[H.CALIB_CELLS_MISSING].toIntOrZero(),
+            gridCols = r[H.CALIB_GRID].toIntOrZero() and 0xF,
+            gridRows = r[H.CALIB_GRID].toIntOrZero() shr 4,
+            moving = r.viewMoving,
         )
+
+        private fun Float.toIntOrZero() = if (isNaN()) 0 else toInt()
     }
 }

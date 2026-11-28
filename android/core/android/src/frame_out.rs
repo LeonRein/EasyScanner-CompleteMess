@@ -98,7 +98,30 @@ pub mod h {
     /// Why the core ended the scan by itself (`scan_stop`); 0 while it runs
     /// or when the app stopped it.
     pub const SCAN_STOP_REASON: usize = 68;
-    pub const LEN: usize = 69;
+    /// Tilted calibration views per side, four bits each (capped at 15):
+    /// left in the lowest, then right, above, below
+    /// (`calib_coverage::Coverage::packed`).
+    pub const CALIB_SIDE_VIEWS: usize = 69;
+    /// Tilted views each side needs.
+    pub const CALIB_SIDE_NEED: usize = 70;
+    /// The image cells still short of calibration views
+    /// (`calib_coverage::CellSet` bits, row by row from the top left of
+    /// the frame), and the grid as `cols + 16 * rows`.
+    pub const CALIB_CELLS_MISSING: usize = 71;
+    pub const CALIB_GRID: usize = 72;
+    /// How fast the board's corners move in the image (px/s at 1920 px
+    /// wide; NaN when unknown), and the fastest a measuring view may move
+    /// (`gate::ViewGateCfg`): the camera calibration and the board-shape
+    /// views wait for the phone to be held still.
+    pub const VIEW_SPEED: usize = 73;
+    pub const VIEW_SPEED_MAX: usize = 74;
+    /// Markers in view that are not on the configured board: a larger
+    /// printed board than the settings say.
+    pub const FOREIGN_MARKERS: usize = 75;
+    /// While scanning: the median distance (mm) of the stripe on the board
+    /// from the saved laser plane, over the recent frames; NaN until known.
+    pub const PLANE_CHECK_MM: usize = 76;
+    pub const LEN: usize = 77;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -126,6 +149,8 @@ pub mod scan_stop {
     pub const CLOUD_FULL: f64 = 1.0;
     /// The board was laid down anew: the cloud is in the old placement's frame.
     pub const BOARD_MOVED: f64 = 2.0;
+    /// The stripe on the board left the saved laser plane: the laser moved.
+    pub const LASER_MOVED: f64 = 3.0;
 }
 
 /// Values of `h::PHOTO_STATE`.

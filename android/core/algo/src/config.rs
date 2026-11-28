@@ -12,11 +12,12 @@ use serde::de::DeserializeOwned;
 use crate::atomic_file::write_bytes_atomic;
 
 use crate::fusion::FusionCfg;
-use crate::gate::ScanGateCfg;
+use crate::gate::{ScanGateCfg, ViewGateCfg};
 use crate::geom::{Intrinsics, M3, V3, normalize};
 use crate::keyframe::KeyframeCfg;
 use crate::laser::LaserColor;
 use crate::plane::PlaneFitCfg;
+use crate::plane_check::PlaneCheckCfg;
 use crate::surface_monitor::MeasuredSurface;
 use serde::{Deserialize, Serialize};
 
@@ -174,8 +175,12 @@ pub struct Config {
     pub keyframes: KeyframeCfg,
     /// Which frames may add points to the scan.
     pub scan_gate: ScanGateCfg,
+    /// Which views may measure the camera or the board's shape.
+    pub view_gate: ViewGateCfg,
     /// When a laser-plane fit is good enough to save.
     pub plane_fit: PlaneFitCfg,
+    /// When the stripe on the board, while scanning, says the laser moved.
+    pub plane_check: PlaneCheckCfg,
     /// Gyroscope fusion and rolling-shutter correction.
     pub fusion: FusionCfg,
     /// Measuring the board's shape.
@@ -201,11 +206,15 @@ impl Default for Config {
             camera: CameraCfg::default(),
             keyframes: KeyframeCfg::default(),
             scan_gate: ScanGateCfg::default(),
+            view_gate: ViewGateCfg::default(),
             plane_fit: PlaneFitCfg::default(),
+            plane_check: PlaneCheckCfg::default(),
             fusion: FusionCfg::default(),
             board_surface: SurfaceCfg::default(),
             calib_views: 64,
-            plane_views: 10,
+            // the fewest lines before a fit is tried; the fit's own uncertainty
+            // decides when it is saved (`PlaneFitCfg`)
+            plane_views: 30,
             max_cloud_points: 6_000_000,
             record_sessions: true,
             recording_max_mb: 2048,

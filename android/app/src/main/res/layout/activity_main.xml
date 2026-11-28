@@ -146,7 +146,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="-12dp"
+                android:contentDescription="@string/steps_open"
                 android:textAppearance="?attr/textAppearanceLabelLarge"
+                app:icon="@drawable/ic_expand_more"
+                app:iconGravity="end"
+                app:iconPadding="4dp"
                 tools:text="Step 3 of 5" />
 
             <com.google.android.material.progressindicator.LinearProgressIndicator

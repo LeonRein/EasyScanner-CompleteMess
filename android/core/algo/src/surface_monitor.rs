@@ -19,6 +19,13 @@
 //!
 //! The user does nothing but move the phone around the board, which every
 //! calibration and scan does anyway.
+//!
+//! A shape known from elsewhere, the one saved in an earlier session or
+//! the one a camera calibration measured along with K, is only a stand-in
+//! ([`SurfaceMonitor::stand_in`]): the board may lie a little differently
+//! since, and a shape solved jointly with K is off by the part of the warp
+//! K absorbed. It is used until the first well-determined fit through the
+//! camera model in use, which takes its place outright.
 
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +74,9 @@ pub enum Verdict {
     Inconsistent { rms_px: f64 },
     /// The first measured shape: now in use.
     First,
+    /// A shape measured elsewhere (by the camera calibration) is used until
+    /// the next fit.
+    StandIn,
     /// The shape in use agrees with the fit; `refined` when the fit, better
     /// determined, took its place.
     Confirmed { difference_mm: f64, refined: bool },
@@ -79,7 +89,7 @@ pub enum Verdict {
 impl Verdict {
     /// The shape in use changed and should be saved.
     pub fn changed_shape(&self) -> bool {
-        matches!(self, Verdict::First | Verdict::Replaced { .. } | Verdict::Confirmed { refined: true, .. })
+        matches!(self, Verdict::First | Verdict::StandIn | Verdict::Replaced { .. } | Verdict::Confirmed { refined: true, .. })
     }
 }
 
@@ -110,6 +120,8 @@ pub struct SurfaceMonitor {
     state: SurfaceState,
     /// A fit that disagreed with the shape in use; the next one decides.
     suspect: Option<MeasuredSurface>,
+    /// The shape in use is a [`Self::stand_in`]: the next fit replaces it.
+    stand_in: bool,
     last_job_s: Option<f64>,
 }
 
@@ -137,6 +149,7 @@ impl SurfaceMonitor {
             flat: BoardSurface::flat(),
             state: SurfaceState::Unmeasured,
             suspect: None,
+            stand_in: false,
             last_job_s: None,
         }
     }
@@ -153,6 +166,25 @@ impl SurfaceMonitor {
         self.current = Some(measured);
         self.state = SurfaceState::Measuring;
         self.suspect = None;
+        self.stand_in = false;
+    }
+
+    /// Use a shape known from elsewhere (saved in an earlier session, or
+    /// measured along with a camera calibration) until the first
+    /// well-determined fit, which replaces it whatever it shows.
+    pub fn stand_in(&mut self, measured: MeasuredSurface) {
+        self.restore(measured);
+        self.stand_in = true;
+    }
+
+    /// The camera model changed: the shape in use was seen through the old
+    /// one, so it becomes a stand-in until a fit through the new one.
+    pub fn doubt(&mut self) {
+        if self.current.is_some() {
+            self.stand_in = true;
+            self.suspect = None;
+            self.state = SurfaceState::Measuring;
+        }
     }
 
     /// The shape poses and stripes are computed against: the measured one,
@@ -215,8 +247,10 @@ impl SurfaceMonitor {
             self.state = SurfaceState::Measuring;
             return Verdict::Inconsistent { rms_px: new.rms_px };
         }
-        let Some(old) = &self.current else {
+        let Some(old) = self.current.as_ref().filter(|_| !self.stand_in) else {
             self.current = Some(new.into());
+            self.stand_in = false;
+            self.suspect = None;
             self.state = SurfaceState::Verified;
             return Verdict::First;
         };
@@ -306,6 +340,24 @@ mod tests {
         let v = m.accept(job.run(&k()));
         assert!(matches!(v, Verdict::Replaced { .. }) && v.changed_shape(), "{v:?}");
         assert!(m.surface().peak_to_valley(W, H) < 0.1);
+    }
+
+    #[test]
+    fn a_stand_in_shape_is_replaced_by_the_first_fit() {
+        let mut rng = Rng::new(11);
+        let mut m = SurfaceMonitor::new(W, H, 3);
+        // the shape of an earlier session, nearly but not quite this one
+        let earlier = warped().with_coeffs(warped().coeffs().iter().map(|c| 0.8 * c).collect()).unwrap();
+        m.stand_in(MeasuredSurface { surface: earlier, rms_px: 0.2, flat_rms_px: 0.4, height_sigma_mm: 0.03 });
+        assert_eq!(m.state(), SurfaceState::Measuring);
+        let job = feed(&mut m, &warped(), 0.0, &mut rng).unwrap();
+        let v = m.accept(job.run(&k()));
+        assert!(matches!(v, Verdict::First) && v.changed_shape(), "{v:?}");
+        assert_eq!(m.state(), SurfaceState::Verified);
+        assert!(m.surface().max_difference(&warped(), W, H) < 0.1);
+        // from then on it is verified like any other
+        let job = feed(&mut m, &BoardSurface::flat(), 10.0, &mut rng).unwrap();
+        assert!(matches!(m.accept(job.run(&k())), Verdict::Suspect { .. }));
     }
 
     #[test]

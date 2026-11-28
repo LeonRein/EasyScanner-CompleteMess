@@ -107,16 +107,6 @@ impl ScanGateCfg {
         self.check_motion(q.speed)
     }
 
-    /// What a view that measures something (the board's shape, the camera)
-    /// needs: enough corners, an unambiguous pose and a steady camera. It
-    /// applies whether or not the gate is enabled, which only decides what
-    /// a scan keeps. The reprojection RMS is left out: it is computed with
-    /// the board shape in use, the very thing such a view may correct.
-    pub fn check_view(&self, q: &FrameQuality) -> Result<(), Reject> {
-        self.check_geometry(q)?;
-        self.check_motion(q.speed)
-    }
-
     /// The motion limits alone: camera `speed` (mm/s, deg/s) within them.
     /// Applied whether or not the gate is enabled.
     pub fn check_motion(&self, speed: Option<(f64, f64)>) -> Result<(), Reject> {
@@ -147,6 +137,61 @@ impl ScanGateCfg {
             return Err(Reject::Ambiguous);
         }
         Ok(())
+    }
+}
+
+/// What a view that measures something (the camera, the board's shape)
+/// needs. It is not a scan frame: the scan gate's limits do not apply.
+/// Such views are taken at the scanning distance, where a partial view of
+/// the board shows a dozen corners, and they must be still in the image
+/// rather than slow in millimetres (see [`crate::image_motion`]).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct ViewGateCfg {
+    /// Fewest ChArUco corners: a pose and a few heights need far fewer
+    /// than a scan frame's stripe does.
+    pub min_corners: usize,
+    /// Fewest IPPE margin for a board-shape view: a flipped pose would
+    /// put its corners into the shape. 0 switches it off.
+    pub min_ippe_margin: f64,
+    /// Fastest corner speed (px/s at [`crate::image_motion::ImageMotion::REF_WIDTH`]).
+    /// A phone held still by hand trembles at about 8–12 Hz by a few
+    /// hundredths of a degree, which peaks near 4 °/s, ~100 px/s at
+    /// fx ≈ 1400: a limit below that is never met by hand. At 150 px/s and
+    /// 30 fps the corners move 5 px a frame at 1920 px; the blur over a
+    /// 10 ms exposure is 1.5 px and the rolling shutter's shear over a
+    /// 15 ms readout 2 px, zero-mean over the many views a solve takes.
+    pub max_image_speed_px_s: f64,
+}
+
+impl Default for ViewGateCfg {
+    fn default() -> Self {
+        ViewGateCfg { min_corners: 8, min_ippe_margin: 1.5, max_image_speed_px_s: 150.0 }
+    }
+}
+
+impl ViewGateCfg {
+    /// Corners that move at `image_speed` ([`crate::image_motion::ImageMotion::update`]):
+    /// still enough, moving, or not known yet (settling).
+    pub fn check_still(&self, image_speed: Option<f64>) -> Result<(), Reject> {
+        match image_speed {
+            None => Err(Reject::Settling),
+            Some(v) if v.is_finite() && v <= self.max_image_speed_px_s => Ok(()),
+            Some(_) => Err(Reject::Moving),
+        }
+    }
+
+    /// A view for the board's shape: enough corners, an unambiguous pose,
+    /// still. The reprojection RMS is left out: it is computed with the
+    /// shape in use, the very thing such a view may correct.
+    pub fn check(&self, q: &FrameQuality, image_speed: Option<f64>) -> Result<(), Reject> {
+        if q.corners < self.min_corners {
+            return Err(Reject::FewCorners);
+        }
+        if on(self.min_ippe_margin) && !at_most(self.min_ippe_margin, q.margin) {
+            return Err(Reject::Ambiguous);
+        }
+        self.check_still(image_speed)
     }
 }
 
@@ -214,16 +259,19 @@ mod tests {
     }
 
     #[test]
-    fn a_measuring_view_needs_no_good_fit_but_a_steady_camera_always() {
-        let g = ScanGateCfg::default();
+    fn a_measuring_view_needs_a_few_corners_a_clear_pose_and_still_corners() {
+        let g = ViewGateCfg::default();
+        let still = Some(40.0);
         // a fit off because the board's shape in use is wrong: still a view
-        assert_eq!(g.check_view(&FrameQuality { reproj_rms: 4.0, ..good() }), Ok(()));
-        assert_eq!(g.check_view(&FrameQuality { corners: 10, ..good() }), Err(Reject::FewCorners));
-        assert_eq!(g.check_view(&FrameQuality { margin: 1.1, ..good() }), Err(Reject::Ambiguous));
-        // switching the scan gate off keeps every scan frame, not every view
-        let off = ScanGateCfg { enabled: false, ..g };
-        assert_eq!(off.check_view(&FrameQuality { speed: Some((300.0, 5.0)), ..good() }), Err(Reject::Moving));
-        assert_eq!(off.check_motion(None), Err(Reject::Settling));
+        assert_eq!(g.check(&FrameQuality { reproj_rms: 4.0, ..good() }, still), Ok(()));
+        // a partial view at the scanning distance: far fewer corners than a scan frame needs
+        assert_eq!(g.check(&FrameQuality { corners: 10, ..good() }, still), Ok(()));
+        assert_eq!(g.check(&FrameQuality { corners: 6, ..good() }, still), Err(Reject::FewCorners));
+        assert_eq!(g.check(&FrameQuality { margin: 1.1, ..good() }, still), Err(Reject::Ambiguous));
+        // the camera's speed in mm/s does not matter, the corners' in the image does
+        assert_eq!(g.check(&FrameQuality { speed: Some((300.0, 30.0)), ..good() }, still), Ok(()));
+        assert_eq!(g.check(&good(), Some(400.0)), Err(Reject::Moving));
+        assert_eq!(g.check_still(None), Err(Reject::Settling));
     }
 
     #[test]

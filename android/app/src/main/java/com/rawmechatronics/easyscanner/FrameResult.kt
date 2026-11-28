@@ -19,6 +19,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
     fun flag(slot: Int) = data[slot] > 0.5f
     fun events() = data[H.EVENTS].toInt()
 
+    /** The board moves too fast in the picture for a calibration or board-shape view. */
+    val viewMoving get() = data[H.VIEW_SPEED] > data[H.VIEW_SPEED_MAX]
+
     /** Visit each layer: kind, floats per item, item count, offset of the first float. */
     inline fun forEachLayer(visit: (kind: Int, stride: Int, count: Int, offset: Int) -> Unit) {
         var i = H.LEN
@@ -112,7 +115,23 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val CALIB_EXHAUSTED = 67
         /** Why the core ended the scan by itself, a [ScanStop] reason. */
         const val SCAN_STOP_REASON = 68
-        const val LEN = 69
+        /** Tilted calibration views per side, four bits each: left lowest, then right, above, below. */
+        const val CALIB_SIDE_VIEWS = 69
+        /** Tilted views each side needs. */
+        const val CALIB_SIDE_NEED = 70
+        /** The image cells still short of calibration views, row by row from the frame's top left. */
+        const val CALIB_CELLS_MISSING = 71
+        /** The calibration's image grid as `cols + 16 * rows`. */
+        const val CALIB_GRID = 72
+        /** How fast the board's corners move in the picture (px/s at 1920 px wide); NaN when unknown. */
+        const val VIEW_SPEED = 73
+        /** The fastest a calibration or board-shape view may move: above it the phone must be held still. */
+        const val VIEW_SPEED_MAX = 74
+        /** Markers in view that are not on the configured board: a larger printed board. */
+        const val FOREIGN_MARKERS = 75
+        /** While scanning: the on-board stripe's median distance (mm) from the saved laser plane; NaN until known. */
+        const val PLANE_CHECK_MM = 76
+        const val LEN = 77
     }
 
     /** States in [H.GYRO_STATE], mirroring `scan_algo::fusion::GyroState`. */
@@ -213,6 +232,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val NONE = 0
         const val CLOUD_FULL = 1
         const val BOARD_MOVED = 2
+        /** The stripe on the board left the saved laser plane: the laser moved. */
+        const val LASER_MOVED = 3
     }
 
     /** Calibration states in [H.CALIB_STATE], mirroring `calib::CalibState`. */
@@ -237,6 +258,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val SIDE_RIGHT = 2
         const val SIDE_ABOVE = 4
         const val SIDE_BELOW = 8
+
+        /** The sides in the order of their bits and of [H.CALIB_SIDE_VIEWS]'s nibbles. */
+        val SIDES = listOf(SIDE_LEFT, SIDE_RIGHT, SIDE_ABOVE, SIDE_BELOW)
     }
 }
 

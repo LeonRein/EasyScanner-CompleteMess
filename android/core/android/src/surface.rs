@@ -20,11 +20,13 @@ pub struct SurfaceTracker {
 }
 
 impl SurfaceTracker {
-    /// For `board`, starting from the shape saved for it in `dir`, if any.
+    /// For `board`, starting from the shape saved for it in `dir`, if any:
+    /// a stand-in until this session's views measure the board again, as it
+    /// may lie a little differently every time.
     pub fn new(dir: &Path, board: BoardSpec, cfg: SurfaceCfg) -> Self {
         let mut monitor = SurfaceMonitor::new(board.width_mm(), board.height_mm(), cfg.degree);
         if let Some(saved) = config::load_surface(dir, &board) {
-            monitor.restore(saved);
+            monitor.stand_in(saved);
         }
         SurfaceTracker { cfg, board, monitor, job: None }
     }
@@ -84,10 +86,26 @@ impl SurfaceTracker {
         self.monitor.forget_views();
     }
 
-    /// Weigh a shape measured elsewhere (by the camera calibration) like
-    /// one of the tracker's own fits; a new shape is saved for the board in `dir`.
+    /// The camera model changed: drop the views, and measure the shape
+    /// again through the new one ([`SurfaceMonitor::doubt`]).
+    pub fn camera_changed(&mut self) {
+        self.restart_views();
+        self.monitor.doubt();
+    }
+
+    /// Use the shape a camera calibration measured along with K, a
+    /// stand-in until the next fit through the saved K (see
+    /// [`SurfaceMonitor::stand_in`]); views taken through the old K are
+    /// dropped. A well-determined one is saved for the board in `dir`.
     pub fn propose(&mut self, dir: &Path, fit: SurfaceFit) -> Option<Settled> {
-        self.cfg.enabled.then(|| self.settle(dir, Some(fit)))
+        if !self.cfg.enabled || !fit.height_sigma_mm.is_finite() || fit.height_sigma_mm > SurfaceMonitor::MAX_SIGMA_MM {
+            return None;
+        }
+        self.restart_views();
+        let measured = MeasuredSurface::from(fit);
+        let saved = config::save_surface(dir, &self.board, &measured);
+        self.monitor.stand_in(measured);
+        Some(Settled { verdict: Verdict::StandIn, saved })
     }
 
     /// Collect a finished fit and start the next one when due. `k` is the

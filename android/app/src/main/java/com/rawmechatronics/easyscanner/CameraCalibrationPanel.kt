@@ -21,15 +21,37 @@ class CameraCalibrationPanel(private val ctx: Context) {
 
     fun notice(s: CalibrationStatus): Notice? = when {
         s.state == Calib.REJECTED -> Notice(rejectionText(s), Notice.Level.WARNING)
-        s.needsTilt -> Notice(ctx.getString(R.string.camera_needs_tilt, sidesText(s.missingSides)), Notice.Level.INFO)
+        // a view is only taken while the picture is still
+        s.collecting && s.moving -> Notice(ctx.getString(R.string.hold_still), Notice.Level.WARNING)
+        s.collecting -> Notice(coverageText(s), Notice.Level.INFO)
         else -> null
     }
+
+    /**
+     * What the set still lacks: past the target, which views to take next;
+     * every time, the tilted views per side and whether the shaded parts of
+     * the picture still need the board.
+     */
+    private fun coverageText(s: CalibrationStatus): String = buildList {
+        if (s.needsTilt) add(ctx.getString(R.string.camera_needs_tilt, sidesText(s.missingSides)))
+        if (s.needsCells) add(ctx.getString(R.string.camera_needs_cells))
+        if (s.sideNeed > 0) {
+            add(
+                ctx.getString(
+                    R.string.camera_side_progress,
+                    s.viewsFrom(Calib.SIDE_LEFT), s.viewsFrom(Calib.SIDE_RIGHT),
+                    s.viewsFrom(Calib.SIDE_ABOVE), s.viewsFrom(Calib.SIDE_BELOW), s.sideNeed,
+                )
+            )
+        }
+        if (s.showsCells && !s.needsCells) add(ctx.getString(R.string.camera_cells_hint))
+    }.joinToString("\n")
 
     fun primary(s: CalibrationStatus, send: (Cmd) -> Unit): PanelAction {
         val (label, icon) = when (s.action) {
             CalibrationStatus.Action.START -> R.string.act_start to R.drawable.ic_play_arrow
             CalibrationStatus.Action.PAUSE -> R.string.act_pause to R.drawable.ic_pause
-            CalibrationStatus.Action.WAIT -> R.string.act_pause to R.drawable.ic_pause
+            CalibrationStatus.Action.WAIT -> R.string.act_solving to R.drawable.ic_pause
             CalibrationStatus.Action.RESUME -> R.string.act_resume to R.drawable.ic_play_arrow
             CalibrationStatus.Action.ADD_VIEWS -> R.string.act_add_views to R.drawable.ic_play_arrow
             CalibrationStatus.Action.START_OVER -> R.string.act_start_over to R.drawable.ic_play_arrow
