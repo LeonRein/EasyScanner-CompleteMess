@@ -15,6 +15,7 @@ pub mod board_surface;
 pub mod calib_coverage;
 pub mod cloud;
 pub mod config;
+pub mod corner_sharpness;
 pub mod focus;
 pub mod fusion;
 pub mod gate;

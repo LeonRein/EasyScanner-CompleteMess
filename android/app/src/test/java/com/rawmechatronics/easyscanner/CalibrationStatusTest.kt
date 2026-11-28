@@ -40,6 +40,25 @@ class CalibrationStatusTest {
     }
 
     @Test
+    fun aBoardInViewWithTooFewSharpCornersIsBlurred() {
+        fun status(corners: Int, sharp: Int, speed: Float = 50f) = CalibrationStatus.of(
+            FrameResult(H.LEN).apply {
+                data.fill(Float.NaN)
+                data[H.CALIB_STATE] = Calib.COLLECTING.toFloat()
+                data[H.N_CORNERS] = corners.toFloat()
+                data[H.CALIB_SHARP_CORNERS] = sharp.toFloat()
+                data[H.VIEW_SPEED] = speed
+                data[H.VIEW_SPEED_MAX] = 150f
+                length = H.LEN
+            }
+        )
+        assertTrue(status(20, 3).blurred)
+        assertFalse("enough sharp corners", status(20, 12).blurred)
+        assertFalse("too little of the board for any view", status(5, 0).blurred)
+        assertFalse("moving says hold still instead", status(20, 3, speed = 400f).blurred)
+    }
+
+    @Test
     fun theMainButtonFollowsTheState() {
         assertEquals(Action.START, status(Calib.IDLE).action)
         assertEquals(Action.PAUSE, status(Calib.COLLECTING, 10).action)

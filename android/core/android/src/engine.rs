@@ -14,11 +14,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use opencv::core::{CV_8UC1, Mat};
+use opencv::core::{CV_8UC1, Mat, Point2f, Vector};
 use scan_algo::atomic_file::write_atomic;
 use scan_algo::calib_coverage::{ImageGrid, ViewSide};
 use scan_algo::cloud::PointCloud;
 use scan_algo::config::{self, Config, IntrinsicsFile, SavedPlane};
+use scan_algo::corner_sharpness::{MAX_SHARP_SIGMA_PX, edge_sigma, is_sharp};
 use scan_algo::focus::laplacian_variance;
 use scan_algo::fusion::PoseFusion;
 use scan_algo::gate::{FrameQuality, GateStats, Reject};
@@ -40,6 +41,7 @@ use scan_algo::volume::Volume;
 use serde::Deserialize;
 
 use crate::board::{BoardTracker, PoseResult, corner_bbox, distance};
+use crate::calib::record::{CalibRecorder, FrameLine, PoseLine};
 use crate::calib::{CalibState, Calibration, Capture, LiveCalibrator, Outcome, Start};
 use crate::frame_out::{FrameOut, ev, h, laser_state, layer, photo_state, scan_stop};
 use crate::session_calib::{SessionCalibration, SessionPlane};
@@ -196,6 +198,13 @@ pub struct Engine {
     track: PoseTrack,
     /// How fast the board's corners move in the image, and this frame's speed.
     image_motion: ImageMotion,
+    /// The running camera calibration's record, when sessions are recorded.
+    calib_rec: Option<CalibRecorder>,
+    /// Each detected corner's edge width (px), in the tracker's order.
+    corner_sigma: Vec<Option<f32>>,
+    /// The detected corners sharp enough to calibrate with, and their ids.
+    sharp_corners: Vector<Point2f>,
+    sharp_ids: Vector<i32>,
     image_speed: Option<f64>,
     /// Gyro samples, the gyro calibration and the recent motion.
     fusion: PoseFusion,
@@ -252,6 +261,10 @@ impl Engine {
             pts_out: Vec::new(),
             track: PoseTrack::new(TRACK_FRAMES),
             image_motion: ImageMotion::default(),
+            calib_rec: None,
+            corner_sigma: Vec::new(),
+            sharp_corners: Vector::new(),
+            sharp_ids: Vector::new(),
             image_speed: None,
             fusion: PoseFusion::new(cfg.fusion),
             trigger: Trigger::default(),
@@ -328,6 +341,7 @@ impl Engine {
             self.msgs.calib = format!("camera calibration stopped: {why} — start it again");
         }
         self.calib.reset();
+        self.end_calib_record();
         if self.plane_active {
             self.msgs.plane = format!("laser lines dropped: {why}");
         }
@@ -538,6 +552,7 @@ impl Engine {
             None
         };
         self.image_speed = image_speed;
+        self.measure_corner_sharpness(f.luma(), f.y_stride(), (w as usize, hgt as usize));
         let correction = self.fusion.correction(&clock);
         let expected = self.fusion.expected_rotation(&clock);
         let pose_res = self.tracker.solve_pose(&k, self.surface.surface(), expected.as_ref(), correction.as_ref())?;
@@ -600,20 +615,36 @@ impl Engine {
         // ── live intrinsics calibration: every genuinely new, steady view ──
         // (blur and the rolling shutter's shear would go into K)
         let steady = self.cfg.view_gate.check_still(image_speed).is_ok();
-        if self.calib.collecting()
-            && let Some(p) = &pose_res
-        {
-            let msg = if !steady {
-                Some(format!("hold the phone steadier — {}/{} views", self.calib.count(), self.calib.target()))
-            } else {
-                match self.calib.offer(&self.tracker.corners, &self.tracker.ids, (w, hgt), &p.pose) {
-                    Capture::Added | Capture::NotNeeded => Some(self.calib_progress()),
-                    _ => None,
+        if self.calib.collecting() {
+            let (verdict, msg) = match &pose_res {
+                None => ("no_pose", None),
+                Some(_) if !steady => {
+                    ("moving", Some(format!("hold the phone steadier — {}/{} views", self.calib.count(), self.calib.target())))
                 }
+                Some(p) => match self.calib.offer(&self.sharp_corners, &self.sharp_ids, (w, hgt), &p.pose) {
+                    Capture::Added => ("added", Some(self.calib_progress())),
+                    Capture::NotNeeded => ("not_needed", Some(self.calib_progress())),
+                    // the board is there, but out of the depth of field
+                    Capture::TooFewCorners if n_corners >= self.calib.min_corners() => (
+                        "blurred",
+                        Some(format!(
+                            "only {} of {n_corners} corners sharp — change the distance or tilt less — {}/{} views",
+                            self.sharp_corners.len(),
+                            self.calib.count(),
+                            self.calib.target()
+                        )),
+                    ),
+                    Capture::TooFewCorners => ("too_few_corners", None),
+                    Capture::Duplicate => ("duplicate", None),
+                    Capture::Full => ("full", None),
+                    Capture::NotCollecting => ("not_collecting", None),
+                },
             };
             if let Some(m) = msg {
                 self.set_calib_msg(m);
             }
+            let pose = pose_res.as_ref().map(|p| p.pose);
+            self.record_calib_frame(ts_ns, (w, hgt), (f.luma(), f.y_stride()), pose.as_ref(), verdict);
             if self.calib.maybe_solve(self.cfg.board, self.k_base, self.surface.degree()) {
                 self.set_calib_msg(format!("solving over {} views… this takes a few seconds", self.calib.count()));
             }
@@ -792,6 +823,80 @@ impl Engine {
     }
 
     /// Where the collection stands, for the calibration's message.
+    /// Record the calibration that starts now, when sessions are recorded
+    /// and none is being recorded yet (a resumed one goes on in its record).
+    fn start_calib_record(&mut self) {
+        let Some(root) = self.cfg.sessions_root.as_ref().filter(|_| self.cfg.record_sessions && self.calib_rec.is_none()) else {
+            return;
+        };
+        let k = self.k_base;
+        let setup = serde_json::json!({
+            "board": self.cfg.board,
+            "camera_id": self.cfg.camera.id,
+            "focus_diopters": self.cfg.camera.focus_diopters,
+            "k_start": { "fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist, "width": k.width, "height": k.height },
+            "views_target": self.calib.target(),
+            "view_gate": self.cfg.view_gate,
+            "max_sharp_sigma_px": MAX_SHARP_SIGMA_PX,
+        });
+        match CalibRecorder::start(Path::new(root), &setup) {
+            Ok(r) => self.calib_rec = Some(r),
+            Err(e) => log::warn!("calibration record not started: {e}"),
+        }
+    }
+
+    /// One collecting frame into the calibration's record; a failed write ends it.
+    fn record_calib_frame(&mut self, ts_ns: i64, wh: (u32, u32), (gray, stride): (&[u8], usize), pose: Option<&Pose>, verdict: &str) {
+        let Some(rec) = self.calib_rec.as_mut() else { return };
+        let corners = self.tracker.corners.iter().zip(&self.tracker.ids).zip(&self.corner_sigma);
+        let line = |image| FrameLine {
+            ts_ns,
+            width: wh.0,
+            height: wh.1,
+            corners: corners.map(|((p, id), s)| (id, p.x, p.y, s.unwrap_or(f32::NAN))).collect(),
+            pose: pose.map(PoseLine::from),
+            image_speed: self.image_speed,
+            verdict,
+            image,
+        };
+        let written = if rec.image_due(ts_ns) { rec.image(ts_ns, gray, stride, wh).map(Some) } else { Ok(None) }
+            .and_then(|image| rec.frame(&line(image)));
+        if let Err(e) = written {
+            log::warn!("calibration record ended: {e}");
+            self.calib_rec = None;
+        }
+    }
+
+    fn record_calib_outcome(&mut self, outcome: serde_json::Value) {
+        if let Some(rec) = self.calib_rec.as_mut()
+            && let Err(e) = rec.outcome(&outcome)
+        {
+            log::warn!("calibration record ended: {e}");
+            self.calib_rec = None;
+        }
+    }
+
+    /// Close the calibration's record; " | <what it holds>" for a status line.
+    fn end_calib_record(&mut self) -> String {
+        self.calib_rec.take().map(|r| format!(" | recorded {}", r.finish())).unwrap_or_default()
+    }
+
+    /// Measure every detected corner's edge width in the grey image and
+    /// keep the sharp ones for the calibration: a tilted view at close range
+    /// is sharp only in a strip, and its blurred corners would bend K.
+    fn measure_corner_sharpness(&mut self, gray: &[u8], stride: usize, wh: (usize, usize)) {
+        self.corner_sigma.clear();
+        self.corner_sigma.extend(self.tracker.corners.iter().map(|p| edge_sigma(gray, stride, wh, [p.x, p.y])));
+        self.sharp_corners.clear();
+        self.sharp_ids.clear();
+        for ((p, id), sigma) in self.tracker.corners.iter().zip(&self.tracker.ids).zip(&self.corner_sigma) {
+            if is_sharp(*sigma) {
+                self.sharp_corners.push(p);
+                self.sharp_ids.push(id);
+            }
+        }
+    }
+
     fn calib_progress(&self) -> String {
         let c = &self.calib;
         let (n, t) = (c.count(), c.target());
@@ -838,21 +943,30 @@ impl Engine {
                 self.next_calibration += 1;
                 self.k_base = k;
                 self.camera_model_changed("camera re-calibrated");
-                self.k_file = Some(file);
+                self.record_calib_outcome(serde_json::json!({
+                    "solved": true, "saved": saved.is_ok(), "fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy,
+                    "dist": k.dist, "rms": rms, "sigma": sigma, "dropped": dropped,
+                }));
+                let record = self.end_calib_record();
                 self.msgs.calib = match saved {
                     Ok(()) => {
+                        self.k_file = Some(file);
+                        // only a saved calibration is announced: the app would take a
+                        // calibration that the next settings change reloads away
+                        self.events |= ev::INTRINSICS_SAVED;
                         let outliers = if dropped > 0 { format!(", {dropped} poor views dropped") } else { String::new() };
-                        format!("saved | fx {:.0} ±{:.1} cx {:.0} ±{:.1} rms {rms:.2}px{outliers}", k.fx, sigma[0], k.cx, sigma[2])
+                        format!("saved | fx {:.0} ±{:.1} cx {:.0} ±{:.1} rms {rms:.2}px{outliers}{record}", k.fx, sigma[0], k.cx, sigma[2])
                     }
-                    Err(e) => format!("solved (rms {rms:.2}px) but NOT saved: {e}"),
+                    Err(e) => format!("solved (rms {rms:.2}px) but NOT saved: {e}{record}"),
                 };
-                self.events |= ev::MESSAGES | ev::INTRINSICS_SAVED;
+                self.events |= ev::MESSAGES;
                 // the shape the calibration measured is a first (or another) measurement
                 if let Some(settled) = surface.and_then(|fit| self.surface.propose(&self.dir, fit)) {
                     self.surface_settled(settled);
                 }
             }
             Some(Outcome::Rejected(reason)) => {
+                self.record_calib_outcome(serde_json::json!({ "solved": false, "rejected": reason.to_string() }));
                 // the collection stops: the user reads why and decides
                 let next = if self.calib.exhausted() { "reset and start over" } else { "add views from steeper angles, or reset" };
                 self.msgs.calib = format!("not saved: {reason} — {next}");
@@ -1052,6 +1166,7 @@ impl Engine {
         o.set(h::CALIB_SIDE_NEED, self.calib.per_side() as f64);
         o.set(h::CALIB_CELLS_MISSING, f64::from(self.calib.missing_cells().bits()));
         o.set(h::CALIB_GRID, (ImageGrid::COLS + 16 * ImageGrid::ROWS) as f64);
+        o.set(h::CALIB_SHARP_CORNERS, self.sharp_corners.len() as f64);
         o.set(h::VIEW_SPEED, self.image_speed.unwrap_or(f64::NAN));
         o.set(h::VIEW_SPEED_MAX, self.cfg.view_gate.max_image_speed_px_s);
         o.set(h::PLANE_ACTIVE, self.plane_active as u8 as f64);
@@ -1086,7 +1201,15 @@ impl Engine {
     fn emit_layers(&mut self, k: &Intrinsics, pose: Option<Pose>, vol: &Volume, classified: bool, stripe: Option<&BoardStripe>) {
         let draw = self.cfg.draw;
         let b = self.cfg.board;
-        if draw.corners {
+        if draw.corners && self.calib.collecting() {
+            // while calibrating: the corners that count, and those too blurred to
+            for (sharp, kind) in [(true, layer::CORNERS_SHARP), (false, layer::CORNERS_BLURRED)] {
+                self.pts.clear();
+                let corners = self.tracker.corners.iter().zip(&self.corner_sigma);
+                self.pts.extend(corners.filter(|(_, s)| is_sharp(**s) == sharp).map(|(p, _)| [p.x, p.y]));
+                self.out.points(kind, &self.pts);
+            }
+        } else if draw.corners {
             self.pts.clear();
             self.pts.extend(self.tracker.corners.iter().map(|p| [p.x, p.y]));
             self.out.points(layer::CORNERS, &self.pts);
@@ -1141,6 +1264,7 @@ impl Engine {
             cmd::CALIB_START | cmd::CALIB_STOP | cmd::CALIB_RESET if solving => "solving… please wait".to_string(),
             cmd::CALIB_START => {
                 let how = self.calib.start();
+                self.start_calib_record();
                 self.plane_active = false;
                 self.scan_on = false;
                 match how {
@@ -1154,7 +1278,7 @@ impl Engine {
             }
             cmd::CALIB_CAPTURE => match self.track.latest().map(|p| p.pose) {
                 // the newest frame's pose, which the newest corners belong to
-                Some(pose) if !solving => match self.calib.offer(&self.tracker.corners, &self.tracker.ids, self.last_wh, &pose) {
+                Some(pose) if !solving => match self.calib.offer(&self.sharp_corners, &self.sharp_ids, self.last_wh, &pose) {
                     Capture::Added => format!("captured {}/{}", self.calib.count(), self.calib.target()),
                     Capture::NotCollecting => "start the calibration first".to_string(),
                     Capture::Full => "the set is full — reset and start over".to_string(),
@@ -1165,6 +1289,7 @@ impl Engine {
             },
             cmd::CALIB_RESET => {
                 self.calib.reset();
+                self.end_calib_record();
                 "calibration reset".to_string()
             }
             cmd::PLANE_START if !self.k_ok() => {
@@ -1265,6 +1390,7 @@ impl Engine {
             cmd::FORGET_INTRINSICS => {
                 // a solve in flight would write the file straight back
                 self.calib.reset();
+                self.end_calib_record();
                 let _ = fs::remove_file(self.dir.join(config::INTRINSICS_FILE));
                 self.k_file = None;
                 self.drop_session_calibration();

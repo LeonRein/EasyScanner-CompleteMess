@@ -193,6 +193,9 @@ pub struct Config {
     pub record_sessions: bool,
     /// A recording stops at this size (MiB).
     pub recording_max_mb: u64,
+    /// Where the app keeps its sessions. With [`Self::record_sessions`],
+    /// every camera calibration is recorded there too (`calib::record`).
+    pub sessions_root: Option<String>,
 }
 
 impl Default for Config {
@@ -218,6 +221,7 @@ impl Default for Config {
             max_cloud_points: 6_000_000,
             record_sessions: true,
             recording_max_mb: 2048,
+            sessions_root: None,
         }
     }
 }

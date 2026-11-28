@@ -42,6 +42,8 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         Layer.LASER_IN to stroke(Color.rgb(255, 255, 0), 3f, round = true),
         Layer.LASER_OUT to stroke(Color.rgb(120, 120, 120), 3f, round = true),
         Layer.LASER_FIT to stroke(Color.rgb(255, 165, 0), 2f),
+        Layer.CORNERS_SHARP to stroke(Color.rgb(74, 222, 128), 6f, round = true),
+        Layer.CORNERS_BLURRED to stroke(Color.argb(200, 150, 150, 150), 5f, round = true),
     )
 
     /** The image cells a camera calibration has not seen the board in yet. */

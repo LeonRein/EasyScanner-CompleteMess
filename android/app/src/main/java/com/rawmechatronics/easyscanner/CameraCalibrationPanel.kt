@@ -23,6 +23,7 @@ class CameraCalibrationPanel(private val ctx: Context) {
         s.state == Calib.REJECTED -> Notice(rejectionText(s), Notice.Level.WARNING)
         // a view is only taken while the picture is still
         s.collecting && s.moving -> Notice(ctx.getString(R.string.hold_still), Notice.Level.WARNING)
+        s.blurred -> Notice(ctx.getString(R.string.camera_blurred), Notice.Level.WARNING)
         s.collecting -> Notice(coverageText(s), Notice.Level.INFO)
         else -> null
     }
@@ -45,6 +46,7 @@ class CameraCalibrationPanel(private val ctx: Context) {
             )
         }
         if (s.showsCells && !s.needsCells) add(ctx.getString(R.string.camera_cells_hint))
+        add(ctx.getString(R.string.camera_corners_legend))
     }.joinToString("\n")
 
     fun primary(s: CalibrationStatus, send: (Cmd) -> Unit): PanelAction {

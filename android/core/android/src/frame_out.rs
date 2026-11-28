@@ -121,7 +121,9 @@ pub mod h {
     /// While scanning: the median distance (mm) of the stripe on the board
     /// from the saved laser plane, over the recent frames; NaN until known.
     pub const PLANE_CHECK_MM: usize = 76;
-    pub const LEN: usize = 77;
+    /// While calibrating: the corners of this frame sharp enough to count.
+    pub const CALIB_SHARP_CORNERS: usize = 77;
+    pub const LEN: usize = 78;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -187,6 +189,10 @@ pub mod layer {
     pub const LASER_IN: f32 = 10.0;
     pub const LASER_OUT: f32 = 11.0;
     pub const LASER_FIT: f32 = 12.0;
+    /// While calibrating, instead of [`CORNERS`]: the corners that count,
+    /// and those too blurred to.
+    pub const CORNERS_SHARP: f32 = 13.0;
+    pub const CORNERS_BLURRED: f32 = 14.0;
 }
 
 #[derive(Default)]

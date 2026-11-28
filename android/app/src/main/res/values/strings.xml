@@ -135,9 +135,11 @@
     <string name="note_laser_saved">Laser plane calibrated and saved.</string>
     <string name="note_laser_saved_rms">Laser plane calibrated and saved (error %1$.2f mm).</string>
     <string name="camera_needs_tilt">Enough views, but still too few tilted ones. Turn the phone about 30° so it looks at the board from %1$s.</string>
-    <string name="camera_needs_cells">Enough views, but the board has not reached the shaded parts of the picture yet. Move the phone so the board, or part of it, covers them.</string>
+    <string name="camera_needs_cells">Enough views, but the yellow parts of the picture have not seen sharp corners yet. Move the phone so a sharp part of the board covers them.</string>
     <string name="hold_still">Hold the phone still for a moment: a view is taken only while the picture is still.</string>
-    <string name="camera_cells_hint">Shaded parts of the picture still need the board; part of it is enough.</string>
+    <string name="camera_blurred">The board is too blurred here: change the distance a little until part of it is sharp, or tilt less.</string>
+    <string name="camera_corners_legend">Green corners count; grey ones are too blurred and are left out.</string>
+    <string name="camera_cells_hint">Yellow: parts of the picture that have not seen sharp corners yet. Move a sharp part of the board there.</string>
     <string name="camera_side_progress">Tilted views — left %1$d/%5$d · right %2$d/%5$d · above %3$d/%5$d · below %4$d/%5$d</string>
     <string name="side_left">the left</string>
     <string name="side_right">the right</string>
