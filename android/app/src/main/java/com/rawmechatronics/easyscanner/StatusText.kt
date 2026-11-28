@@ -23,25 +23,35 @@ class StatusText(private val ctx: Context) {
     /** How high above the board the phone is in [r] (mm), when the board is in view. */
     fun heightMm(r: FrameResult): Float? = r[H.CAM_Z].takeIf { r.flag(H.DETECTED) && !it.isNaN() }?.let { abs(it) }
 
-    /** Camera, board shape and gyro: what the calibration step still needs, on one line. */
-    fun calibrationChecks(rd: Readiness, r: FrameResult?, motion: MotionCorrection.State): String {
-        fun mark(done: Boolean) = if (done) "✓" else "○"
-        val shape = if (rd.shapeMeasured) {
-            ctx.getString(R.string.check_shape)
-        } else r?.let { surfaceCount(it) }?.let { ctx.getString(R.string.check_shape_count, it) } ?: ctx.getString(R.string.check_shape)
-        return listOf(
-            "${mark(rd.calibrated)} ${ctx.getString(R.string.check_camera)}",
-            "${mark(rd.shapeMeasured)} $shape",
-            "${mark(rd.gyroReady)} ${gyroCheck(motion)}",
-        ).joinToString("   ")
+    /**
+     * Camera, board shape and gyro: what the calibration step still needs, on
+     * one line. The counts are the progress bar's: each number shows once.
+     */
+    fun calibrationChecks(rd: Readiness, motion: MotionCorrection.State): String = checks(
+        rd.calibrated to ctx.getString(R.string.check_camera),
+        rd.shapeMeasured to ctx.getString(R.string.check_shape),
+        rd.gyroReady to gyroCheck(motion),
+    )
+
+    /**
+     * What the scan's points depend on, on one line (principle P5): the laser
+     * calibration, the board's shape and the motion correction. The numbers
+     * behind them go to the panel's detail.
+     */
+    fun scanChecks(rd: Readiness, r: FrameResult?, motion: MotionCorrection.State): String {
+        val surface = r?.get(H.SURFACE_STATE)?.toInt()
+        // being measured again (the board may have moved): not settled until it is
+        val shape = rd.shapeMeasured && surface != FrameResult.Surface.MEASURING
+        val corrected = motion != MotionCorrection.State.UNKNOWN && motion != MotionCorrection.State.GYRO_CALIBRATING
+        return checks(
+            rd.planeReady to ctx.getString(R.string.check_laser),
+            shape to ctx.getString(R.string.check_shape),
+            corrected to ctx.getString(R.string.check_motion),
+        )
     }
 
-    private fun surfaceCount(r: FrameResult): String? {
-        val views = r[H.SURFACE_VIEWS]
-        val min = r[H.SURFACE_VIEWS_MIN]
-        if (views.isNaN() || min.isNaN() || min <= 0f) return null
-        return "${views.toInt().coerceAtMost(min.toInt())}/${min.toInt()}"
-    }
+    private fun checks(vararg items: Pair<Boolean, String>) =
+        items.joinToString("   ") { (done, label) -> "${if (done) "✓" else "○"} $label" }
 
     private fun gyroCheck(motion: MotionCorrection.State) = ctx.getString(
         when (motion) {

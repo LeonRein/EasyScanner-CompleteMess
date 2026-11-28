@@ -160,7 +160,23 @@ abstract class PanelLayoutTest(
     fun laserRunning() = check(
         "laser-running",
         screen(Step.LASER, ready.copy(planeReady = false), frame(*board, H.PLANE_LINES to 5f, H.PLANE_TARGET to 12f))
-            .copy(planeActive = true, planeMessage = "laser lines: 5 held, spread 34° — tilt the phone to spread them"),
+            .copy(planeActive = true, planeMessage = "5 lines — change the phone's height and tilt between holds"),
+    )
+
+    @Test
+    fun laserDone() = check("laser-done", screen(Step.LASER, ready, frame(*board)))
+
+    @Test
+    fun scanCloudFull() = check(
+        "scan-full",
+        screen(Step.SCAN, ready, frame(*board, H.CLOUD_POINTS to 2_000_000f, H.SCAN_STOP_REASON to ScanStop.CLOUD_FULL.toFloat()))
+            .copy(sessionOpen = true),
+    )
+
+    @Test
+    fun boardTooLittleInView() = check(
+        "board-too-little",
+        screen(Step.BOARD, Readiness.NONE, frame(*board, H.N_CORNERS to 6f)).copy(lens = lens.copy(locked = false)),
     )
 
     @Test
@@ -186,7 +202,11 @@ abstract class PanelLayoutTest(
     fun saved() = check(
         "done",
         screen(Step.DONE, ready, frame(*board)).copy(
-            result = SavedResult("Saved: 124 k points, 18 photos", "Documents/EasyScanner/2026-11-28_1912", Uri.parse("content://scan.ply")),
+            result = SavedResult(
+                "Saved to Download/EasyScanner/2026-11-28_1912",
+                "scan.ply, laser.ply, 18 photos, session.json (21 files)",
+                Uri.parse("content://scan.ply"),
+            ),
         ),
     )
 
@@ -214,12 +234,23 @@ abstract class PanelLayoutTest(
 
     private fun check(name: String, s: GuidedScreen) = render(name, guided.content(s), expert = false)
 
-    private fun checkExpert(name: String, s: ExpertScreen) = render(name, expert.content(s), expert = true)
+    private fun checkExpert(name: String, s: ExpertScreen) = render(name, expert.content(s), expert = true, tab = s.mode)
 
-    private fun render(name: String, content: PanelContent, expert: Boolean) {
+    private fun render(name: String, content: PanelContent, expert: Boolean, tab: ExpertMode? = null) {
         val b = ActivityMainBinding.inflate(LayoutInflater.from(ctx))
         b.previewFrame.setBackgroundColor(Color.DKGRAY)
         b.modes.showIf(expert)
+        b.stepTitle.showIf(!expert)
+        tab?.let {
+            b.modes.check(
+                when (it) {
+                    ExpertMode.VIEW -> R.id.modeView
+                    ExpertMode.CAMERA -> R.id.modeCamera
+                    ExpertMode.LASER -> R.id.modeLaser
+                    ExpertMode.SCAN -> R.id.modeScan
+                }
+            )
+        }
         val panel = PanelView(b)
         panel.render(content)
         if (!expert) panel.setStepPosition(2, GuidedPanels.STEPS.size)
@@ -231,9 +262,13 @@ abstract class PanelLayoutTest(
         b.root.layout(0, 0, w, h)
         save(name, b.root, w, h)
 
+        // the notice is pinned over the actions: wholly on screen, its text uncut
+        if (b.notice.visibility == View.VISIBLE) {
+            assertTrue("$device/$name: the notice is squeezed", b.noticeText.height >= b.noticeText.layout.height)
+        }
         // the essential lines, all within the panel's visible part
         val viewport = b.panelScroll.height - b.panelScroll.paddingBottom
-        val essential = listOf(b.instruction, b.metric, b.progressRow, b.status, b.notice).filter { it.visibility == View.VISIBLE }
+        val essential = listOf(b.instruction, b.metric, b.progressRow, b.status).filter { it.visibility == View.VISIBLE }
         for (v in essential) {
             val bottom = bottomIn(v, b.panelScroll)
             val top = bottom - v.height
@@ -303,6 +338,7 @@ abstract class PanelLayoutTest(
         override fun snapPhoto() {}
         override fun newScan() {}
         override fun sharePly(uri: Uri) {}
+        override fun next() {}
     }
 
     private object NoExpertActions : ExpertActions {

@@ -144,13 +144,16 @@
             app:trackCornerRadius="2dp"
             app:trackThickness="4dp" />
 
-        <!-- the step's name, "3 of 5" (tap for all steps) and the help button,
-             on one line: the panel's height goes to the step's own lines -->
+        <!-- one line: the step's name (guided) or the four tool modes (expert),
+             "3 of 5" (tap for all steps), help, and the rare actions (⋮). The
+             panel's height goes to the step's own lines, and the action row
+             below keeps the same layout in every state -->
         <LinearLayout
             android:id="@+id/stepHeader"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
+            android:minHeight="48dp"
             android:orientation="horizontal">
 
             <TextView
@@ -162,6 +165,62 @@
                 android:textAppearance="?attr/textAppearanceTitleLarge"
                 android:textColor="?attr/colorOnSurface"
                 tools:text="Calibrate" />
+
+            <!-- expert mode: the four tool modes (MaterialButtons by name: the
+                 group only takes those, whichever inflater builds the screen) -->
+            <com.google.android.material.button.MaterialButtonToggleGroup
+                android:id="@+id/modes"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:visibility="gone"
+                app:selectionRequired="true"
+                app:singleSelection="true">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/modeView"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:minWidth="0dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:text="@string/mode_view" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/modeCamera"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:minWidth="0dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:text="@string/mode_camera" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/modeLaser"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:minWidth="0dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:text="@string/mode_laser" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/modeScan"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:minWidth="0dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:text="@string/mode_scan" />
+            </com.google.android.material.button.MaterialButtonToggleGroup>
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/stepLabel"
@@ -182,78 +241,34 @@
                 style="@style/Widget.Material3.Button.IconButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="-12dp"
                 android:contentDescription="@string/help"
                 app:icon="@drawable/ic_help" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/overflowButton"
+                style="@style/Widget.Material3.Button.IconButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="-12dp"
+                android:contentDescription="@string/more_actions"
+                app:icon="@drawable/ic_more_vert" />
         </LinearLayout>
 
-        <!-- expert mode: the four tool modes (MaterialButtons by name: the
-             group only takes those, whichever inflater builds the screen) -->
-        <com.google.android.material.button.MaterialButtonToggleGroup
-            android:id="@+id/modes"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            app:selectionRequired="true"
-            app:singleSelection="true">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/modeView"
-                style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:paddingStart="4dp"
-                android:paddingEnd="4dp"
-                android:text="@string/mode_view" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/modeCamera"
-                style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:paddingStart="4dp"
-                android:paddingEnd="4dp"
-                android:text="@string/mode_camera" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/modeLaser"
-                style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:paddingStart="4dp"
-                android:paddingEnd="4dp"
-                android:text="@string/mode_laser" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/modeScan"
-                style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:paddingStart="4dp"
-                android:paddingEnd="4dp"
-                android:text="@string/mode_scan" />
-        </com.google.android.material.button.MaterialButtonToggleGroup>
-
-        <!-- scrolls: at large font scales a step's content can outgrow the panel -->
+        <!-- the step's lines; scrolls only at large font scales or on a small
+             phone, and then shows that it does -->
         <ScrollView
             android:id="@+id/panelScroll"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:fadeScrollbars="false">
+            android:fadingEdgeLength="24dp"
+            android:requiresFadingEdge="vertical"
+            android:scrollbarStyle="outsideOverlay">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingTop="4dp"
                 android:paddingBottom="8dp">
 
                 <TextView
@@ -262,7 +277,7 @@
                     android:layout_height="wrap_content"
                     android:textAppearance="?attr/textAppearanceBodyLarge"
                     android:textColor="?attr/colorOnSurfaceVariant"
-                    tools:text="Move the phone slowly around the board, tilted to every side, near and far." />
+                    tools:text="Tilt the phone to each side in turn at this distance. Hold it still until the count goes up." />
 
                 <TextView
                     android:id="@+id/metric"
@@ -296,6 +311,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="12dp"
+                        android:maxWidth="200dp"
                         android:textAppearance="?attr/textAppearanceLabelLarge"
                         android:textColor="?attr/colorOnSurface"
                         tools:text="7 of 20 views" />
@@ -306,34 +322,12 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:paddingTop="8dp"
-                    android:textAppearance="?attr/textAppearanceBodyMedium"
+                    android:textAppearance="?attr/textAppearanceBodyLarge"
                     android:textColor="?attr/colorOnSurface"
                     android:visibility="gone"
-                    tools:text="✓ Camera   ○ Board shape 3/12   ✓ Gyro" />
+                    tools:text="✓ Camera   ○ Board shape   ✓ Gyro" />
 
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/notice"
-                    style="@style/Widget.Material3.CardView.Filled"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:visibility="gone">
-
-                    <TextView
-                        android:id="@+id/noticeText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:drawablePadding="10dp"
-                        android:gravity="center_vertical"
-                        android:paddingStart="12dp"
-                        android:paddingTop="8dp"
-                        android:paddingEnd="12dp"
-                        android:paddingBottom="8dp"
-                        android:textAppearance="?attr/textAppearanceBodyMedium"
-                        app:drawableStartCompat="@drawable/ic_warning" />
-                </com.google.android.material.card.MaterialCardView>
-
-                <!-- secondary: the only line that may need scrolling on a small screen -->
+                <!-- secondary: may need scrolling on a small screen -->
                 <TextView
                     android:id="@+id/detail"
                     android:layout_width="match_parent"
@@ -345,21 +339,36 @@
             </LinearLayout>
         </ScrollView>
 
-        <!-- the overflow, one secondary action and the primary one, always at the end -->
+        <!-- what needs the user's attention: pinned over the actions, never scrolled away -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/notice"
+            style="@style/Widget.Material3.CardView.Filled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="8dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/noticeText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:drawablePadding="10dp"
+                android:gravity="center_vertical"
+                android:paddingStart="12dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="8dp"
+                android:textAppearance="?attr/textAppearanceBodyMedium"
+                app:drawableStartCompat="@drawable/ic_warning" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- one secondary action and the primary one, always at the end -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
+            android:gravity="center_vertical|end"
             android:orientation="horizontal">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/overflowButton"
-                style="@style/Widget.Material3.Button.IconButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="-8dp"
-                android:contentDescription="@string/more_actions"
-                app:icon="@drawable/ic_more_vert" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/secondaryAction"
@@ -367,7 +376,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="8dp"
-                android:maxWidth="160dp"
+                android:maxWidth="180dp"
                 android:minHeight="56dp"
                 tools:text="Finish" />
 
@@ -376,8 +385,8 @@
                 style="@style/Widget.Material3.Button"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:minHeight="56dp"
                 android:layout_weight="1"
+                android:minHeight="56dp"
                 android:textAppearance="?attr/textAppearanceLabelLarge"
                 tools:text="Start" />
         </LinearLayout>
