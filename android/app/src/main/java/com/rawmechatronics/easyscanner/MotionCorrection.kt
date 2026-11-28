@@ -66,6 +66,13 @@ class MotionCorrection {
         return state
     }
 
+    /**
+     * The calibration step may finish as far as the motion goes: the gyro is
+     * calibrated, or it is known that there is none to calibrate (no
+     * samples for [WINDOW] posed frames: no gyro the scanner can use).
+     */
+    val settled get() = state != State.UNKNOWN && state != State.GYRO_CALIBRATING
+
     /** A new camera: what was known belongs to the old one. */
     fun reset() {
         posedFrames = 0

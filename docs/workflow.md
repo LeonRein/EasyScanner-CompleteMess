@@ -146,14 +146,24 @@ unless the user opened an earlier step to redo it (section 4.7).
      says so).
   The step stays on screen with the same instruction until all three hold, so
   for the user it is one pass. Each part's progress is shown.
+- **What a view is:** every corner gets a sharpness value; only sharp corners
+  (edge width about 2 px or less) count, so a tilted view contributes its
+  in-focus strip and the part outside the depth of field is left out. The
+  calibration is solved after 64 views, sharp corners in all 12 image cells,
+  and views tilted at least 20° from each side; the solve must pass the RMS
+  and focal-length gates. The overlay shows counting corners green, blurred
+  ones grey, unvisited cells yellow, and the live tilt.
 - **Saved values:** per Leon's decision of 2026-11-28 the camera and the board
   are measured in every session. A saved calibration at the same focus is not
-  offered in the guided flow; it may seed the solve.
+  offered in the guided flow. The camera's own reported intrinsics are only the
+  start value of the solve; nothing phone-specific is built in, so the solve
+  works on any phone from its own views.
 - **Exceptions:**
   - Phone moving: views are not taken; the hint says *hold still*.
-  - Board blurred (phone left the locked distance): the hint says *out of
-    focus, go back to the distance you locked at*; the Focus step stays
-    reachable.
+  - Board blurred (phone left the locked distance): its corners are drawn
+    grey and do not count; when no board is found at all, the hint says
+    *board not found* with the distance measured at the lock. The Focus step
+    stays reachable.
   - Solve rejected (too few views, RMS, implausible, focal not pinned,
     failure): the reason is shown; *Add views* continues the same set; *Start
     over* clears it; a full set allows only *Start over*. Never a loop that

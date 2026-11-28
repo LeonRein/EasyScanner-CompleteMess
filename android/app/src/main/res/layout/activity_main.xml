@@ -7,14 +7,15 @@
     android:background="?attr/colorSurfaceContainerLowest"
     android:fitsSystemWindows="true">
 
-    <!-- the panel keeps at least the bottom third: on a short screen the
-         camera picture shrinks (letterboxed) rather than squeeze the buttons -->
+    <!-- the panel keeps the bottom part of the screen (40 %, half on a short
+         screen): the camera picture shrinks (letterboxed) rather than push the
+         step's essential lines out of view (docs/workflow.md, principle P6) -->
     <androidx.constraintlayout.widget.Guideline
         android:id="@+id/previewLimit"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        app:layout_constraintGuide_percent="0.66" />
+        app:layout_constraintGuide_percent="@dimen/preview_limit" />
 
     <!-- the camera picture; its aspect is set in code, the overlay maps onto it -->
     <FrameLayout
@@ -286,13 +287,14 @@
                 </LinearLayout>
 
                 <TextView
-                    android:id="@+id/detail"
+                    android:id="@+id/status"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:paddingTop="8dp"
                     android:textAppearance="?attr/textAppearanceBodyMedium"
-                    android:textColor="?attr/colorOnSurfaceVariant"
-                    android:visibility="gone" />
+                    android:textColor="?attr/colorOnSurface"
+                    android:visibility="gone"
+                    tools:text="✓ Camera   ○ Board shape 3/12   ✓ Gyro" />
 
                 <com.google.android.material.card.MaterialCardView
                     android:id="@+id/notice"
@@ -312,6 +314,16 @@
                         android:textAppearance="?attr/textAppearanceBodyMedium"
                         app:drawableStartCompat="@drawable/ic_warning" />
                 </com.google.android.material.card.MaterialCardView>
+
+                <!-- secondary: the only line that may need scrolling on a small screen -->
+                <TextView
+                    android:id="@+id/detail"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="8dp"
+                    android:textAppearance="?attr/textAppearanceBodyMedium"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:visibility="gone" />
             </LinearLayout>
         </ScrollView>
 

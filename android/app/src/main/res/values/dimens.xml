@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- where the camera picture ends at most, as a fraction of the screen
+         height: a short screen gives the panel half of it -->
+    <item name="preview_limit" format="float" type="dimen">0.5</item>
+</resources>

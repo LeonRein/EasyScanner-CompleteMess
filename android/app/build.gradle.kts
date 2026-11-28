@@ -72,6 +72,11 @@ android {
         viewBinding = true
     }
 
+    testOptions {
+        // the layout tests inflate the real screens with their resources
+        unitTests.isIncludeAndroidResources = true
+    }
+
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs"))
 }
 
@@ -90,6 +95,8 @@ dependencies {
     implementation("androidx.preference:preference-ktx:1.2.1")
 
     testImplementation("junit:junit:4.13.2")
+    // the panel layout tests (PanelLayoutTest): real layouts, measured and drawn on the JVM
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }
 
 // ── Rust core (../core) ─────────────────────────────────────────────────────

@@ -1,0 +1,301 @@
+package com.rawmechatronics.easyscanner
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.net.Uri
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.appcompat.view.ContextThemeWrapper
+import com.google.android.material.button.MaterialButton
+import com.rawmechatronics.easyscanner.FrameResult.Calib
+import com.rawmechatronics.easyscanner.FrameResult.H
+import com.rawmechatronics.easyscanner.FrameResult.ScanStop
+import com.rawmechatronics.easyscanner.FrameResult.Surface
+import com.rawmechatronics.easyscanner.MotionCorrection.State
+import com.rawmechatronics.easyscanner.databinding.ActivityMainBinding
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import kotlin.math.roundToInt
+
+/**
+ * Every guided step and expert tab, laid out on the scanner screen's real
+ * layout at a phone's size (docs/workflow.md, principle P6): the step's
+ * essential lines (instruction, figure, progress, status, notice) are all
+ * within the panel without scrolling, and no button label wraps. Each case
+ * is also saved as a picture under build/screenshots/, for review.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+abstract class PanelLayoutTest(private val device: String, private val widthDp: Int, private val heightDp: Int) {
+
+    private val ctx = ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.Theme_EasyScanner)
+    private val settings = AppSettings.load(ctx)
+
+    private val guided = GuidedPanels(ctx, NoGuidedActions)
+    private val expert = ExpertPanels(ctx, NoExpertActions)
+
+    private val ready = Readiness(
+        boardConfirmed = true,
+        focusLocked = true,
+        calibrated = true,
+        shapeMeasured = true,
+        gyroReady = true,
+        planeReady = true,
+    )
+    private val calibrating = Readiness.NONE.copy(boardConfirmed = true, focusLocked = true)
+    private val lens = LensState(diopters = 3.8f, settled = true, locked = true)
+    private val lock = FocusLock(3.8f, heightMm = 262f)
+
+    private fun frame(vararg slots: Pair<Int, Float>) = FrameResult(H.LEN).apply {
+        data.fill(Float.NaN)
+        data[H.VIEW_SPEED] = 0f
+        data[H.VIEW_SPEED_MAX] = 1f
+        slots.forEach { (slot, v) -> data[slot] = v }
+        length = H.LEN
+    }
+
+    private val board = arrayOf(H.DETECTED to 1f, H.N_CORNERS to 42f, H.N_MARKERS to 24f, H.FOREIGN_MARKERS to 0f, H.CAM_Z to -262f)
+
+    private fun screen(step: Step, readiness: Readiness, frame: FrameResult?, motion: State = State.FULL) = GuidedScreen(
+        step = step,
+        frame = frame,
+        settings = settings,
+        readiness = readiness,
+        lens = lens,
+        focusLock = lock,
+        lockToKeep = false,
+        motion = motion,
+        planeActive = false,
+        scanOn = false,
+        sessionOpen = false,
+        planeMessage = null,
+        calibStopped = null,
+        result = SavedResult(""),
+    )
+
+    @Test
+    fun boardFound() = check("board-found", screen(Step.BOARD, Readiness.NONE, frame(*board)).copy(lens = lens.copy(locked = false)))
+
+    @Test
+    fun boardMismatch() = check("board-mismatch", screen(Step.BOARD, Readiness.NONE, frame(H.DETECTED to 0f, H.N_MARKERS to 9f)).copy(lens = lens.copy(locked = false)))
+
+    @Test
+    fun boardBlurredByALock() = check("board-locked-blind", screen(Step.BOARD, Readiness.NONE, frame(H.DETECTED to 0f, H.N_MARKERS to 0f)))
+
+    @Test
+    fun focusOnAutofocus() = check(
+        "focus-auto",
+        screen(Step.FOCUS, Readiness.NONE.copy(boardConfirmed = true), frame(*board)).copy(lens = lens.copy(locked = false), focusLock = null),
+    )
+
+    @Test
+    fun focusLocked() = check("focus-locked", screen(Step.FOCUS, calibrating, frame(*board)))
+
+    @Test
+    fun focusLockToKeep() = check(
+        "focus-keep",
+        screen(Step.FOCUS, Readiness.NONE.copy(boardConfirmed = true), frame(*board)).copy(lockToKeep = true, focusLock = null),
+    )
+
+    @Test
+    fun focusNotLockable() = check(
+        "focus-fixed",
+        screen(Step.FOCUS, Readiness.NONE.copy(boardConfirmed = true), frame(*board)).copy(lens = LensState(null, false, false, lockable = false)),
+    )
+
+    private val collecting = arrayOf(
+        *board,
+        H.CALIB_STATE to Calib.COLLECTING.toFloat(), H.CALIB_COUNT to 64f, H.CALIB_TARGET to 64f,
+        H.CALIB_MISSING_SIDES to (Calib.SIDE_LEFT or Calib.SIDE_ABOVE).toFloat(),
+        H.CALIB_SIDE_VIEWS to (1 or (5 shl 4) or (2 shl 8) or (6 shl 12)).toFloat(), H.CALIB_SIDE_NEED to 4f,
+        H.CALIB_CELLS_MISSING to 0b1001.toFloat(), H.CALIB_GRID to (4 or (3 shl 4)).toFloat(),
+        H.SURFACE_VIEWS to 3f, H.SURFACE_VIEWS_MIN to 12f,
+    )
+
+    @Test
+    fun calibrateCollecting() = check("calibrate-collecting", screen(Step.CALIBRATE, calibrating, frame(*collecting), State.GYRO_CALIBRATING))
+
+    @Test
+    fun calibrateRejected() = check(
+        "calibrate-rejected",
+        screen(
+            Step.CALIBRATE, calibrating,
+            frame(*collecting, H.CALIB_STATE to Calib.REJECTED.toFloat(), H.CALIB_REJECTION to Calib.REJECT_FOCAL_UNCERTAIN.toFloat()),
+        ),
+    )
+
+    @Test
+    fun calibrateFinishing() = check(
+        "calibrate-finishing",
+        screen(
+            Step.CALIBRATE, calibrating.copy(calibrated = true),
+            frame(*board, H.CALIB_STATE to Calib.SAVED.toFloat(), H.SURFACE_VIEWS to 7f, H.SURFACE_VIEWS_MIN to 12f),
+            State.GYRO_CALIBRATING,
+        ),
+    )
+
+    @Test
+    fun calibrateDone() = check("calibrate-done", screen(Step.CALIBRATE, ready.copy(planeReady = false), frame(*board)))
+
+    @Test
+    fun laserRunning() = check(
+        "laser-running",
+        screen(Step.LASER, ready.copy(planeReady = false), frame(*board, H.PLANE_LINES to 5f, H.PLANE_TARGET to 12f))
+            .copy(planeActive = true, planeMessage = "laser lines: 5 held, spread 34° — tilt the phone to spread them"),
+    )
+
+    @Test
+    fun scanPlaceTheObject() = check("scan-place", screen(Step.SCAN, ready, frame(*board)))
+
+    @Test
+    fun scanRunning() = check(
+        "scan-running",
+        screen(
+            Step.SCAN, ready,
+            frame(*board, H.CLOUD_POINTS to 124_000f, H.PLANE_CHECK_MM to 0.4f, H.SURFACE_STATE to Surface.VERIFIED.toFloat(), H.SURFACE_PV_MM to 0.8f),
+        ).copy(scanOn = true, sessionOpen = true),
+    )
+
+    @Test
+    fun scanStoppedByTheLaser() = check(
+        "scan-laser-moved",
+        screen(Step.SCAN, ready, frame(*board, H.CLOUD_POINTS to 48_000f, H.SCAN_STOP_REASON to ScanStop.LASER_MOVED.toFloat()))
+            .copy(sessionOpen = true),
+    )
+
+    @Test
+    fun saved() = check(
+        "done",
+        screen(Step.DONE, ready, frame(*board)).copy(
+            result = SavedResult("Saved: 124 k points, 18 photos", "Documents/EasyScanner/2026-11-28_1912", Uri.parse("content://scan.ply")),
+        ),
+    )
+
+    private fun expertScreen(mode: ExpertMode, frame: FrameResult) = ExpertScreen(
+        mode = mode,
+        frame = frame,
+        details = listOf("motion: gyro and rolling shutter corrected", "calib: saved | fx 1382 ±1.2 cx 961 ±0.8 rms 0.31px"),
+        laserEnabled = true,
+        planeActive = mode == ExpertMode.LASER,
+        scanOn = false,
+        photosOpen = false,
+    )
+
+    @Test
+    fun expertView() = checkExpert("expert-view", expertScreen(ExpertMode.VIEW, frame(*board)))
+
+    @Test
+    fun expertCamera() = checkExpert("expert-camera", expertScreen(ExpertMode.CAMERA, frame(*collecting)))
+
+    @Test
+    fun expertLaser() = checkExpert("expert-laser", expertScreen(ExpertMode.LASER, frame(*board, H.PLANE_LINES to 5f, H.PLANE_TARGET to 12f)))
+
+    @Test
+    fun expertScan() = checkExpert("expert-scan", expertScreen(ExpertMode.SCAN, frame(*board, H.CLOUD_POINTS to 124_000f)))
+
+    private fun check(name: String, s: GuidedScreen) = render(name, guided.content(s), expert = false)
+
+    private fun checkExpert(name: String, s: ExpertScreen) = render(name, expert.content(s), expert = true)
+
+    private fun render(name: String, content: PanelContent, expert: Boolean) {
+        val b = ActivityMainBinding.inflate(LayoutInflater.from(ctx))
+        b.previewFrame.setBackgroundColor(Color.DKGRAY)
+        b.modes.showIf(expert)
+        val panel = PanelView(b)
+        panel.render(content)
+        if (!expert) panel.setStepPosition(2, GuidedPanels.STEPS.size)
+
+        val density = ctx.resources.displayMetrics.density
+        val w = (widthDp * density).roundToInt()
+        val h = (heightDp * density).roundToInt()
+        b.root.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+        b.root.layout(0, 0, w, h)
+        save(name, b.root, w, h)
+
+        // the essential lines, all within the panel's visible part
+        val viewport = b.panelScroll.height - b.panelScroll.paddingBottom
+        val essential = listOf(b.instruction, b.metric, b.progressRow, b.status, b.notice).filter { it.visibility == View.VISIBLE }
+        for (v in essential) {
+            val bottom = bottomIn(v, b.panelScroll)
+            assertTrue(
+                "$device/$name: ${ctx.resources.getResourceEntryName(v.id)} ends at $bottom px, below the visible $viewport px",
+                bottom <= viewport,
+            )
+        }
+        for (button in listOf(b.primaryAction, b.secondaryAction).filter { it.visibility == View.VISIBLE }) {
+            assertTrue("$device/$name: \"${button.text}\" wraps", button.lineCount <= 1)
+        }
+        val texts = listOf(b.instruction, b.status, b.noticeText, b.progressLabel, b.stepTitle).filter { it.visibility == View.VISIBLE }
+        for (t in texts) assertTrue("$device/$name: ${ctx.resources.getResourceEntryName(t.id)} is cut off", !t.isEllipsized())
+    }
+
+    /** The bottom of [v] in [ancestor]'s content coordinates. */
+    private fun bottomIn(v: View, ancestor: ViewGroup): Int {
+        var bottom = v.bottom
+        var parent = v.parent as View
+        while (parent !== ancestor) {
+            bottom += parent.top
+            parent = parent.parent as View
+        }
+        return bottom
+    }
+
+    private fun TextView.isEllipsized(): Boolean {
+        val l = layout ?: return false
+        return (0 until l.lineCount).any { l.getEllipsisCount(it) > 0 }
+    }
+
+    private fun save(name: String, root: View, w: Int, h: Int) {
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bitmap))
+        val dir = File("build/screenshots/$device").apply { mkdirs() }
+        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private object NoGuidedActions : GuidedActions {
+        override fun openStep(step: Step) {}
+        override fun confirmBoard() {}
+        override fun chooseBoard() {}
+        override fun lockFocus(diopters: Float) {}
+        override fun keepFocusLock() {}
+        override fun unlockFocus(confirm: Boolean) {}
+        override fun calibration(cmd: Cmd) {}
+        override fun measureShapeAgain() {}
+        override fun togglePlane() {}
+        override fun forcePlane() {}
+        override fun toggleScan() {}
+        override fun finishScan() {}
+        override fun discardScan() {}
+        override fun snapPhoto() {}
+        override fun newScan() {}
+        override fun sharePly(uri: Uri) {}
+    }
+
+    private object NoExpertActions : ExpertActions {
+        override fun toggleLaserDetection() {}
+        override fun command(cmd: Cmd) {}
+        override fun forcePlane() {}
+        override fun toggleScan() {}
+        override fun exportPly() {}
+        override fun togglePhotos() {}
+        override fun confirm(label: Int, question: Int, run: () -> Unit) {}
+        override fun showHelp(text: String) {}
+    }
+}
+
+/** Pixel 10 Pro, the screen below its status bar and gesture bar. */
+@Config(sdk = [34], qualifiers = "w410dp-h838dp-port-xxhdpi")
+class Pixel10ProPanelLayoutTest : PanelLayoutTest("pixel10pro", 410, 838)
+
+/** A small phone with three-button navigation. */
+@Config(sdk = [34], qualifiers = "w360dp-h568dp-port-xhdpi")
+class SmallPhonePanelLayoutTest : PanelLayoutTest("small", 360, 568)

@@ -151,6 +151,9 @@ pub mod scan_stop {
     pub const BOARD_MOVED: f64 = 2.0;
     /// The stripe on the board left the saved laser plane: the laser moved.
     pub const LASER_MOVED: f64 = 3.0;
+    /// The board, camera, lens focus, camera calibration or laser plane
+    /// changed: the cloud so far was measured through the old setup.
+    pub const SETUP_CHANGED: f64 = 4.0;
 }
 
 /// Values of `h::PHOTO_STATE`.

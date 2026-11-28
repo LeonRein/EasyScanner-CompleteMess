@@ -15,6 +15,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
     var procMs = 0.0
     var timestampNs = 0L
 
+    /** The [FrameProcessor.generation] of the configuration it was processed with. */
+    var generation = 0
+
     operator fun get(slot: Int): Float = data[slot]
     fun flag(slot: Int) = data[slot] > 0.5f
     fun events() = data[H.EVENTS].toInt()
@@ -234,6 +237,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val BOARD_MOVED = 2
         /** The stripe on the board left the saved laser plane: the laser moved. */
         const val LASER_MOVED = 3
+        /** The board, camera, focus, camera calibration or laser plane changed. */
+        const val SETUP_CHANGED = 4
     }
 
     /** Calibration states in [H.CALIB_STATE], mirroring `calib::CalibState`. */

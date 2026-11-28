@@ -14,11 +14,14 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.EasyScanner">
 
+        <!-- the scanner screen is one session (docs/workflow.md, P1): it handles
+             every configuration change itself, since being recreated would
+             lose the session's calibrations -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:screenOrientation="portrait"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|locale|layoutDirection|fontScale">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

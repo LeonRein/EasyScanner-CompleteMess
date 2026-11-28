@@ -702,7 +702,7 @@ fn a_laser_that_left_its_saved_plane_pauses_the_scan() {
 
     // the laser sits 5 mm off the plane it was calibrated at
     save(d_true + 5.0);
-    configure(&mut e, k, "");
+    assert!(e.command(cmd::ADOPT_SAVED, "").contains("laser plane"), "{}", e.messages());
     let out = scan_for(&mut e, 45);
     assert_eq!(out[h::SCAN_ON], 0.0, "{}", e.messages());
     assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::LASER_MOVED);
@@ -744,7 +744,7 @@ fn configure_focus(e: &mut Engine, k: Intrinsics, focus: f64) {
 }
 
 #[test]
-fn another_focus_retires_the_laser_plane_until_the_calibrated_one_is_back() {
+fn another_focus_ends_the_session_calibration_and_the_plane() {
     let k = truth_k();
     let (n_true, d_true) = truth_plane();
     let (mut e, dir) = engine("focus", k);
@@ -753,6 +753,13 @@ fn another_focus_retires_the_laser_plane_until_the_calibrated_one_is_back() {
     configure_focus(&mut e, k, 3.0);
     let r = Renderer::new();
     let yuv = r.render(&k, &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), Some((n_true, d_true)));
+
+    // files of an earlier session count for nothing by being on disk
+    let out = step(&mut e, &yuv);
+    assert_eq!((out[h::K_OK], out[h::PLANE_OK]), (0.0, 0.0), "{}", e.messages());
+    assert!(e.command(cmd::SCAN_START, "").contains("calibrate the camera"), "{}", e.messages());
+    assert!(e.command(cmd::PLANE_START, "").contains("calibrate the camera"), "{}", e.messages());
+    assert!(e.command(cmd::ADOPT_SAVED, "").contains("laser plane"), "{}", e.messages());
     let out = step(&mut e, &yuv);
     assert_eq!((out[h::K_OK], out[h::PLANE_OK]), (1.0, 1.0), "{}", e.messages());
 
@@ -760,16 +767,36 @@ fn another_focus_retires_the_laser_plane_until_the_calibrated_one_is_back() {
     configure_focus(&mut e, k, 2.0);
     let out = step(&mut e, &yuv);
     assert_eq!((out[h::K_OK], out[h::PLANE_OK]), (0.0, 0.0), "{}", e.messages());
-    let msg = e.command(cmd::SCAN_START, "");
-    assert!(msg.contains("another focus"), "{msg}");
+    assert!(e.command(cmd::SCAN_START, "").contains("calibrate the camera"), "{}", e.messages());
     assert!(e.command(cmd::PLANE_START, "").contains("calibrate the camera"), "{}", e.messages());
     assert_eq!(step(&mut e, &yuv)[h::SCAN_ON], 0.0);
 
-    // back at the calibrated focus, both are in use again
+    // back at the old focus nothing comes back by itself: the lens was moved
     configure_focus(&mut e, k, 3.0);
     let out = step(&mut e, &yuv);
-    assert_eq!((out[h::K_OK], out[h::PLANE_OK]), (1.0, 1.0), "{}", e.messages());
+    assert_eq!((out[h::K_OK], out[h::PLANE_OK]), (0.0, 0.0), "{}", e.messages());
+}
+
+#[test]
+fn a_scan_without_a_session_ends_when_the_setup_changes() {
+    let k = truth_k();
+    let (n_true, d_true) = truth_plane();
+    let (mut e, dir) = engine("setup_changed", k);
+    config::save_plane(&dir, "test", &config::SavedPlane { n: n_true, d: d_true, k: Some(k) }, 0.3, 1000).unwrap();
+    calibrated(&mut e, &dir, k);
+    let r = Renderer::new();
+    let still = r.render(&k, &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), Some((n_true, d_true)));
     assert!(e.command(cmd::SCAN_START, "").starts_with("scanning"), "{}", e.messages());
+    for _ in 0..10 {
+        step(&mut e, &still);
+    }
+    // another board in the settings: the scan stops and its cloud goes, session or not
+    configure(&mut e, k, r#","board":{"squares_x":6,"squares_y":8,"square_mm":45.0,"marker_mm":33.3,"dict":5}"#);
+    let out = step(&mut e, &still);
+    assert_eq!(out[h::SCAN_ON], 0.0, "{}", e.messages());
+    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::SETUP_CHANGED);
+    assert_eq!(out[h::CLOUD_POINTS], 0.0);
+    assert_eq!(out[h::K_OK], 0.0, "a calibration against the old board's geometry does not carry over");
 }
 
 #[test]
@@ -803,10 +830,14 @@ fn gyro_and_row_timing_reach_the_pose() {
     assert!(err < 1.5, "a correction for no motion moved the camera by {err:.2} mm");
 }
 
-/// The truth K saved as this camera's calibration, so the engine trusts it.
+/// The truth K saved as this camera's calibration and adopted as this
+/// session's (with a plane saved through it, if there is one), so the
+/// engine trusts it.
 fn calibrated(e: &mut Engine, dir: &std::path::Path, k: Intrinsics) {
     save_truth_intrinsics(dir, k, None);
     configure(e, k, "");
+    let msg = e.command(cmd::ADOPT_SAVED, "");
+    assert!(msg.ends_with("in use"), "{msg}");
 }
 
 /// `k` saved as this camera's calibration, taken at lens focus `focus`.

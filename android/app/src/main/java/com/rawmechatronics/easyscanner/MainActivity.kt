@@ -50,8 +50,6 @@ import kotlin.math.roundToInt
  */
 class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
-    private enum class Mode { VIEW, CAMERA, LASER, SCAN }
-
     private lateinit var b: ActivityMainBinding
     private lateinit var mgr: CameraManager
     private lateinit var processor: FrameProcessor
@@ -70,7 +68,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      */
     @Volatile private var pinnedSize: Pair<String, android.util.Size>? = null
     private var settings: AppSettings? = null
-    private var mode = Mode.VIEW
+    private var mode = ExpertMode.VIEW
     private var messages = JSONObject()
     private val fps = FpsMeter()
 
@@ -110,9 +108,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private val wizard = Wizard()
     /** The guided steps the user did since the app started: only these count as done. */
     private val session = SessionProgress()
-    private var readiness = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, shapeMeasured = false, planeReady = false)
+    private var readiness = Readiness.NONE
     private lateinit var panel: PanelView
-    private lateinit var calibPanel: CameraCalibrationPanel
+    private lateinit var statusText: StatusText
+    private lateinit var guidedPanels: GuidedPanels
+    private lateinit var expertPanels: ExpertPanels
     /** The last copy to Download, for the Saved step, and the session it is of. */
     private var copied: SessionExport.Copied? = null
     private var exporting: File? = null
@@ -174,7 +174,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         processor = FrameProcessor(filesDir.absolutePath, this)
         camera = CameraController(
             mgr, processor.handler, processor,
-            onError = { msg -> main.post { onError(msg) } },
+            onError = { msg -> main.post { onCameraError(msg) } },
             onSizeFailed = { size -> main.post { fallBackFrom(size) } },
             onStill = ::onStill,
             onStillFailed = { msg, fatal -> main.post { onStillFailed(msg, fatal) } },
@@ -187,7 +187,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         settings = AppSettings.load(this)
 
         panel = PanelView(b)
-        calibPanel = CameraCalibrationPanel(this)
+        statusText = StatusText(this)
+        guidedPanels = GuidedPanels(this, guidedActions)
+        expertPanels = ExpertPanels(this, expertActions)
         b.settingsButton.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
         b.libraryButton.setOnClickListener { startActivity(Intent(this, LibraryActivity::class.java)) }
         b.stepLabel.setOnClickListener { showSteps() }
@@ -199,10 +201,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         b.modes.addOnButtonCheckedListener { _, id, checked ->
             if (checked && expert) setMode(
                 when (id) {
-                    R.id.modeCamera -> Mode.CAMERA
-                    R.id.modeLaser -> Mode.LASER
-                    R.id.modeScan -> Mode.SCAN
-                    else -> Mode.VIEW
+                    R.id.modeCamera -> ExpertMode.CAMERA
+                    R.id.modeLaser -> ExpertMode.LASER
+                    R.id.modeScan -> ExpertMode.SCAN
+                    else -> ExpertMode.VIEW
                 }
             )
         }
@@ -213,7 +215,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
         }
         applyInterface()
-        setMode(Mode.VIEW)
+        setMode(ExpertMode.VIEW)
     }
 
     override fun onResume() {
@@ -254,7 +256,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun startCamera() {
         if (cameraStarted || !b.texture.isAvailable || !hasCameraPermission()) return
         cameraStarted = true
-        val st = AppSettings.load(this)
+        var st = AppSettings.load(this)
         settings = st
         applyInterface()
         // the camera service can refuse even the lookup (camera disabled by a policy, a service error)
@@ -270,6 +272,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             showNote(getString(R.string.camera_unavailable, e.message ?: e.reason.toString()), Snackbar.LENGTH_INDEFINITE)
             cameraStarted = false
             return
+        }
+        if (info?.id?.let { it != inf.id } == true) {
+            // a lock belongs to the lens it was set on: another camera starts on autofocus
+            AppStart.begin(prefs())
+            st = AppSettings.load(this)
+            settings = st
         }
         info = inf
         cameraNote?.dismiss()
@@ -330,13 +338,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     override fun onResult(r: FrameResult) {
         fps.tick(r.timestampNs)
         motion.update(r)
+        // with or without the governor: a reopened camera starts where the views were taken
+        pinnedSize = info?.takeIf { holdsFrameSize(r) }?.let { it.id to android.util.Size(r[H.FRAME_W].toInt(), r[H.FRAME_H].toInt()) }
         governor?.let { g ->
-            val photos = r[H.PHOTO_STATE].toInt()
-            // one size per calibration set (a new size starts it over), and per
-            // photo session (its stills share one K)
-            g.frozen = CalibrationStatus.of(r).holdsViews || (photos != Photo.OFF && photos != Photo.NO_PHOTOS)
+            g.frozen = holdsFrameSize(r)
             val from = g.size
-            pinnedSize = info?.takeIf { g.frozen }?.let { it.id to android.util.Size(r[H.FRAME_W].toInt(), r[H.FRAME_H].toInt()) }
             // frames still in flight from before a switch say nothing about the new size
             if (r[H.FRAME_W].toInt() != from.width || r[H.FRAME_H].toInt() != from.height) return@let
             g.onFrame(r.procMs, System.nanoTime())?.let { idx ->
@@ -350,12 +356,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (saved != 0) {
             val rms = r[if (saved and Ev.INTRINSICS_SAVED != 0) H.CALIB_RMS else H.PLANE_RMS]
             main.post {
-                if (saved and Ev.INTRINSICS_SAVED != 0) {
-                    session.acceptCalibration()
-                    // the shape so far was seen through the old calibration: the core measures it again
-                    session.forgetShape()
-                }
-                if (saved and Ev.PLANE_SAVED != 0) session.acceptPlane()
+                // the shape so far was seen through the old calibration: the core measures it again
+                if (saved and Ev.INTRINSICS_SAVED != 0) session.newCalibration()
                 // a calibration step is complete: say so, as the guided flow moves on to the next step
                 showNote(savedNote(saved, rms))
                 wizard.completed(currentReadiness())
@@ -371,8 +373,17 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     /**
-     * What a calibration that was just saved ([events] bits) means, and what
-     * comes next; [rms] is its error, in px for the camera, in mm for the laser.
+     * One size per calibration set (a new size starts it over), and per
+     * photo session (its stills share one K).
+     */
+    private fun holdsFrameSize(r: FrameResult): Boolean {
+        val photos = r[H.PHOTO_STATE].toInt()
+        return CalibrationStatus.of(r).holdsViews || (photos != Photo.OFF && photos != Photo.NO_PHOTOS)
+    }
+
+    /**
+     * What a calibration that was just saved ([events] bits) means; [rms] is
+     * its error, in px for the camera, in mm for the laser.
      */
     private fun savedNote(events: Int, rms: Float): String {
         val camera = events and Ev.INTRINSICS_SAVED != 0
@@ -382,12 +393,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             rms.isNaN() -> getString(R.string.note_laser_saved)
             else -> getString(R.string.note_laser_saved_rms, rms)
         }
-        val next = when {
-            expert -> null
-            camera -> getString(R.string.note_next_laser)
-            else -> getString(R.string.note_next_scan)
-        }
-        return listOfNotNull(what, next).joinToString(" ")
+        return what
     }
 
     override fun onPhotoDue() {
@@ -458,15 +464,15 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val newCalib = r.flag(H.CALIB_ACTIVE)
         val newPlane = r.flag(H.PLANE_ACTIVE)
         val newScan = r.flag(H.SCAN_ON)
+        val stopReason = r[H.SCAN_STOP_REASON].toInt()
         if (closedByCore) {
             val dir = photoDir
             endPhotos()
             // its files are kept: hand them to Download right away rather than at the next start
-            dir?.let { exportClosed(it) }
+            dir?.let { exportClosed(it, stopReasonText(stopReason)) }
         }
-        val stopReason = r[H.SCAN_STOP_REASON].toInt()
         if (newCalib != calibActive || newPlane != planeActive || newScan != scanOn) {
-            if (scanOn && !newScan && !closedByCore) explainScanStop(stopReason)
+            if (scanOn && !newScan && !closedByCore) stopReasonText(stopReason)?.let { showNote(it) }
             calibActive = newCalib
             planeActive = newPlane
             scanOn = newScan
@@ -481,9 +487,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         messages.keys().asSequence().mapNotNull { messages.opt(it) as? String }.filter { it.isNotEmpty() }.toList()
 
     private fun boardStatusOf(r: FrameResult) = when {
-        r[H.FOREIGN_MARKERS] >= FOREIGN_MARKERS -> BoardStatus(getString(R.string.board_status_mismatch), BoardStatus.Kind.MISMATCH)
+        r[H.FOREIGN_MARKERS] >= GuidedPanels.FOREIGN_MARKERS -> BoardStatus(getString(R.string.board_status_mismatch), BoardStatus.Kind.MISMATCH)
         r.flag(H.DETECTED) -> BoardStatus(getString(R.string.board_status_found), BoardStatus.Kind.FOUND)
-        r[H.N_MARKERS] >= MISMATCH_MARKERS -> BoardStatus(getString(R.string.board_status_mismatch), BoardStatus.Kind.MISMATCH)
+        r[H.N_MARKERS] >= GuidedPanels.MISMATCH_MARKERS -> BoardStatus(getString(R.string.board_status_mismatch), BoardStatus.Kind.MISMATCH)
         else -> BoardStatus(getString(R.string.board_status_none), BoardStatus.Kind.NONE)
     }
 
@@ -495,26 +501,25 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      */
     private fun stallHint(r: FrameResult, st: AppSettings): String? {
         val running = when (mode) {
-            Mode.CAMERA -> calibActive
-            Mode.LASER -> planeActive
-            Mode.SCAN -> scanOn
-            Mode.VIEW -> false
+            ExpertMode.CAMERA -> calibActive
+            ExpertMode.LASER -> planeActive
+            ExpertMode.SCAN -> scanOn
+            ExpertMode.VIEW -> false
         }
         if (!running) return null
         // with a locked lens, a board out of sight is mostly a board out of
         // focus: the phone left the distance the focus was locked at
-        val locked = if (st.manualFocus && info?.manualFocus == true) focusText(st.focusDiopters) else null
         if (!r.flag(H.DETECTED)) {
-            return locked?.let { getString(R.string.stall_no_board_locked, it) } ?: getString(R.string.stall_no_board)
+            return statusText.lockDistance(session.focusLock)?.let { getString(R.string.stall_no_board_at, it) }
+                ?: getString(R.string.stall_no_board)
         }
-        if (locked != null && r[H.FOCUS_PCT] < BLURRED_FOCUS_PCT) return getString(R.string.stall_blurred, locked)
-        if (mode == Mode.CAMERA) return null
+        if (mode == ExpertMode.CAMERA) return null
         when (r[H.LASER_STATE].toInt()) {
             FrameResult.Laser.OFF -> return getString(R.string.stall_laser_off)
             FrameResult.Laser.NONE -> return getString(R.string.stall_no_laser, laserColorLabel(st.laserColor))
         }
         val gate = r[H.SCAN_GATE]
-        if (mode == Mode.SCAN && !gate.isNaN() && gate.toInt() != FrameResult.Gate.KEPT) {
+        if (mode == ExpertMode.SCAN && !gate.isNaN() && gate.toInt() != FrameResult.Gate.KEPT) {
             return getString(R.string.stall_gate, FrameResult.Gate.label(gate.toInt()))
         }
         return null
@@ -525,16 +530,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val i = resources.getStringArray(R.array.laser_color_values).indexOf(value)
         return resources.getStringArray(R.array.laser_color_labels).getOrElse(i) { value }
     }
-
-    /** The photo keyframe state as the scanning user needs it. */
-    private fun photoStateText(state: Int) = getString(
-        when (state) {
-            Photo.IN_FLIGHT -> R.string.photo_taking
-            Photo.HOLD_NO_BOARD, Photo.HOLD_FEW_CORNERS -> R.string.photo_hold_board
-            Photo.HOLD_POSE_RMS, Photo.HOLD_SETTLING, Photo.HOLD_MOVING -> R.string.photo_hold_steady
-            else -> R.string.photo_waiting
-        }
-    )
 
     /** Settings › Debug overlay, also toggled by a long press on the board status. */
     private fun toggleDebugOverlay() {
@@ -549,16 +544,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      * [keepSession]: leaving Scan only pauses the scan and saves its cloud (the
      * guided flow comes back to the same session); otherwise the session ends.
      */
-    private fun setMode(m: Mode, keepSession: Boolean = false) {
+    private fun setMode(m: ExpertMode, keepSession: Boolean = false) {
         // leaving a mode stops what it was doing
         when (mode) {
-            Mode.CAMERA -> if (m != Mode.CAMERA && calibActive) processor.command(Cmd.CALIB_STOP)
-            Mode.LASER -> if (m != Mode.LASER && planeActive) processor.command(Cmd.PLANE_STOP)
-            Mode.SCAN -> if (m != Mode.SCAN) {
+            ExpertMode.CAMERA -> if (m != ExpertMode.CAMERA && calibActive) processor.command(Cmd.CALIB_STOP)
+            ExpertMode.LASER -> if (m != ExpertMode.LASER && planeActive) processor.command(Cmd.PLANE_STOP)
+            ExpertMode.SCAN -> if (m != ExpertMode.SCAN) {
                 if (scanOn) stopScan()
                 if (!keepSession && photoDir != null) stopPhotos()
             }
-            Mode.VIEW -> {}
+            ExpertMode.VIEW -> {}
         }
         mode = m
         renderPanel()
@@ -574,10 +569,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (e) {
             b.modes.check(
                 when (mode) {
-                    Mode.VIEW -> R.id.modeView
-                    Mode.CAMERA -> R.id.modeCamera
-                    Mode.LASER -> R.id.modeLaser
-                    Mode.SCAN -> R.id.modeScan
+                    ExpertMode.VIEW -> R.id.modeView
+                    ExpertMode.CAMERA -> R.id.modeCamera
+                    ExpertMode.LASER -> R.id.modeLaser
+                    ExpertMode.SCAN -> R.id.modeScan
                 }
             )
         }
@@ -601,104 +596,51 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             .setTextMaxLines(SNACKBAR_LINES)
             .also { it.show() }
 
-    private fun startPauseAction(running: Boolean, idle: Int = R.string.act_start, run: () -> Unit) = PanelAction(
-        getString(if (running) R.string.act_pause else idle),
-        icon = if (running) R.drawable.ic_pause else R.drawable.ic_play_arrow,
-        run = run,
-    )
-
     // ── expert mode ──────────────────────────────────────────────────────────
 
-    private fun expertPanel(): PanelContent {
-        val show: (String) -> Unit = { renderPanel() }
-        val r = processor.results.latest()
-        val details = (listOfNotNull(motionText()) + coreMessages()).joinToString("\n").ifEmpty { null }
-        // every tab: what to do, its live state, a main action with an icon,
-        // and its help as the last entry of the overflow menu
-        fun help(text: Int) = PanelAction(getString(R.string.help)) { panel.showHelp(getString(text)) }
-        return when (mode) {
-            Mode.VIEW -> PanelContent(
-                instruction = getString(R.string.hint_view),
-                detail = details,
-                primary = PanelAction(
-                    getString(if (laserEnabled()) R.string.act_laser_turn_off else R.string.act_laser_turn_on),
-                    icon = R.drawable.ic_power,
-                ) {
-                    prefs().edit().putBoolean("laser_enabled", !laserEnabled()).apply()
-                    applySettingsLive()
-                    renderPanel()
-                },
-                overflow = listOf(help(R.string.help_expert_view)),
-            )
-            Mode.CAMERA -> {
-                val s = r?.let { CalibrationStatus.of(it) }
-                val send: (Cmd) -> Unit = { processor.command(it, done = show) }
-                PanelContent(
-                    instruction = getString(R.string.hint_camera),
-                    progress = s?.let { calibPanel.progress(it) },
-                    notice = s?.let { calibPanel.notice(it) },
-                    detail = details,
-                    primary = s?.let { calibPanel.primary(it, send) }
-                        ?: startPauseAction(false) { send(Cmd.CALIB_START) },
-                    secondary = PanelAction(getString(R.string.act_capture), enabled = s?.collecting == true) {
-                        send(Cmd.CALIB_CAPTURE)
-                    },
-                    overflow = listOfNotNull(
-                        s?.let { calibPanel.reset(it, send) },
-                        destructive(R.string.act_forget_k, R.string.confirm_forget_k) { send(Cmd.FORGET_INTRINSICS) },
-                        help(R.string.help_expert_camera),
-                    ),
-                )
-            }
-            Mode.LASER -> PanelContent(
-                instruction = getString(R.string.hint_laser),
-                progress = r?.let { countProgress(it[H.PLANE_LINES], it[H.PLANE_TARGET], R.string.laser_progress) },
-                detail = details,
-                primary = startPauseAction(planeActive, idle = if ((r?.get(H.PLANE_LINES) ?: 0f) > 0f) R.string.act_resume else R.string.act_start) {
-                    processor.command(if (planeActive) Cmd.PLANE_STOP else Cmd.PLANE_START, done = show)
-                },
-                secondary = PanelAction(
-                    getString(R.string.act_force),
-                    enabled = planeActive && (r?.get(H.PLANE_LINES) ?: 0f) >= MIN_PLANE_LINES,
-                ) { processor.command(Cmd.PLANE_FORCE) { msg -> renderPanel(); showNote(msg) } },
-                overflow = listOf(
-                    destructive(R.string.act_forget_plane, R.string.confirm_forget_plane) {
-                        processor.command(Cmd.FORGET_PLANE, done = show)
-                    },
-                    destructive(R.string.act_forget_surface, R.string.confirm_forget_surface) {
-                        processor.command(Cmd.FORGET_SURFACE, done = show)
-                    },
-                    help(R.string.help_expert_laser),
-                ),
-            )
-            Mode.SCAN -> PanelContent(
-                instruction = getString(R.string.hint_scan),
-                detail = details,
-                primary = startPauseAction(scanOn, idle = if ((r?.get(H.CLOUD_POINTS) ?: 0f) > 0f) R.string.act_resume else R.string.act_start) {
-                    if (scanOn) stopScan(show) else processor.command(Cmd.SCAN_START, done = show)
-                },
-                secondary = PanelAction(getString(R.string.act_export), icon = R.drawable.ic_share) { exportPly() },
-                overflow = listOfNotNull(
-                    PanelAction(getString(if (photoDir != null) R.string.act_photos_stop else R.string.act_photos_start)) {
-                        if (photoDir == null) startPhotos() else stopPhotos()
-                    },
-                    photoDir?.let { PanelAction(getString(R.string.act_photo_now)) { processor.command(Cmd.PHOTO_SNAP, done = show) } },
-                    destructive(R.string.act_clear, R.string.confirm_clear) { processor.command(Cmd.CLOUD_CLEAR, done = show) },
-                    help(R.string.help_expert_scan),
-                ),
-            )
+    private val expertActions = object : ExpertActions {
+        override fun toggleLaserDetection() {
+            prefs().edit().putBoolean("laser_enabled", !laserEnabled()).apply()
+            applySettingsLive()
+            renderPanel()
         }
+
+        override fun command(cmd: Cmd) = processor.command(cmd) { renderPanel() }
+
+        override fun forcePlane() = processor.command(Cmd.PLANE_FORCE) { msg ->
+            renderPanel()
+            showNote(msg)
+        }
+
+        override fun toggleScan() = if (scanOn) stopScan { renderPanel() } else processor.command(Cmd.SCAN_START) { renderPanel() }
+
+        override fun exportPly() = this@MainActivity.exportPly()
+
+        override fun togglePhotos() = if (photoDir == null) startPhotos() else stopPhotos()
+
+        override fun confirm(label: Int, question: Int, run: () -> Unit) {
+            MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle(label)
+                .setMessage(question)
+                .setPositiveButton(label) { _, _ -> run() }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+
+        override fun showHelp(text: String) = panel.showHelp(text)
     }
 
-    /** An overflow entry that deletes something: it asks first ([question]). */
-    private fun destructive(label: Int, question: Int, run: () -> Unit) = PanelAction(getString(label)) {
-        MaterialAlertDialogBuilder(this)
-            .setTitle(label)
-            .setMessage(question)
-            .setPositiveButton(label) { _, _ -> run() }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
+    private fun expertPanel(): PanelContent = expertPanels.content(
+        ExpertScreen(
+            mode = mode,
+            frame = processor.results.latest(),
+            details = listOfNotNull(statusText.motion(motion.state)) + coreMessages(),
+            laserEnabled = laserEnabled(),
+            planeActive = planeActive,
+            scanOn = scanOn,
+            photosOpen = photoDir != null,
+        )
+    )
 
     /** Write the cloud as a PLY into the app's files, then copy it to Download and offer it. */
     private fun exportPly() {
@@ -724,22 +666,33 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             lockedFocus = st?.focusDiopters?.takeIf { st.manualFocus },
             calibrated = r.flag(H.K_OK),
             shapeMeasured = surface == FrameResult.Surface.VERIFIED || surface == FrameResult.Surface.REPLACED,
+            gyroSettled = motion.settled,
             planeUsable = r.flag(H.PLANE_OK),
         )
     }
 
     private fun readinessOf(r: FrameResult): Readiness = session.readiness(factsOf(r))
 
+    /**
+     * The readiness now. Only a frame processed with the current settings
+     * counts: one from before a settings change still shows what the change
+     * just ended (a calibration at the old focus), so until the first new
+     * frame the last readiness stands.
+     */
     private fun currentReadiness(): Readiness {
-        processor.results.latest()?.let { readiness = readinessOf(it) }
+        freshFrame()?.let { readiness = readinessOf(it) }
         return readiness
     }
 
+    /** The latest frame result, when it was processed with the current settings. */
+    private fun freshFrame(): FrameResult? =
+        processor.results.latest()?.takeIf { it.generation == processor.generation }
+
     private fun modeFor(s: Step) = when (s) {
-        Step.CAMERA -> Mode.CAMERA
-        Step.LASER -> Mode.LASER
-        Step.SCAN -> Mode.SCAN
-        Step.BOARD, Step.FOCUS, Step.SHAPE, Step.DONE -> Mode.VIEW
+        Step.CALIBRATE -> ExpertMode.CAMERA
+        Step.LASER -> ExpertMode.LASER
+        Step.SCAN -> ExpertMode.SCAN
+        Step.BOARD, Step.FOCUS, Step.DONE -> ExpertMode.VIEW
     }
 
     private fun openStep(s: Step) {
@@ -754,16 +707,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun stepLabel(s: Step) = when (s) {
         Step.BOARD -> R.string.step_board
         Step.FOCUS -> R.string.step_focus
-        Step.CAMERA -> R.string.step_camera
-        Step.SHAPE -> R.string.step_shape
+        Step.CALIBRATE -> R.string.step_calibrate
         Step.LASER -> R.string.step_laser
         Step.SCAN, Step.DONE -> R.string.step_scan
     }
 
-    /** All steps with their state; a tap opens a finished step again or the first open one. */
+    /** All steps with their state; a tap opens a finished step again, the first open one, or the focus. */
     private fun showSteps() {
         val rd = currentReadiness()
-        val labels = STEPS.map { s ->
+        val steps = GuidedPanels.STEPS
+        val labels = steps.map { s ->
             val name = getString(stepLabel(s))
             when {
                 s == wizard.step || wizard.step == Step.DONE && s == Step.SCAN -> getString(R.string.step_entry_current, name)
@@ -773,7 +726,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.steps_title)
-            .setItems(labels.toTypedArray()) { _, i -> openStep(STEPS[i]) }
+            .setItems(labels.toTypedArray()) { _, i -> openStep(steps[i]) }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
@@ -782,8 +735,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun renderWizard() {
         if (expert) return
         val r = processor.results.latest()
-        val rd = r?.let { readinessOf(it) } ?: readiness
-        readiness = rd
+        val rd = currentReadiness()
         val step = wizard.update(rd)
         stepBack.isEnabled = step != Step.BOARD && step != Step.DONE
         if (modeFor(step) != mode) {
@@ -792,297 +744,101 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             return
         }
         val st = settings ?: return
-        val position = STEPS.indexOf(if (step == Step.DONE) Step.SCAN else step)
-        panel.setStepPosition(position, STEPS.size)
-        val content = guidedPanel(step, r, st).copy(
-            stepLabel = if (step == Step.DONE) null else getString(R.string.step_position, position + 1, STEPS.size),
-        )
-        panel.render(content)
+        val steps = GuidedPanels.STEPS
+        panel.setStepPosition(steps.indexOf(if (step == Step.DONE) Step.SCAN else step), steps.size)
+        panel.render(guidedPanels.content(guidedScreen(step, r, st, rd)))
     }
 
-    private fun guidedPanel(step: Step, r: FrameResult?, st: AppSettings): PanelContent {
-        fun f(slot: Int) = r?.get(slot) ?: Float.NaN
-        val facts = r?.let { factsOf(it) }
-        return when (step) {
-            Step.BOARD -> {
-                val board = st.board
-                val name = AppSettings.BOARD_PRESETS.firstOrNull { it.board == board }?.label
-                    ?: "${board.squaresX}×${board.squaresY} · ${board.squareMm} / ${board.markerMm} mm · dict ${board.dict}"
-                val seen = r?.flag(H.DETECTED) == true
-                val mismatch = !seen && f(H.N_MARKERS) >= MISMATCH_MARKERS
-                // found, yet markers beyond its rows: the print is a larger board
-                val larger = f(H.FOREIGN_MARKERS) >= FOREIGN_MARKERS
-                PanelContent(
-                    title = getString(R.string.title_board),
-                    instruction = getString(R.string.instr_board),
-                    help = getString(R.string.help_board),
-                    detail = listOfNotNull(getString(R.string.board_detail, name), r?.let { surfaceText(it) })
-                        .joinToString("\n"),
-                    notice = when {
-                        mismatch -> Notice(getString(R.string.board_mismatch), Notice.Level.WARNING)
-                        larger -> Notice(getString(R.string.board_larger), Notice.Level.WARNING)
-                        else -> r?.let { surfaceNotice(it) }
-                    },
-                    primary = PanelAction(
-                        getString(R.string.act_board_ok),
-                        enabled = seen && f(H.N_CORNERS) >= MIN_BOARD_CORNERS,
-                        icon = R.drawable.ic_check,
-                    ) { confirmBoard() },
-                    secondary = PanelAction(getString(R.string.act_board_change)) { chooseBoard() },
-                )
-            }
-            Step.FOCUS -> {
-                val d = camera.focusDiopters
-                val kFocus = messages.optDouble("k_focus").toFloat()
-                val progress = when {
-                    st.manualFocus -> Progress(1f, getString(R.string.focus_locked, focusText(st.focusDiopters)))
-                    d != null && camera.focusSettled -> Progress(1f, getString(R.string.focus_settled, focusText(d)))
-                    else -> Progress(null, getString(R.string.focus_moving))
-                }
-                // a lock from an earlier session: the user keeps it or focuses anew, it never counts by itself
-                val keep = facts?.let { session.offersSavedFocus(it) } == true
-                PanelContent(
-                    title = getString(R.string.title_focus),
-                    instruction = if (keep) getString(R.string.instr_focus_keep, focusText(st.focusDiopters))
-                    else getString(R.string.instr_focus),
-                    help = getString(R.string.help_focus),
-                    progress = progress,
-                    detail = if (kFocus.isNaN()) null else getString(R.string.focus_calibrated, focusText(kFocus)),
-                    primary = if (keep) {
-                        PanelAction(getString(R.string.act_focus_keep, focusText(st.focusDiopters)), icon = R.drawable.ic_check) {
-                            session.confirmFocus(st.focusDiopters)
-                            wizard.completed(currentReadiness())
-                        }
-                    } else {
-                        // not only once settled: some autofocus never reports it on a flat board
-                        PanelAction(getString(R.string.act_focus_lock), enabled = d != null && !st.manualFocus) {
-                            d?.let { lockFocus(it) }
-                        }
-                    },
-                    secondary = when {
-                        // unlocking drops the calibrations taken at this focus: ask first
-                        st.manualFocus && !kFocus.isNaN() -> destructive(R.string.act_focus_auto, R.string.confirm_focus_auto) { unlockFocus() }
-                        st.manualFocus -> PanelAction(getString(R.string.act_focus_auto)) { unlockFocus() }
-                        !kFocus.isNaN() -> PanelAction(getString(R.string.act_focus_calibrated)) { lockFocus(kFocus) }
-                        else -> null
-                    },
-                )
-            }
-            Step.CAMERA -> {
-                val s = r?.let { CalibrationStatus.of(it) }
-                val send: (Cmd) -> Unit = { processor.command(it) }
-                // a calibration at this focus from an earlier session: the user's choice, never taken over silently
-                if (facts != null && session.offersSavedCalibration(facts) && (s == null || s.state == FrameResult.Calib.IDLE)) {
-                    return savedOffer(
-                        title = R.string.title_camera,
-                        offer = getString(R.string.camera_saved_offer, focusText(st.focusDiopters)),
-                        help = R.string.help_camera,
-                        use = {
-                            session.acceptCalibration()
-                            wizard.completed(currentReadiness())
-                        },
-                        again = { send(Cmd.CALIB_START) },
-                    )
-                }
-                PanelContent(
-                    title = getString(R.string.title_camera),
-                    instruction = if (st.manualFocus) getString(R.string.instr_camera_at, focusText(st.focusDiopters))
-                    else getString(R.string.instr_camera),
-                    help = getString(R.string.help_camera),
-                    progress = s?.let { calibPanel.progress(it) },
-                    notice = s?.let { calibPanel.notice(it) },
-                    detail = motionText(),
-                    primary = s?.let { calibPanel.primary(it, send) } ?: startPauseAction(false) { send(Cmd.CALIB_START) },
-                    overflow = listOfNotNull(s?.let { calibPanel.reset(it, send) }),
-                )
-            }
-            Step.SHAPE -> {
-                PanelContent(
-                    title = getString(R.string.title_shape),
-                    instruction = if (st.manualFocus) getString(R.string.instr_shape_at, focusText(st.focusDiopters))
-                    else getString(R.string.instr_shape),
-                    help = getString(R.string.help_shape),
-                    progress = if (readiness.shapeMeasured) Progress(1f, getString(R.string.shape_done))
-                    else countProgress(f(H.SURFACE_VIEWS), f(H.SURFACE_VIEWS_MIN), R.string.shape_progress),
-                    // a view is only taken while the picture is still
-                    notice = if (!readiness.shapeMeasured && r?.viewMoving == true) Notice(getString(R.string.hold_still), Notice.Level.WARNING) else null,
-                    detail = listOfNotNull(r?.let { surfaceText(it) }, motionText()).joinToString("\n").ifEmpty { null },
-                    // it measures on its own; once measured, it can start over (the board was moved)
-                    primary = if (readiness.shapeMeasured) {
-                        PanelAction(getString(R.string.act_measure_again)) {
-                            session.forgetShape()
-                            processor.command(Cmd.FORGET_SURFACE)
-                        }
-                    } else {
-                        PanelAction(getString(R.string.act_measuring), enabled = false) {}
-                    },
-                )
-            }
-            Step.LASER -> {
-                val stale = r?.flag(H.PLANE_STALE) == true && !planeActive
-                // the laser may have moved in its holder since the plane was saved: the user decides
-                if (facts != null && session.offersSavedPlane(facts) && !planeActive) {
-                    return savedOffer(
-                        title = R.string.title_laser,
-                        offer = getString(R.string.laser_saved_offer),
-                        help = R.string.help_laser,
-                        use = {
-                            session.acceptPlane()
-                            wizard.completed(currentReadiness())
-                        },
-                        again = {
-                            ensureLaserOn()
-                            processor.command(Cmd.PLANE_START)
-                        },
-                    )
-                }
-                PanelContent(
-                    title = getString(R.string.title_laser),
-                    instruction = getString(R.string.instr_laser),
-                    help = getString(R.string.help_laser),
-                    progress = countProgress(f(H.PLANE_LINES), f(H.PLANE_TARGET), R.string.laser_progress),
-                    notice = if (stale) Notice(getString(R.string.laser_stale), Notice.Level.WARNING) else null,
-                    // the plane calibration's own account: lines held, why one was not taken
-                    detail = listOfNotNull(
-                        messages.optString("plane", "").takeIf { planeActive && it.isNotEmpty() },
-                        motionText(),
-                    ).joinToString("\n").ifEmpty { null },
-                    primary = startPauseAction(planeActive, idle = if (f(H.PLANE_LINES) > 0f) R.string.act_resume else R.string.act_start) {
-                        if (planeActive) processor.command(Cmd.PLANE_STOP) else {
-                            ensureLaserOn()
-                            processor.command(Cmd.PLANE_START)
-                        }
-                    },
-                    secondary = if (planeActive) PanelAction(
-                        getString(R.string.act_force), enabled = f(H.PLANE_LINES) >= MIN_PLANE_LINES,
-                    ) {
-                        // a refused fit says why; a saved one moves the steps on
-                        processor.command(Cmd.PLANE_FORCE) { msg -> if (!msg.startsWith("SAVED")) showNote(msg) }
-                    } else null,
-                )
-            }
-            Step.SCAN -> {
-                val open = photoDir != null
-                val photoState = f(H.PHOTO_STATE).toInt()
-                val photos = open && photoState != Photo.NO_PHOTOS
-                val instruction = getString(R.string.instr_scan) +
-                    if (st.photos.withScan) " " + getString(R.string.instr_scan_photos) else ""
-                PanelContent(
-                    title = getString(R.string.title_scan),
-                    instruction = instruction,
-                    help = getString(R.string.help_scan),
-                    metric = if (open) getString(R.string.scan_points, pointsText(f(H.CLOUD_POINTS))) else null,
-                    detail = listOfNotNull(
-                        if (photos) getString(
-                            R.string.scan_photos_state,
-                            resources.getQuantityString(R.plurals.photos, f(H.PHOTO_COUNT).toInt(), f(H.PHOTO_COUNT).toInt()),
-                            photoStateText(photoState),
-                        ) else null,
-                        r?.let { surfaceText(it) },
-                        r?.let { planeCheckText(it) },
-                        motionText(),
-                    ).joinToString("\n").ifEmpty { null },
-                    notice = r?.let { surfaceNotice(it) } ?: motionNotice(),
-                    primary = startPauseAction(scanOn, idle = if (open) R.string.act_resume else R.string.act_start) {
-                        toggleScan()
-                    },
-                    secondary = PanelAction(getString(R.string.act_finish), enabled = open, icon = R.drawable.ic_check) {
-                        finishScan()
-                    },
-                    overflow = listOfNotNull(
-                        if (photos) PanelAction(getString(R.string.act_photo_now)) { processor.command(Cmd.PHOTO_SNAP) } else null,
-                        // nothing to discard before a session is open: no menu at all then
-                        if (open) PanelAction(getString(R.string.act_discard)) { discardScan() } else null,
-                    ),
-                )
-            }
-            Step.DONE -> {
-                val uri = copied?.scanUri
-                val newScan = PanelAction(getString(R.string.act_new_scan), icon = R.drawable.ic_add) { newScan() }
-                PanelContent(
-                    title = getString(R.string.title_done),
-                    instruction = copyNote,
-                    help = getString(R.string.help_done),
-                    detail = copyDetail,
-                    primary = uri?.let { PanelAction(getString(R.string.act_share_ply), icon = R.drawable.ic_share) { sharePly(it) } }
-                        ?: newScan,
-                    secondary = if (uri != null) newScan else null,
-                )
-            }
-        }
-    }
-
-    /** How the board's shape is known, measured on its own while the phone moves. */
-    /**
-     * A step whose result an earlier session saved: use it, or do the step
-     * again. Either way the user chooses, in this session.
-     */
-    private fun savedOffer(title: Int, offer: String, help: Int, use: () -> Unit, again: () -> Unit) = PanelContent(
-        title = getString(title),
-        instruction = offer,
-        help = getString(help),
-        detail = motionText(),
-        primary = PanelAction(getString(R.string.act_use_saved), icon = R.drawable.ic_check, run = use),
-        secondary = PanelAction(getString(R.string.act_do_again), run = again),
+    private fun guidedScreen(step: Step, r: FrameResult?, st: AppSettings, rd: Readiness) = GuidedScreen(
+        step = step,
+        frame = r,
+        settings = st,
+        readiness = rd,
+        lens = LensState(
+            diopters = camera.focusDiopters,
+            settled = camera.focusSettled,
+            // what the camera's request holds, not what the settings ask for
+            locked = camera.heldDiopters != null,
+            lockable = info?.manualFocus != false,
+        ),
+        focusLock = session.focusLock,
+        lockToKeep = r?.let { session.offersLockToKeep(factsOf(it)) } == true,
+        motion = motion.state,
+        planeActive = planeActive,
+        scanOn = scanOn,
+        sessionOpen = photoDir != null,
+        planeMessage = messages.optString("plane", "").ifEmpty { null },
+        // engine.rs: a calibration the core ended by itself (the setup changed under it)
+        calibStopped = messages.optString("calib", "").takeIf { it.startsWith("camera calibration stopped") },
+        result = SavedResult(copyNote, copyDetail, copied?.scanUri),
     )
 
-    /** What the gyro and the rolling-shutter correction do, in one line; null until the board was seen. */
-    private fun motionText(): String? = when (motion.state) {
-        MotionCorrection.State.UNKNOWN -> null
-        MotionCorrection.State.GYRO_CALIBRATING -> getString(R.string.motion_gyro_calibrating)
-        MotionCorrection.State.FULL -> getString(R.string.motion_full)
-        MotionCorrection.State.GYRO_ONLY -> getString(R.string.motion_gyro_only)
-        MotionCorrection.State.BOARD_ONLY -> getString(R.string.motion_board_only)
-        MotionCorrection.State.NONE -> getString(R.string.motion_none)
+    private val guidedActions = object : GuidedActions {
+        override fun openStep(step: Step) = this@MainActivity.openStep(step)
+
+        override fun confirmBoard() {
+            val st = settings ?: return
+            session.confirmBoard(st.board.key)
+            wizard.completed(currentReadiness())
+            renderWizard()
+        }
+
+        override fun chooseBoard() = this@MainActivity.chooseBoard()
+
+        override fun lockFocus(diopters: Float) = this@MainActivity.lockFocus(diopters)
+
+        override fun keepFocusLock() {
+            val st = settings ?: return
+            session.confirmFocus(FocusLock(st.focusDiopters, heightNow()))
+            wizard.completed(currentReadiness())
+            renderWizard()
+        }
+
+        override fun unlockFocus(confirm: Boolean) {
+            if (confirm) expertActions.confirm(R.string.act_focus_auto, R.string.confirm_focus_auto) { this@MainActivity.unlockFocus() }
+            else this@MainActivity.unlockFocus()
+        }
+
+        override fun calibration(cmd: Cmd) = processor.command(cmd) { renderWizard() }
+
+        override fun measureShapeAgain() {
+            session.forgetShape()
+            processor.command(Cmd.FORGET_SURFACE) { renderWizard() }
+        }
+
+        override fun togglePlane() {
+            if (planeActive) {
+                processor.command(Cmd.PLANE_STOP) { renderWizard() }
+            } else {
+                ensureLaserOn()
+                processor.command(Cmd.PLANE_START) { msg ->
+                    renderWizard()
+                    // engine.rs PLANE_START: anything else is a refusal, and says what to do first
+                    if (!msg.startsWith("laser lines")) showNote(msg)
+                }
+            }
+        }
+
+        // a refused fit says why; a saved one moves the steps on
+        override fun forcePlane() = processor.command(Cmd.PLANE_FORCE) { msg -> if (!msg.startsWith("SAVED")) showNote(msg) }
+
+        override fun toggleScan() = this@MainActivity.toggleScan()
+
+        override fun finishScan() = this@MainActivity.finishScan()
+
+        override fun discardScan() = this@MainActivity.discardScan()
+
+        override fun snapPhoto() = processor.command(Cmd.PHOTO_SNAP)
+
+        override fun newScan() = this@MainActivity.newScan()
+
+        override fun sharePly(uri: Uri) = this@MainActivity.sharePly(uri)
     }
 
-    /** While the gyro calibrates, the scan asks for the small turn that completes it. */
-    private fun motionNotice(): Notice? =
-        if (motion.state == MotionCorrection.State.GYRO_CALIBRATING) Notice(getString(R.string.motion_turn_phone), Notice.Level.INFO) else null
-
-    /** How well the stripe on the board agrees with the saved laser plane while scanning. */
-    private fun planeCheckText(r: FrameResult): String? =
-        r[H.PLANE_CHECK_MM].takeIf { scanOn && !it.isNaN() }?.let { getString(R.string.plane_check, "%.1f".format(it)) }
-
-    private fun surfaceText(r: FrameResult): String? = when (r[H.SURFACE_STATE].toInt()) {
-        FrameResult.Surface.UNMEASURED -> getString(R.string.surface_flat)
-        FrameResult.Surface.MEASURING ->
-            getString(R.string.surface_measuring, r[H.SURFACE_VIEWS].toInt(), r[H.SURFACE_VIEWS_MIN].toInt())
-        FrameResult.Surface.VERIFIED, FrameResult.Surface.REPLACED ->
-            r[H.SURFACE_PV_MM].takeUnless { it.isNaN() }?.let { getString(R.string.surface_verified, it) }
-        else -> null
-    }
-
-    /** The board was laid down anew and re-measured: tell the user why the numbers changed. */
-    private fun surfaceNotice(r: FrameResult): Notice? =
-        if (r[H.SURFACE_STATE].toInt() == FrameResult.Surface.REPLACED) {
-            Notice(getString(R.string.surface_replaced), Notice.Level.INFO)
-        } else null
-
-    /** "7 of 20 views" with its bar; nothing before the core reports a target. */
-    private fun countProgress(done: Float, target: Float, label: Int): Progress? {
-        if (done.isNaN() || target.isNaN() || target <= 0f) return null
-        return Progress.of(done.toInt(), target.toInt(), getString(label, done.toInt(), target.toInt()))
-    }
-
-    /** A lens focus in diopters as the distance it is sharp at. */
-    private fun focusText(d: Float) =
-        if (d > 0.01f) getString(R.string.focus_distance, 100f / d) else getString(R.string.focus_far)
-
-    private fun pointsText(n: Float) = when {
-        n.isNaN() -> "0"
-        n >= 1e6f -> "%.1f M".format(n / 1e6f)
-        n >= 1e3f -> "%.0f k".format(n / 1e3f)
-        else -> n.toInt().toString()
-    }
+    /** How high above the board the phone is now (mm), when the board is in view. */
+    private fun heightNow(): Float? = processor.results.latest()?.let { statusText.heightMm(it) }
 
     private fun prefs() = PreferenceManager.getDefaultSharedPreferences(this)
-
-    private fun confirmBoard() {
-        val st = settings ?: return
-        session.confirmBoard(st.board.key)
-        wizard.completed(currentReadiness())
-    }
 
     private fun chooseBoard() {
         val presets = AppSettings.BOARD_PRESETS
@@ -1101,7 +857,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             .show()
     }
 
-    /** Lock the lens at [diopters] (where autofocus settled, or where the camera was calibrated). */
+    /** Lock the lens at [diopters], where autofocus brought it. */
     private fun lockFocus(diopters: Float) {
         // the Settings slider holds tenths up to 10 D; the lens may stop sooner
         val closest = ((info?.maxDiopters ?: 10f) * 10).toInt().coerceIn(0, 100)
@@ -1111,8 +867,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             .putInt("focus_tenths", tenths)
             .apply()
         applySettingsLive()
-        session.confirmFocus(tenths / 10f)
+        session.confirmFocus(FocusLock(tenths / 10f, heightNow()))
         wizard.completed(currentReadiness())
+        renderWizard()
     }
 
     private fun unlockFocus() {
@@ -1129,18 +886,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun stopScan(done: (String) -> Unit = {}) = processor.command(Cmd.SCAN_STOP, done = done)
 
     /**
-     * The core ended the scan by itself ([reason], a `scan_stop` value): say
-     * why, or the user keeps sweeping for nothing. Stops this side asked for
+     * Why the core ended the scan by itself ([reason], a `scan_stop` value),
+     * or the user keeps sweeping for nothing. Stops this side asked for
      * (pause, finish, discard, leaving the app) have no reason and need no note.
      */
-    private fun explainScanStop(reason: Int) {
-        val why = when (reason) {
-            ScanStop.CLOUD_FULL -> R.string.scan_stopped_full
-            ScanStop.BOARD_MOVED -> R.string.scan_stopped_board_moved
-            ScanStop.LASER_MOVED -> R.string.scan_stopped_laser_moved
-            else -> return
-        }
-        showNote(getString(why))
+    private fun stopReasonText(reason: Int): String? = when (reason) {
+        ScanStop.CLOUD_FULL -> getString(R.string.scan_stopped_full)
+        ScanStop.BOARD_MOVED -> getString(R.string.scan_stopped_board_moved)
+        ScanStop.LASER_MOVED -> getString(R.string.scan_stopped_laser_moved)
+        ScanStop.SETUP_CHANGED -> getString(R.string.scan_stopped_setup_changed)
+        else -> null
     }
 
     /** Start (a new session for the first start), pause or resume the scan. */
@@ -1151,15 +906,20 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
         ensureLaserOn()
         if (photoDir != null) {
-            processor.command(Cmd.SCAN_START)
+            processor.command(Cmd.SCAN_START, done = ::noteRefusedScan)
             return
         }
         val inf = info ?: return
         // a fresh session starts from an empty cloud, unless it holds points no
         // session saved; the scan runs only once the session is there
         startPhotos(settings?.photos?.withScan == true && inf.stillSizes.isNotEmpty(), fresh = true) {
-            processor.command(Cmd.SCAN_START)
+            processor.command(Cmd.SCAN_START, done = ::noteRefusedScan)
         }
+    }
+
+    /** engine.rs SCAN_START: anything but "scanning…" is a refusal that says what to do first. */
+    private fun noteRefusedScan(msg: String) {
+        if (!msg.startsWith("scanning")) showNote(msg)
     }
 
     /** Close the session (the core stops the scan and writes its clouds) and copy it to Download. */
@@ -1173,6 +933,18 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         copyDetail = null
         // expert mode has no Saved step: the copy reports in a note instead
         if (expert) showNote(copyNote) else wizard.finished()
+    }
+
+    /**
+     * The camera device failed (a HAL or service error): like a camera taken
+     * by another app, the note stays and the camera reopens once it is available.
+     */
+    private fun onCameraError(msg: String) {
+        if (!cameraStarted) return
+        camera.close()
+        cameraStarted = false
+        cameraLost = true
+        cameraNote = showNote(getString(R.string.camera_failed, msg), Snackbar.LENGTH_INDEFINITE)
     }
 
     /** Another app took the camera: say so, and reopen it once it is free again. */
@@ -1260,15 +1032,15 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     /** The core closed the session mid-scan; its files go to Download now, with a note. */
-    private fun exportClosed(dir: File) = Thread {
+    private fun exportClosed(dir: File, reason: String?) = Thread {
         if (!dir.exists()) return@Thread
         val res = runCatching { SessionExport.copyToDownloads(this, dir) }
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             // the core's own account is for expert mode; the note says it plainly
-            val why = if (expert) messages.optString("photos", "") else ""
+            val detail = if (expert) messages.optString("photos", "") else ""
             val note = res.fold({ getString(R.string.closed_saved, it.relativeDir) }, { getString(R.string.closed_kept, dir.name) })
-            showNote(if (why.isEmpty()) note else "$note\n$why")
+            showNote(listOfNotNull(reason, note, detail.ifEmpty { null }).joinToString("\n"))
         }
     }.start()
 
@@ -1419,19 +1191,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         const val HUD_PERIOD_MS = 100L
         /** No registered PLY type; a generic one keeps MediaStore from renaming the file. */
         const val PLY_MIME = "application/octet-stream"
-        val STEPS = listOf(Step.BOARD, Step.FOCUS, Step.CAMERA, Step.SHAPE, Step.LASER, Step.SCAN)
-        /** ArUco markers in view without a board: the settings name another board. */
-        const val MISMATCH_MARKERS = 4f
-
-        /** Markers off the configured board that make it the wrong one (one can be a misread). */
-        const val FOREIGN_MARKERS = 2f
-        /** Board corners needed before the guided flow trusts the board. */
-        const val MIN_BOARD_CORNERS = 12f
-        /** Laser lines needed for an early plane fit. */
-        const val MIN_PLANE_LINES = 3f
         const val SNACKBAR_LINES = 4
-        /** Sharpness (% of the sharpest frame at this size) below which a locked lens is out of focus. */
-        const val BLURRED_FOCUS_PCT = 40f
         /** Where the board confirmation was kept before it became per app start. */
         const val LEGACY_BOARD_CONFIRMED = "board_confirmed"
     }

@@ -1,0 +1,347 @@
+package com.rawmechatronics.easyscanner
+
+import android.content.Context
+import android.net.Uri
+import com.rawmechatronics.easyscanner.FrameResult.H
+import com.rawmechatronics.easyscanner.FrameResult.Photo
+import com.rawmechatronics.easyscanner.FrameResult.ScanStop
+
+/** The lens as the camera reports it. */
+data class LensState(
+    /** The lens position of the last frame (diopters), null before the first. */
+    val diopters: Float?,
+    /** Autofocus settled there, or the lens is held. */
+    val settled: Boolean,
+    /** The camera's request holds the lens at a value (Settings › manual focus, or the Focus step). */
+    val locked: Boolean,
+    /** The camera can hold its lens at a value at all. */
+    val lockable: Boolean = true,
+)
+
+/** What the Saved step reports about the last finished scan. */
+data class SavedResult(
+    val note: String,
+    val detail: String? = null,
+    /** The copied scan.ply, to share; null while copying or when it failed. */
+    val scanUri: Uri? = null,
+)
+
+/** Everything a guided step's panel shows at one moment: the latest frame and the app's own state. */
+data class GuidedScreen(
+    val step: Step,
+    /** The latest frame result, null before the first one. */
+    val frame: FrameResult?,
+    val settings: AppSettings,
+    val readiness: Readiness,
+    val lens: LensState,
+    /** The focus the user locked in this session. */
+    val focusLock: FocusLock?,
+    /** The lens is locked outside the Focus step: offer to keep that lock. */
+    val lockToKeep: Boolean,
+    val motion: MotionCorrection.State,
+    val planeActive: Boolean,
+    val scanOn: Boolean,
+    /** A scan session is open (started, maybe paused). */
+    val sessionOpen: Boolean,
+    /** The laser-plane calibration's own account of its last line or fit. */
+    val planeMessage: String?,
+    /** The camera calibration's own account, when it stopped for a reason the user did not give. */
+    val calibStopped: String?,
+    val result: SavedResult,
+)
+
+/** What the guided panels' buttons do; implemented by the scanner screen. */
+interface GuidedActions {
+    /** Open [step] from a button of another step (the step list rules apply). */
+    fun openStep(step: Step)
+    fun confirmBoard()
+    fun chooseBoard()
+
+    /** Lock the lens where it is now; the frame tells how high above the board the phone is. */
+    fun lockFocus(diopters: Float)
+    fun keepFocusLock()
+
+    /** Back to autofocus; [confirm] when the calibrations of this session are lost by it. */
+    fun unlockFocus(confirm: Boolean)
+    fun calibration(cmd: Cmd)
+    fun measureShapeAgain()
+    fun togglePlane()
+    fun forcePlane()
+    fun toggleScan()
+    fun finishScan()
+    fun discardScan()
+    fun snapPhoto()
+    fun newScan()
+    fun sharePly(uri: Uri)
+}
+
+/**
+ * The bottom panel of every guided step (docs/workflow.md, section 3), as
+ * [PanelContent] built from a [GuidedScreen]. Pure presentation: every
+ * decision about which step is on screen is made by [Wizard] and
+ * [SessionProgress]; this only turns their state and the latest frame into
+ * words and buttons. The essential lines (instruction, progress, status,
+ * notice) are kept short, so they fit without scrolling (principle P6).
+ */
+class GuidedPanels(private val ctx: Context, private val actions: GuidedActions) {
+
+    private val calib = CameraCalibrationPanel(ctx)
+    private val text = StatusText(ctx)
+
+    fun content(s: GuidedScreen): PanelContent {
+        val position = STEPS.indexOf(if (s.step == Step.DONE) Step.SCAN else s.step)
+        val label = if (s.step == Step.DONE) null else ctx.getString(R.string.step_position, position + 1, STEPS.size)
+        return when (s.step) {
+            Step.BOARD -> board(s)
+            Step.FOCUS -> focus(s)
+            Step.CALIBRATE -> calibrate(s)
+            Step.LASER -> laser(s)
+            Step.SCAN -> scan(s)
+            Step.DONE -> done(s)
+        }.copy(stepLabel = label)
+    }
+
+    private fun GuidedScreen.f(slot: Int) = frame?.get(slot) ?: Float.NaN
+
+    private fun board(s: GuidedScreen): PanelContent {
+        val r = s.frame
+        val seen = r?.flag(H.DETECTED) == true
+        val mismatch = !seen && s.f(H.N_MARKERS) >= MISMATCH_MARKERS
+        // found, yet markers beyond its rows: the print is a larger board
+        val larger = s.f(H.FOREIGN_MARKERS) >= FOREIGN_MARKERS
+        // a lock from Settings can blur the board out of reach of this step: say so, with the way out
+        val lockedBlind = !seen && s.lens.locked
+        return PanelContent(
+            title = ctx.getString(R.string.title_board),
+            instruction = ctx.getString(R.string.instr_board),
+            help = ctx.getString(R.string.help_board),
+            status = ctx.getString(R.string.board_detail, boardName(s.settings.board)),
+            notice = when {
+                mismatch -> Notice(ctx.getString(R.string.board_mismatch), Notice.Level.WARNING)
+                larger -> Notice(ctx.getString(R.string.board_larger), Notice.Level.WARNING)
+                lockedBlind -> Notice(ctx.getString(R.string.board_focus_locked), Notice.Level.WARNING)
+                else -> null
+            },
+            primary = PanelAction(
+                ctx.getString(R.string.act_board_ok),
+                // never confirm a board the markers say is another one
+                enabled = seen && !larger && s.f(H.N_CORNERS) >= MIN_BOARD_CORNERS,
+                icon = R.drawable.ic_check,
+            ) { actions.confirmBoard() },
+            secondary = PanelAction(ctx.getString(R.string.act_board_change)) { actions.chooseBoard() },
+            overflow = listOfNotNull(
+                if (lockedBlind) PanelAction(ctx.getString(R.string.act_open_focus)) { actions.openStep(Step.FOCUS) } else null,
+            ),
+        )
+    }
+
+    private fun focus(s: GuidedScreen): PanelContent {
+        val lens = s.lens
+        val progress = when {
+            lens.locked -> Progress(1f, text.focusLocked(s.focusLock?.heightMm))
+            lens.diopters != null && lens.settled -> Progress(1f, ctx.getString(R.string.focus_settled))
+            else -> Progress(null, ctx.getString(R.string.focus_moving))
+        }
+        val unlock = PanelAction(ctx.getString(R.string.act_focus_auto)) { actions.unlockFocus(confirm = s.readiness.calibrated) }
+        if (!lens.lockable) {
+            return PanelContent(
+                title = ctx.getString(R.string.title_focus),
+                instruction = ctx.getString(R.string.instr_focus_fixed),
+                help = ctx.getString(R.string.help_focus),
+                primary = PanelAction(ctx.getString(R.string.act_focus_lock), enabled = false) {},
+            )
+        }
+        return PanelContent(
+            title = ctx.getString(R.string.title_focus),
+            instruction = ctx.getString(if (s.lockToKeep) R.string.instr_focus_keep else R.string.instr_focus),
+            help = ctx.getString(R.string.help_focus),
+            progress = progress,
+            primary = when {
+                s.lockToKeep -> PanelAction(ctx.getString(R.string.act_focus_keep), icon = R.drawable.ic_check) { actions.keepFocusLock() }
+                // not only once settled: some autofocus never reports it on a flat board
+                else -> PanelAction(
+                    ctx.getString(R.string.act_focus_lock),
+                    enabled = lens.diopters != null && !lens.locked,
+                    icon = R.drawable.ic_lock,
+                ) { lens.diopters?.let(actions::lockFocus) }
+            },
+            secondary = unlock.takeIf { lens.locked },
+        )
+    }
+
+    /** Camera, board shape and gyro, measured in one pass (section 3.3). */
+    private fun calibrate(s: GuidedScreen): PanelContent {
+        val rd = s.readiness
+        val c = s.frame?.let { CalibrationStatus.of(it) }
+        val title = ctx.getString(R.string.title_calibrate)
+        val help = ctx.getString(R.string.help_calibrate)
+        val status = text.calibrationChecks(rd, s.frame, s.motion)
+        if (!rd.calibrated) {
+            return PanelContent(
+                title = title,
+                instruction = ctx.getString(R.string.instr_calibrate),
+                help = help,
+                progress = c?.let { calib.progress(it) },
+                status = status,
+                notice = c?.let { calib.notice(it) }
+                    ?: s.calibStopped?.let { Notice(it, Notice.Level.WARNING) },
+                primary = c?.let { calib.primary(it, actions::calibration) }
+                    ?: PanelAction(ctx.getString(R.string.act_start), icon = R.drawable.ic_play_arrow) { actions.calibration(Cmd.CALIB_START) },
+                overflow = listOfNotNull(c?.let { calib.reset(it, actions::calibration) }),
+            )
+        }
+        val again = PanelAction(ctx.getString(R.string.act_calibrate_again)) { actions.calibration(Cmd.CALIB_START) }
+        if (rd.done(Step.CALIBRATE)) {
+            // opened again from the step list: everything holds, the user may redo it
+            return PanelContent(
+                title = title,
+                instruction = ctx.getString(R.string.instr_calibrate_done),
+                help = help,
+                progress = Progress(1f, ctx.getString(R.string.calibrate_done)),
+                status = status,
+                primary = again,
+                secondary = PanelAction(ctx.getString(R.string.act_measure_again)) { actions.measureShapeAgain() },
+            )
+        }
+        // the camera is calibrated; the same movement finishes the board shape and the gyro
+        val moving = s.frame?.viewMoving == true
+        return PanelContent(
+            title = title,
+            instruction = ctx.getString(R.string.instr_calibrate_finish),
+            help = help,
+            progress = if (rd.shapeMeasured) {
+                Progress(1f, ctx.getString(R.string.shape_done))
+            } else {
+                countProgress(s.f(H.SURFACE_VIEWS), s.f(H.SURFACE_VIEWS_MIN), R.string.shape_progress)
+                    ?: Progress(null, ctx.getString(R.string.shape_measuring))
+            },
+            status = status,
+            notice = when {
+                !rd.shapeMeasured && moving -> Notice(ctx.getString(R.string.hold_still), Notice.Level.WARNING)
+                !rd.gyroReady -> Notice(ctx.getString(R.string.motion_turn_phone), Notice.Level.INFO)
+                else -> null
+            },
+            primary = PanelAction(ctx.getString(R.string.act_measuring), enabled = false) {},
+            overflow = listOf(again),
+        )
+    }
+
+    private fun laser(s: GuidedScreen): PanelContent {
+        val lines = s.f(H.PLANE_LINES)
+        return PanelContent(
+            title = ctx.getString(R.string.title_laser),
+            instruction = ctx.getString(R.string.instr_laser),
+            help = ctx.getString(R.string.help_laser),
+            progress = countProgress(lines, s.f(H.PLANE_TARGET), R.string.laser_progress),
+            status = if (s.readiness.planeReady) ctx.getString(R.string.laser_saved) else null,
+            // the plane calibration's own account: lines held, why a fit was not saved
+            detail = s.planeMessage?.takeIf { s.planeActive && it.isNotEmpty() },
+            primary = PanelAction(
+                ctx.getString(
+                    when {
+                        s.planeActive -> R.string.act_pause
+                        lines > 0f -> R.string.act_resume
+                        s.readiness.planeReady -> R.string.act_calibrate_again
+                        else -> R.string.act_start
+                    }
+                ),
+                icon = if (s.planeActive) R.drawable.ic_pause else R.drawable.ic_play_arrow,
+            ) { actions.togglePlane() },
+            secondary = if (s.planeActive) {
+                PanelAction(ctx.getString(R.string.act_force), enabled = lines >= MIN_PLANE_LINES) { actions.forcePlane() }
+            } else null,
+        )
+    }
+
+    private fun scan(s: GuidedScreen): PanelContent {
+        val r = s.frame
+        val photoState = s.f(H.PHOTO_STATE).toInt()
+        val photos = s.sessionOpen && photoState != Photo.NO_PHOTOS && photoState != Photo.OFF
+        // the core paused the scan: the laser left its plane; resuming or re-calibrating clears it
+        val laserMoved = !s.scanOn && s.f(H.SCAN_STOP_REASON).toInt() == ScanStop.LASER_MOVED
+        val instruction = when {
+            !s.sessionOpen -> ctx.getString(R.string.instr_scan_place)
+            s.settings.photos.withScan -> ctx.getString(R.string.instr_scan) + " " + ctx.getString(R.string.instr_scan_photos)
+            else -> ctx.getString(R.string.instr_scan)
+        }
+        return PanelContent(
+            title = ctx.getString(R.string.title_scan),
+            instruction = instruction,
+            help = ctx.getString(R.string.help_scan),
+            metric = if (s.sessionOpen) ctx.getString(R.string.scan_points, text.points(s.f(H.CLOUD_POINTS))) else null,
+            status = listOfNotNull(
+                if (photos) ctx.getString(
+                    R.string.scan_photos_state,
+                    ctx.resources.getQuantityString(R.plurals.photos, s.f(H.PHOTO_COUNT).toInt(), s.f(H.PHOTO_COUNT).toInt()),
+                    text.photoState(photoState),
+                ) else null,
+                r?.let { text.planeCheck(it, s.scanOn) },
+            ).joinToString("\n").ifEmpty { null },
+            detail = listOfNotNull(r?.let { text.surface(it) }, text.motion(s.motion)).joinToString("\n").ifEmpty { null },
+            notice = when {
+                laserMoved -> Notice(ctx.getString(R.string.scan_laser_moved_notice), Notice.Level.WARNING)
+                else -> r?.let { text.surfaceNotice(it) } ?: text.motionNotice(s.motion)
+            },
+            primary = PanelAction(
+                ctx.getString(
+                    when {
+                        s.scanOn -> R.string.act_pause
+                        s.sessionOpen -> R.string.act_resume
+                        else -> R.string.act_start
+                    }
+                ),
+                icon = if (s.scanOn) R.drawable.ic_pause else R.drawable.ic_play_arrow,
+            ) { actions.toggleScan() },
+            secondary = PanelAction(ctx.getString(R.string.act_finish), enabled = s.sessionOpen, icon = R.drawable.ic_check) {
+                actions.finishScan()
+            },
+            overflow = listOfNotNull(
+                if (laserMoved) PanelAction(ctx.getString(R.string.act_calibrate_laser)) { actions.openStep(Step.LASER) } else null,
+                if (photos) PanelAction(ctx.getString(R.string.act_photo_now)) { actions.snapPhoto() } else null,
+                // nothing to discard before a session is open: no menu at all then
+                if (s.sessionOpen) PanelAction(ctx.getString(R.string.act_discard)) { actions.discardScan() } else null,
+            ),
+        )
+    }
+
+    private fun done(s: GuidedScreen): PanelContent {
+        val uri = s.result.scanUri
+        val newScan = PanelAction(ctx.getString(R.string.act_new_scan), icon = R.drawable.ic_add) { actions.newScan() }
+        return PanelContent(
+            title = ctx.getString(R.string.title_done),
+            instruction = s.result.note,
+            help = ctx.getString(R.string.help_done),
+            detail = s.result.detail,
+            primary = uri?.let { PanelAction(ctx.getString(R.string.act_share_ply), icon = R.drawable.ic_share) { actions.sharePly(it) } }
+                ?: newScan,
+            secondary = if (uri != null) newScan else null,
+        )
+    }
+
+    /** "7 of 20 views" with its bar; nothing before the core reports a target. */
+    private fun countProgress(done: Float, target: Float, label: Int): Progress? {
+        if (done.isNaN() || target.isNaN() || target <= 0f) return null
+        return Progress.of(done.toInt(), target.toInt(), ctx.getString(label, done.toInt(), target.toInt()))
+    }
+
+    private fun boardName(board: AppSettings.Board) =
+        AppSettings.BOARD_PRESETS.firstOrNull { it.board == board }?.label
+            ?: "${board.squaresX}×${board.squaresY} · ${board.squareMm} / ${board.markerMm} mm · dict ${board.dict}"
+
+    companion object {
+        /** The steps the step list and the step bar show, in order. */
+        val STEPS = listOf(Step.BOARD, Step.FOCUS, Step.CALIBRATE, Step.LASER, Step.SCAN)
+
+        /** ArUco markers in view without a board: the settings name another board. */
+        const val MISMATCH_MARKERS = 4f
+
+        /** Markers off the configured board that make it the wrong one (one can be a misread). */
+        const val FOREIGN_MARKERS = 2f
+
+        /** Board corners needed before the guided flow trusts the board. */
+        const val MIN_BOARD_CORNERS = 12f
+
+        /** Laser lines needed for an early plane fit. */
+        const val MIN_PLANE_LINES = 3f
+    }
+}

@@ -43,6 +43,7 @@ class PanelView(private val b: ActivityMainBinding) {
 
         b.instruction.setIfChanged(c.instruction)
         b.metric.showText(c.metric)
+        b.status.showText(c.status)
         b.detail.showText(c.detail)
         renderProgress(c.progress)
         renderNotice(c.notice)

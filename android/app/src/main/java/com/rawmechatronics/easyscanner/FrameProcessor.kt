@@ -52,8 +52,25 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
         }
     }
 
-    fun configure(json: String) = handler.post {
-        if (handle == 0L) return@post
+    /**
+     * Counts the configurations handed to the core; [FrameResult.generation]
+     * says which one a result was processed with, so the screen does not take
+     * a result from before a settings change for one after it.
+     */
+    @Volatile var generation = 0
+        private set
+    private var appliedGeneration = 0
+
+    fun configure(json: String) {
+        val gen = ++generation
+        handler.post {
+            appliedGeneration = gen
+            apply(json)
+        }
+    }
+
+    private fun apply(json: String) {
+        if (handle == 0L) return
         try {
             NativeLib.nativeConfigure(handle, json)
             pullMessages()
@@ -111,6 +128,7 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
             }
             out.length = n
             out.timestampNs = img.timestamp
+            out.generation = appliedGeneration
             if (n == 0) return
             val ev = out.events()
             results.publish()

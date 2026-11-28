@@ -299,6 +299,14 @@ class CameraController(
     @Volatile var focusSettled = false
         private set
 
+    /**
+     * The lens position the last frame's request held the lens at (diopters),
+     * null while it ran on autofocus: what the camera really does, whatever
+     * the settings say.
+     */
+    @Volatile var heldDiopters: Float? = null
+        private set
+
     /** Row timing of the recent frames by sensor timestamp, newest last. */
     private val recentTiming = object : LinkedHashMap<Long, RowTiming>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, RowTiming>) = size > TIMING_FRAMES
@@ -311,9 +319,10 @@ class CameraController(
     private val frameCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
             val af = result.get(CaptureResult.CONTROL_AF_STATE)
+            val held = request.get(CaptureRequest.CONTROL_AF_MODE) == CameraMetadata.CONTROL_AF_MODE_OFF
             focusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
-            focusSettled = request.get(CaptureRequest.CONTROL_AF_MODE) == CameraMetadata.CONTROL_AF_MODE_OFF ||
-                af == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED || af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+            heldDiopters = if (held) request.get(CaptureRequest.LENS_FOCUS_DISTANCE) else null
+            focusSettled = held || af == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED || af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
             val timing = RowTiming(
                 readoutNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: 0L,
                 exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
@@ -566,6 +575,10 @@ class CameraController(
 
     private fun closeNow() {
         generation++
+        // what the lens did belongs to the camera that is closing
+        focusDiopters = null
+        focusSettled = false
+        heldDiopters = null
         session?.close()
         session = null
         device?.close()

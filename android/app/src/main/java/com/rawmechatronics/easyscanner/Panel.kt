@@ -21,7 +21,12 @@ data class PanelContent(
     val progress: Progress? = null,
     /** A large figure the step is about, e.g. the scan's point count. */
     val metric: String? = null,
-    /** Secondary live state under the instruction. */
+    /**
+     * The step's essential live state (what holds, what is missing), shown
+     * with the instruction and the progress, so it is never scrolled away.
+     */
+    val status: String? = null,
+    /** Secondary live state, below everything essential; may need scrolling on a small screen. */
     val detail: String? = null,
     /** Something that needs the user's attention before going on. */
     val notice: Notice? = null,

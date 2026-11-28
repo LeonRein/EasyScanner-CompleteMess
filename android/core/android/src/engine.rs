@@ -42,6 +42,7 @@ use serde::Deserialize;
 use crate::board::{BoardTracker, PoseResult, corner_bbox, distance};
 use crate::calib::{CalibState, Calibration, Capture, LiveCalibrator, Outcome, Start};
 use crate::frame_out::{FrameOut, ev, h, laser_state, layer, photo_state, scan_stop};
+use crate::session_calib::{SessionCalibration, SessionPlane};
 use crate::surface::{Settled, SurfaceTracker};
 
 /// Commands from the app (`NativeCore.Cmd`).
@@ -75,6 +76,9 @@ pub mod cmd {
     pub const PHOTOS_OFF: i32 = 20;
     /// drop the board's measured shape and measure it again
     pub const FORGET_SURFACE: i32 = 21;
+    /// use the saved camera calibration (and the laser plane fitted through
+    /// it) as this session's: expert mode only, the guided flow measures anew
+    pub const ADOPT_SAVED: i32 = 22;
 }
 
 /// The Z-up cloud a session keeps next to orbiter-native's `laser.ply`.
@@ -151,9 +155,16 @@ pub struct Engine {
     cfg: Config,
     tracker: BoardTracker,
     k_base: Intrinsics,
+    /// The saved calibration of this camera: a seed for the solve, never
+    /// counted as calibrated by itself.
     k_file: Option<IntrinsicsFile>,
+    /// The camera calibration this process made (or adopted on purpose).
+    session_k: Option<SessionCalibration>,
+    /// The serial the next session calibration gets.
+    next_calibration: u32,
     calib: LiveCalibrator,
-    plane: Option<SavedPlane>,
+    /// The laser plane fitted in this process, and through which calibration.
+    plane: Option<SessionPlane>,
     plane_cal: PlaneCalibrator,
     /// Whether the saved plane still matches the stripe on the board.
     plane_check: PlaneCheck,
@@ -217,6 +228,8 @@ impl Engine {
             tracker,
             k_base: default_guess(),
             k_file: None,
+            session_k: None,
+            next_calibration: 1,
             plane: None,
             plane_active: false,
             plane_solved_at: 0,
@@ -252,7 +265,7 @@ impl Engine {
             recorder: None,
             cfg,
         };
-        e.reload_calibrations();
+        e.reload_calibrations(true);
         Ok(e)
     }
 
@@ -262,25 +275,29 @@ impl Engine {
         if cfg.board != self.cfg.board || cfg.detector != self.cfg.detector {
             self.tracker = BoardTracker::new(cfg.board, cfg.detector.aruco3, cfg.detector.roi_tracking).map_err(|e| e.to_string())?;
         }
-        if cfg.board != self.cfg.board {
-            // a different board invalidates collected views and lines, and
-            // the frame an open photo session's poses are in
-            self.restart_calibrations("the board changed");
-            self.close_photos("board changed");
-        }
+        let board_changed = cfg.board != self.cfg.board;
+        let camera_changed = cfg.camera.id != self.cfg.camera.id;
         let focus_changed = cfg.camera.focus_diopters != self.cfg.camera.focus_diopters;
-        if cfg.camera.id != self.cfg.camera.id || focus_changed {
+        if board_changed {
+            // a different board invalidates collected views and lines, the
+            // calibration measured against the old board's geometry, and the
+            // frame the cloud and an open photo session's poses are in
+            self.restart_calibrations("the board changed");
+            self.drop_session_calibration();
+            self.end_scan("board changed");
+        }
+        if camera_changed || focus_changed {
             // views and lines (and a solve in flight) were taken through the
-            // old camera or focus; they must not end up in the new one's files
+            // old camera or focus; they must not end up in the new one's
+            // files. Focus breathing makes another focus another lens model:
+            // the calibration, the plane met through it, the shape seen
+            // through it and the points so far all belong to the old one.
             self.restart_calibrations("the camera or its focus changed");
+            self.drop_session_calibration();
+            self.surface.camera_changed();
+            self.end_scan(if camera_changed { "camera changed" } else { "focus changed" });
         }
-        if focus_changed && cfg.camera.id == self.cfg.camera.id {
-            // focus breathing: the session's photos and points so far were
-            // taken through another lens model than the ones that follow
-            self.close_photos("focus changed");
-        }
-        if cfg.camera.id != self.cfg.camera.id {
-            self.close_photos("camera changed");
+        if camera_changed {
             // another camera sits at another angle to the gyro
             self.fusion = PoseFusion::new(cfg.fusion);
         }
@@ -294,7 +311,7 @@ impl Engine {
         self.surface.configure(&self.dir, cfg.board, cfg.board_surface);
         self.cfg = cfg;
         let k_before = self.k_base;
-        self.reload_calibrations();
+        self.reload_calibrations(camera_changed);
         // a model, not bits: a K just solved and the same K read back from its file differ in the last digits
         if !self.k_base.same_model(&k_before) {
             self.camera_model_changed("camera model changed");
@@ -321,7 +338,7 @@ impl Engine {
     /// `k_base` now holds another camera model: the session's photos and
     /// poses, and the laser lines collected so far, are in the old one.
     fn camera_model_changed(&mut self, why: &str) {
-        self.close_photos(why);
+        self.end_scan(why);
         self.plane_cal.reset();
         self.plane_solved_at = 0;
         self.surface.camera_changed();
@@ -332,29 +349,84 @@ impl Engine {
     /// lens is another model, and the plane fitted through the old one
     /// would triangulate every point with it.
     fn usable_plane(&self) -> Option<(V3, f64)> {
-        self.plane.filter(|p| self.k_ok() && p.fits(&self.k_base)).map(|p| (p.n, p.d))
+        let calibration = self.session_k.as_ref().filter(|_| self.k_ok())?;
+        self.plane.filter(|p| p.fits(calibration)).map(|p| (p.plane.n, p.plane.d))
     }
 
-    /// A saved camera calibration taken at the lens focus in use now.
+    /// This session's camera calibration holds for the camera and lens focus in use.
     fn k_ok(&self) -> bool {
-        self.k_file.as_ref().is_some_and(|f| match (f.focus_diopters, self.cfg.camera.focus_diopters) {
-            (Some(a), Some(b)) => (a - b).abs() <= 0.05,
-            (a, b) => a.is_none() && b.is_none(),
-        })
+        self.session_k.as_ref().is_some_and(|c| c.holds_for(&self.cfg.camera.id, self.cfg.camera.focus_diopters))
     }
 
-    /// Calibrations from disk that belong to this camera. K falls back to the
-    /// camera's factory estimate, else the desktop prototype's default guess.
-    fn reload_calibrations(&mut self) {
-        self.plane = config::load_plane(&self.dir, &self.cfg.camera.id);
-        self.plane_check.reset();
-        self.k_file = config::load_intrinsics(&self.dir, &self.cfg.camera.id);
-        self.k_base = match (&self.k_file, self.cfg.camera.guess) {
-            (Some(f), _) => f.intrinsics(),
-            (None, Some(g)) => g.into(),
-            (None, None) => default_guess(),
+    /// The session's camera calibration no longer holds (another board,
+    /// camera or focus): calibrating again is the only way back, and the
+    /// plane fitted through it goes with it.
+    fn drop_session_calibration(&mut self) {
+        if self.session_k.take().is_some() {
+            self.plane = None;
+            self.plane_check.reset();
+        }
+    }
+
+    /// The camera model frames are processed with: this session's
+    /// calibration, else the saved one of this camera as a seed, else the
+    /// camera's own estimate, else the desktop prototype's default guess.
+    /// `camera_changed`: the saved file is read again.
+    fn reload_calibrations(&mut self, camera_changed: bool) {
+        if camera_changed || self.k_file.is_none() {
+            self.k_file = config::load_intrinsics(&self.dir, &self.cfg.camera.id);
+        }
+        self.k_base = match (&self.session_k, &self.k_file, self.cfg.camera.guess) {
+            (Some(c), _, _) if c.camera_id() == self.cfg.camera.id => c.k(),
+            (_, Some(f), _) => f.intrinsics(),
+            (_, None, Some(g)) => g.into(),
+            (_, None, None) => default_guess(),
         };
         self.announce_setup();
+    }
+
+    /// Take the saved calibration at this focus, and the plane fitted
+    /// through it, as this session's (`cmd::ADOPT_SAVED`).
+    fn adopt_saved(&mut self) -> String {
+        let focus = self.cfg.camera.focus_diopters;
+        let Some(file) = self.k_file.clone() else {
+            return "no saved camera calibration for this camera".to_string();
+        };
+        let calibration = SessionCalibration::new(self.next_calibration, file.intrinsics(), &self.cfg.camera.id, file.focus_diopters);
+        if !calibration.holds_for(&self.cfg.camera.id, focus) {
+            return "the saved camera calibration was taken at another focus".to_string();
+        }
+        self.next_calibration += 1;
+        let k_before = self.k_base;
+        self.session_k = Some(calibration);
+        self.reload_calibrations(false);
+        if !self.k_base.same_model(&k_before) {
+            self.camera_model_changed("saved calibration adopted");
+        }
+        let serial = self.next_calibration - 1;
+        self.plane = config::load_plane(&self.dir, &self.cfg.camera.id)
+            .filter(|p| p.fits(&file.intrinsics()))
+            .map(|plane| SessionPlane { plane, calibration: serial });
+        self.plane_check.reset();
+        self.announce_setup();
+        if self.plane.is_some() { "saved camera calibration and laser plane in use" } else { "saved camera calibration in use" }.to_string()
+    }
+
+    /// End the scan and its session: the setup the cloud was measured
+    /// through changed (`why`). Whatever the cloud holds is in the old
+    /// setup's frame: it goes into the session's files, if one is open,
+    /// and never into a later scan.
+    fn end_scan(&mut self, why: &str) {
+        if self.scan_on || self.photos.is_some() {
+            self.scan_stop = scan_stop::SETUP_CHANGED;
+            self.msgs.scan = format!("scan ended: {why}");
+            self.events |= ev::MESSAGES;
+        }
+        self.scan_on = false;
+        self.close_photos(why);
+        self.cloud.clear();
+        self.preview.clear();
+        self.cloud_unsaved = false;
     }
 
     /// The calibration frames are processed with, for the session's recording.
@@ -508,9 +580,10 @@ impl Engine {
         // the plane calibration tilts the board between still views: pose checks only
         let plane_pose_ok = quality.as_ref().is_some_and(|q| gate.check_pose(q).is_ok());
         let scan_verdict: Option<Result<(), Reject>> = quality.as_ref().map(|q| gate.check(q));
-        // a pose good enough for the plane calibration is good enough to
-        // calibrate the gyro against and to read the camera's motion from
-        self.fusion.observe(&clock, pose_res.as_ref().filter(|_| plane_pose_ok).map(|p| &p.pose));
+        // the gyro calibrates against the poses of partial views at scanning
+        // distance, a dozen corners each: the view gate's corner count, not the scan's
+        let motion_ok = quality.as_ref().is_some_and(|q| self.cfg.view_gate.check_motion(q, gate.max_reproj_px).is_ok());
+        self.fusion.observe(&clock, pose_res.as_ref().filter(|_| motion_ok).map(|p| &p.pose));
 
         // ── the board's shape: steady frames through a calibrated camera ──
         let t_s = ts_ns as f64 * 1e-9;
@@ -759,6 +832,10 @@ impl Engine {
                     sigma_px: Some(sigma),
                 };
                 let saved = config::save_intrinsics(&self.dir, &file);
+                // this session's calibration, whether or not the file could be written
+                self.session_k =
+                    Some(SessionCalibration::new(self.next_calibration, k, &self.cfg.camera.id, self.cfg.camera.focus_diopters));
+                self.next_calibration += 1;
                 self.k_base = k;
                 self.camera_model_changed("camera re-calibrated");
                 self.k_file = Some(file);
@@ -788,6 +865,10 @@ impl Engine {
     /// The board shape in use changed: the laser lines collected so far
     /// were met with the old one.
     fn board_shape_changed(&mut self) {
+        if self.plane_cal.n_lines() > 0 {
+            self.msgs.plane = "laser lines dropped: the board was moved — hold the line on the board again".to_string();
+            self.events |= ev::MESSAGES;
+        }
         self.plane_cal.reset();
         self.plane_solved_at = 0;
         self.announce_setup();
@@ -816,16 +897,18 @@ impl Engine {
             }
         };
         log::info!("{msg}");
-        if verdict_changed {
-            if moved {
-                // the board was laid down anew: the cloud so far is in the old placement's frame
-                if self.scan_on {
-                    self.scan_stop = scan_stop::BOARD_MOVED;
-                }
-                self.close_photos("board moved");
-                self.scan_on = false;
+        if moved {
+            // the board was laid down anew: the cloud so far is in the old
+            // placement's frame, and the laser lines were met on the old shape
+            let scanning = self.scan_on || self.photos.is_some();
+            self.end_scan("board moved");
+            if scanning {
+                self.scan_stop = scan_stop::BOARD_MOVED;
             }
             self.board_shape_changed();
+        } else if verdict_changed {
+            // the same placement, measured (better): lines met on it stay
+            self.announce_setup();
         }
         self.msgs.surface = match saved {
             Ok(()) => msg,
@@ -876,13 +959,20 @@ impl Engine {
 
     fn accept_plane(&mut self, fit: PlaneFit, forced: bool) {
         let uncertainty = self.plane_cal.last_uncertainty;
+        let Some(calibration) = self.session_k.as_ref().filter(|_| self.k_ok()).map(SessionCalibration::serial) else {
+            // PLANE_START needs a calibration, and losing it resets the lines: not reached
+            self.msgs.plane = "plane not used: the camera calibration changed — calibrate the laser again".to_string();
+            self.plane_cal.reset();
+            self.plane_active = false;
+            return;
+        };
         if !self.cloud.is_empty() {
             // the points so far are triangulated with the old plane: they end that scan
-            self.close_photos("laser plane re-fitted");
+            self.end_scan("laser plane re-fitted");
         }
         let plane = SavedPlane { n: fit.n, d: fit.d, k: Some(self.k_base) };
         let saved = config::save_plane(&self.dir, &self.cfg.camera.id, &plane, fit.rms_mm, self.plane_cal.count());
-        self.plane = Some(plane);
+        self.plane = Some(SessionPlane { plane, calibration });
         self.plane_check.reset();
         self.announce_setup();
         self.plane_active = false;
@@ -1089,8 +1179,8 @@ impl Engine {
                 self.scan_on = false;
                 match self.plane_cal.n_lines() {
                     // sliding the phone over the board repeats the same line: only height and tilt add one
-                    0 => "hold the stripe on the empty board, changing the phone's height and tilt between holds".to_string(),
-                    n => format!("{n} lines kept — go on at other heights and tilts"),
+                    0 => "laser lines: hold the stripe on the empty board, changing the phone's height and tilt between holds".to_string(),
+                    n => format!("laser lines: {n} kept — go on at other heights and tilts"),
                 }
             }
             cmd::PLANE_STOP => {
@@ -1108,10 +1198,10 @@ impl Engine {
                 }
             }
             cmd::SCAN_START => {
-                if self.plane.is_none() {
+                if !self.k_ok() {
+                    "calibrate the camera at this focus first".to_string()
+                } else if self.plane.is_none() {
                     "calibrate the laser plane first".to_string()
-                } else if !self.k_ok() {
-                    "the camera calibration was taken at another focus — calibrate the camera again, or go back to its focus".to_string()
                 } else if self.usable_plane().is_none() {
                     "the laser plane was fitted with another camera calibration — calibrate it again".to_string()
                 } else {
@@ -1176,7 +1266,9 @@ impl Engine {
                 // a solve in flight would write the file straight back
                 self.calib.reset();
                 let _ = fs::remove_file(self.dir.join(config::INTRINSICS_FILE));
-                self.reload_calibrations();
+                self.k_file = None;
+                self.drop_session_calibration();
+                self.reload_calibrations(true);
                 self.camera_model_changed("intrinsics reset");
                 "intrinsics reset to the camera estimate".to_string()
             }
@@ -1190,6 +1282,7 @@ impl Engine {
                 self.scan_on = false;
                 "laser plane cleared".to_string()
             }
+            cmd::ADOPT_SAVED => self.adopt_saved(),
             cmd::FORGET_SURFACE => {
                 let removed = self.surface.forget(&self.dir);
                 self.board_shape_changed();
@@ -1201,7 +1294,7 @@ impl Engine {
             _ => format!("unknown command {code}"),
         };
         match code {
-            cmd::CALIB_START..=cmd::CALIB_RESET | cmd::FORGET_INTRINSICS => self.msgs.calib = msg.clone(),
+            cmd::CALIB_START..=cmd::CALIB_RESET | cmd::FORGET_INTRINSICS | cmd::ADOPT_SAVED => self.msgs.calib = msg.clone(),
             cmd::PLANE_START..=cmd::PLANE_FORCE | cmd::FORGET_PLANE => self.msgs.plane = msg.clone(),
             cmd::PHOTOS_START..=cmd::PHOTO_FAILED | cmd::PHOTOS_OFF => self.msgs.photos = msg.clone(),
             cmd::FORGET_SURFACE => self.msgs.surface = msg.clone(),
@@ -1296,8 +1389,8 @@ impl Engine {
             // the cylinder inside the box this app scans in
             volume: Cylinder { height_mm: vol.height, radius_mm: 0.5 * vol.board_w.min(vol.board_h) + vol.margin, floor_mm: FLOOR_MM },
             k: self.k_base,
-            calibrated: self.k_file.is_some(),
-            k_rms_px: self.k_file.as_ref().and_then(|f| f.rms_px),
+            calibrated: self.k_ok(),
+            k_rms_px: self.k_file.as_ref().filter(|_| self.k_ok()).and_then(|f| f.rms_px),
             params: serde_json::json!({
                 "source": "easyscanner",
                 "capture": self.cfg.keyframes,
@@ -1310,7 +1403,7 @@ impl Engine {
                     "photos on -> {}{}{}",
                     s.dir().display(),
                     if a.photos { "" } else { " (scan only, no photos)" },
-                    if self.k_file.is_none() { " (camera NOT calibrated)" } else { "" }
+                    if self.k_ok() { "" } else { " (camera NOT calibrated)" }
                 );
                 if a.fresh && !self.cloud_unsaved {
                     self.cloud.clear();
@@ -1474,18 +1567,14 @@ impl Engine {
 
     /// Status lines for the HUD, as JSON.
     pub fn messages(&self) -> String {
-        let intr = match &self.k_file {
-            Some(f) => format!("calibrated {}x{}{}", f.width, f.height, f.rms_px.map(|r| format!(" rms {r:.2}px")).unwrap_or_default()),
-            None if self.cfg.camera.guess.is_some() => "camera estimate (uncalibrated)".to_string(),
-            None => "DEFAULT guess (uncalibrated)".to_string(),
+        let intr = match (&self.session_k, &self.k_file) {
+            (Some(_), _) if self.k_ok() => "calibrated in this session".to_string(),
+            (Some(_), _) => "this session's calibration does not hold at this focus".to_string(),
+            (None, Some(f)) => format!("saved calibration as the start value ({}x{})", f.width, f.height),
+            (None, None) if self.cfg.camera.guess.is_some() => "camera estimate (uncalibrated)".to_string(),
+            (None, None) => "DEFAULT guess (uncalibrated)".to_string(),
         };
-        let focus_note = match (&self.k_file, self.cfg.camera.focus_diopters) {
-            (Some(f), cur) if f.focus_diopters.is_some() && (f.focus_diopters.unwrap() - cur.unwrap_or(f64::NAN)).abs() > 0.05 => {
-                " — focus differs from calibration".to_string()
-            }
-            (Some(_), None) => " — autofocus on, K may drift".to_string(),
-            _ => String::new(),
-        };
+        let focus_note = if self.cfg.camera.focus_diopters.is_none() { " — autofocus on, K may drift" } else { "" };
         serde_json::json!({
             "calib": self.msgs.calib,
             "plane": self.msgs.plane,
@@ -1493,12 +1582,11 @@ impl Engine {
             "photos": self.msgs.photos,
             "surface": self.msgs.surface,
             "intrinsics": format!("{intr}{focus_note}"),
-            "k_focus": self.k_file.as_ref().and_then(|f| f.focus_diopters),
             "plane_file": match (self.plane, self.usable_plane()) {
-                (None, _) => "no laser plane",
+                (None, _) => "no laser plane in this session",
                 (Some(_), None) if !self.k_ok() => "laser plane unused: the camera is not calibrated at this focus",
                 (Some(_), None) => "laser plane fitted with another camera calibration",
-                (Some(_), Some(_)) => "laser plane loaded",
+                (Some(_), Some(_)) => "laser plane in use",
             },
         })
         .to_string()

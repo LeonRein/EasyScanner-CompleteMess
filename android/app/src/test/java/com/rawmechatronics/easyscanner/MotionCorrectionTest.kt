@@ -4,6 +4,8 @@ import com.rawmechatronics.easyscanner.FrameResult.Gyro
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.MotionCorrection.State
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MotionCorrectionTest {
@@ -52,5 +54,19 @@ class MotionCorrectionTest {
         assertEquals(State.NONE, none.feed(1, detected = true, gyro = Gyro.ABSENT, corrected = false))
         none.reset()
         assertEquals(State.UNKNOWN, none.state)
+    }
+
+    @Test
+    fun theGyroIsSettledOnceItsStateIsKnown() {
+        val m = MotionCorrection()
+        assertFalse("nothing known before the board was seen", m.settled)
+        m.feed(5, detected = true, gyro = Gyro.CALIBRATING, corrected = true)
+        assertFalse(m.settled)
+        m.feed(1, detected = true, gyro = Gyro.PLATFORM_MOUNT, corrected = true)
+        assertTrue(m.settled)
+        // no gyro the scanner can use is a settled state too: nothing to wait for
+        val none = MotionCorrection()
+        none.feed(MotionCorrection.WINDOW, detected = true, gyro = Gyro.ABSENT, corrected = false)
+        assertTrue(none.settled)
     }
 }

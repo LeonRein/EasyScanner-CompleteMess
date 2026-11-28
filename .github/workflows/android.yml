@@ -209,6 +209,17 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # every guided step and expert tab as laid out on a Pixel 10 Pro and a
+      # small phone (PanelLayoutTest), for review; kept when a layout check fails
+      - name: Panel screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: panel-screenshots
+          path: android/app/build/screenshots/
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Unit test reports
         if: failure()
         uses: actions/upload-artifact@v7

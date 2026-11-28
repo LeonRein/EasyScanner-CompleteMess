@@ -9,6 +9,7 @@ mod board;
 mod calib;
 mod engine;
 mod frame_out;
+mod session_calib;
 mod surface;
 
 #[cfg(test)]
