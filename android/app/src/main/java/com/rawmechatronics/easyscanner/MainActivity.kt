@@ -99,7 +99,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private val wizard = Wizard()
     /** The board ([AppSettings.Board.key]) the user confirmed in view since the app started. */
     private var confirmedBoard: String? = null
-    private var readiness = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, planeReady = false)
+    /**
+     * The board's shape was measured through the camera calibration in use
+     * since the board was confirmed. Latched: a fit that doubts the shape
+     * later (the board may have moved) must not pull a running scan back.
+     */
+    private var shapeMeasured = false
+    private var readiness = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, shapeMeasured = false, planeReady = false)
     private lateinit var panel: PanelView
     private lateinit var calibPanel: CameraCalibrationPanel
     /** The last copy to Download, for the Saved step, and the session it is of. */
@@ -327,6 +333,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             }
         }
         val saved = r.events() and (Ev.INTRINSICS_SAVED or Ev.PLANE_SAVED)
+        if (saved and Ev.INTRINSICS_SAVED != 0) {
+            // the shape so far was seen through the old calibration: the core measures it again
+            main.post { shapeMeasured = false }
+        }
         if (saved != 0) {
             val rms = r[if (saved and Ev.INTRINSICS_SAVED != 0) H.CALIB_RMS else H.PLANE_RMS]
             main.post {
@@ -689,10 +699,17 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private fun readinessOf(r: FrameResult): Readiness {
         val st = settings
+        val boardConfirmed = st != null && confirmedBoard == st.board.key
+        val calibrated = r.flag(H.K_OK)
+        val surface = r[H.SURFACE_STATE].toInt()
+        if (boardConfirmed && calibrated && (surface == FrameResult.Surface.VERIFIED || surface == FrameResult.Surface.REPLACED)) {
+            shapeMeasured = true
+        }
         return Readiness(
-            boardConfirmed = st != null && confirmedBoard == st.board.key,
+            boardConfirmed = boardConfirmed,
             focusLocked = info?.manualFocus != true || st?.manualFocus == true,
-            calibrated = r.flag(H.K_OK),
+            calibrated = calibrated,
+            shapeMeasured = shapeMeasured,
             planeReady = r.flag(H.PLANE_OK),
         )
     }
@@ -706,7 +723,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         Step.CAMERA -> Mode.CAMERA
         Step.LASER -> Mode.LASER
         Step.SCAN -> Mode.SCAN
-        Step.BOARD, Step.FOCUS, Step.DONE -> Mode.VIEW
+        Step.BOARD, Step.FOCUS, Step.SHAPE, Step.DONE -> Mode.VIEW
     }
 
     private fun openStep(s: Step) {
@@ -722,6 +739,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         Step.BOARD -> R.string.step_board
         Step.FOCUS -> R.string.step_focus
         Step.CAMERA -> R.string.step_camera
+        Step.SHAPE -> R.string.step_shape
         Step.LASER -> R.string.step_laser
         Step.SCAN, Step.DONE -> R.string.step_scan
     }
@@ -832,6 +850,18 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                     notice = s?.let { calibPanel.notice(it) },
                     primary = s?.let { calibPanel.primary(it, send) } ?: startPauseAction(false) { send(Cmd.CALIB_START) },
                     overflow = listOfNotNull(s?.let { calibPanel.reset(it, send) }),
+                )
+            }
+            Step.SHAPE -> {
+                val (views, needed) = (f(H.SURFACE_VIEWS), f(H.SURFACE_VIEWS_MIN))
+                PanelContent(
+                    title = getString(R.string.title_shape),
+                    instruction = if (st.manualFocus) getString(R.string.instr_shape_at, focusText(st.focusDiopters))
+                    else getString(R.string.instr_shape),
+                    help = getString(R.string.help_shape),
+                    progress = if (shapeMeasured) Progress(1f, getString(R.string.shape_done))
+                    else countProgress(views, needed, R.string.shape_progress),
+                    detail = r?.let { surfaceText(it) },
                 )
             }
             Step.LASER -> {
@@ -945,6 +975,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun confirmBoard() {
         val st = settings ?: return
         confirmedBoard = st.board.key
+        // the board on the table is measured anew, whatever was measured before
+        shapeMeasured = false
         wizard.completed(currentReadiness())
     }
 
@@ -1280,7 +1312,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         const val HUD_PERIOD_MS = 100L
         /** No registered PLY type; a generic one keeps MediaStore from renaming the file. */
         const val PLY_MIME = "application/octet-stream"
-        val STEPS = listOf(Step.BOARD, Step.FOCUS, Step.CAMERA, Step.LASER, Step.SCAN)
+        val STEPS = listOf(Step.BOARD, Step.FOCUS, Step.CAMERA, Step.SHAPE, Step.LASER, Step.SCAN)
         /** ArUco markers in view without a board: the settings name another board. */
         const val MISMATCH_MARKERS = 4f
         /** Board corners needed before the guided flow trusts the board. */

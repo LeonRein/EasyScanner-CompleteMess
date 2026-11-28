@@ -161,7 +161,10 @@ pub fn solve(spec: BoardSpec, views: &[ViewCorners], (w, h): (u32, u32), seed: I
     }
 
     // the board's shape from the solve's poses, then K again with the
-    // corners on that shape; kept when it fits the views better
+    // corners on that shape; kept when it fits the views better. The shape
+    // seen through a K that absorbed part of the warp is off by that part
+    // (up to ~0.5 mm from close partial views): it only keeps the warp out
+    // of K. The board is measured again through the saved K.
     let mut surface = None;
     if let Some(degree) = surface_degree
         && let Some(fit) = measure_surface(&spec, degree, &solved, &obj_all, &img_all)?
@@ -222,7 +225,10 @@ fn calibrate(obj: &Vector<Vector<Point3f>>, img: &Vector<Vector<Point2f>>, size:
     let (mut rvecs, mut tvecs) = (Vector::<Mat>::new(), Vector::<Mat>::new());
     // never FIX_ASPECT_RATIO / FIX_PRINCIPAL_POINT (same as the server)
     let flags = calib3d::CALIB_USE_INTRINSIC_GUESS | calib3d::CALIB_ZERO_TANGENT_DIST | calib3d::CALIB_FIX_K3;
-    let criteria = TermCriteria::new(core::TermCriteria_COUNT + core::TermCriteria_EPS, 30, f64::EPSILON)?;
+    // stop once the parameters move by less than 1e-9 (relative): the
+    // solution is then settled to far below a px, and OpenCV's default
+    // (machine epsilon) runs all 30 iterations, three times as long
+    let criteria = TermCriteria::new(core::TermCriteria_COUNT + core::TermCriteria_EPS, 30, 1e-9)?;
     let (mut std_intrinsics, mut std_extrinsics, mut per_view) = (Mat::default(), Mat::default(), Mat::default());
     let rms = calib3d::calibrate_camera_extended(
         obj,

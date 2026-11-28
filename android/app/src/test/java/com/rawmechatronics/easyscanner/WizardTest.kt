@@ -6,8 +6,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WizardTest {
-    private val none = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, planeReady = false)
-    private val ready = Readiness(boardConfirmed = true, focusLocked = true, calibrated = true, planeReady = true)
+    private val none = Readiness(boardConfirmed = false, focusLocked = false, calibrated = false, shapeMeasured = false, planeReady = false)
+    private val ready = Readiness(boardConfirmed = true, focusLocked = true, calibrated = true, shapeMeasured = true, planeReady = true)
 
     @Test
     fun followsTheFirstOpenStep() {
@@ -81,5 +81,14 @@ class WizardTest {
     fun aFreshStartAsksForTheBoardEvenWithEverythingElseSaved() {
         // focus, calibration and plane are saved; the board on the table is not known yet
         assertEquals(Step.BOARD, Wizard().update(ready.copy(boardConfirmed = false)))
+    }
+
+    @Test
+    fun theBoardIsMeasuredAfterTheCameraAndBeforeTheLaser() {
+        val w = Wizard()
+        // calibrated in an earlier session: this session's board still needs measuring
+        assertEquals(Step.SHAPE, w.update(ready.copy(shapeMeasured = false)))
+        assertEquals(Step.SHAPE, w.update(ready.copy(shapeMeasured = false, planeReady = false)))
+        assertEquals(Step.SCAN, w.update(ready))
     }
 }

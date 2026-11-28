@@ -334,11 +334,11 @@ fn laser_plane_calibration_recovers_the_plane_and_scan_classifies() {
     assert_eq!(out[h::IN_VOLUME], 0.0, "board points classified as object");
 }
 
-/// Feed the calibration `frames` until it saves (or a minute passes), each
+/// Feed the calibration `frames` until it saves (or two minutes pass), each
 /// view held still for a few frames: the calibration takes steady views only.
 fn calibrate_from(e: &mut Engine, frames: &[Yuv]) -> bool {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(60) {
+    while start.elapsed() < Duration::from_secs(120) {
         for yuv in frames {
             for _ in 0..HOLD_FRAMES {
                 let out = step(e, yuv);
@@ -796,6 +796,112 @@ fn a_bent_board_is_measured_and_a_moved_one_noticed() {
     let (pv, from_old) = (replaced.surface.peak_to_valley(bw, bh), replaced.surface.max_difference(&bent, bw, bh));
     eprintln!("replaced: p-v {pv:.3} mm, sigma {:.3} mm, {from_old:.2} mm from the old shape", replaced.height_sigma_mm);
     assert!(pv < 0.3 && from_old > 1.0, "p-v {pv:.3} mm, {from_old:.2} mm from the old shape");
+}
+
+/// Views at a close scanning distance, 240–280 mm, where the board never
+/// fits the picture whole: the board pushed toward each quadrant in turn,
+/// tilted about both axes.
+fn partial_viewpoints(n: usize) -> Vec<Pose> {
+    (0..n)
+        .map(|i| {
+            let f = i as f64;
+            let phi = std::f64::consts::FRAC_PI_2 * (i % 4) as f64 + 0.4 * (f * 0.7).sin();
+            let tilt = 0.25 + 0.15 * (f * 1.3).sin();
+            pose(
+                280.0 + 45.0 * (f * 0.9).sin(),
+                tilt * phi.cos(),
+                tilt * phi.sin(),
+                0.4 * (f * 0.5).sin(),
+                [115.0 * (phi + 0.8).cos().signum() + 25.0 * (f * 1.7).cos(), 85.0 * (phi + 0.8).sin().signum() + 20.0 * (f * 2.3).sin()],
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_board_never_whole_in_view_is_measured_from_partial_views() {
+    // with the focus locked at scanning distance the board is only ever
+    // seen in parts: the shape is stitched from them, as every corner is
+    // named by its marker
+    let k = truth_k();
+    let (mut e, dir) = engine("surface_partial", k);
+    calibrated(&mut e, &dir, k);
+    let r = Renderer::new();
+    let bent = bent_board();
+    let all = (spec().squares_x as usize - 1) * (spec().squares_y as usize - 1);
+    let mut out = Vec::new();
+    let mut state = Vec::new();
+    for p in partial_viewpoints(48) {
+        let yuv = r.render_warped(&k, &p, &bent);
+        for _ in 0..10 {
+            out = step(&mut e, &yuv);
+            state.push(out[h::SURFACE_STATE] as i32);
+        }
+        assert!(out[h::DETECTED] == 1.0 && (out[h::N_CORNERS] as usize) < all, "view not partial: {} corners", out[h::N_CORNERS]);
+    }
+    let last = r.render_warped(&k, &partial_viewpoints(1)[0], &bent);
+    let start = Instant::now();
+    while !state.contains(&(SurfaceState::Verified as i32)) && start.elapsed() < Duration::from_secs(30) {
+        state.push(step(&mut e, &last)[h::SURFACE_STATE] as i32);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (bw, bh) = (spec().width_mm(), spec().height_mm());
+    let saved = config::load_surface(&dir, &spec()).unwrap_or_else(|| panic!("no shape measured: {}", e.messages()));
+    let err = saved.surface.max_difference(&bent, bw, bh);
+    eprintln!("partial views: shape off by {err:.3} mm, sigma {:.3} mm", saved.height_sigma_mm);
+    assert!(err < 0.15, "shape off by {err:.3} mm");
+}
+
+#[test]
+fn the_camera_is_calibrated_at_scanning_distance_from_partial_views() {
+    // the guided flow's camera step: focus locked close, board never whole,
+    // the board's shape measured in the same pass
+    let k = truth_k();
+    let guess = Intrinsics { fx: k.fx * 1.05, fy: k.fy * 1.05, ..k };
+    let (mut e, dir) = engine("calib_partial", guess);
+    e.command(cmd::CALIB_START, "");
+    let r = Renderer::new();
+    let bent = bent_board();
+    let frames: Vec<Yuv> = partial_viewpoints(120).iter().map(|p| r.render_warped(&k, p, &bent)).collect();
+    let saved = calibrate_from(&mut e, &frames);
+    assert!(saved, "calibration never saved: {}", e.messages());
+    let f = config::load_intrinsics(&dir, "test").unwrap();
+    eprintln!("partial views: fx {:.2} fy {:.2} cx {:.2} cy {:.2} rms {:?}", f.fx, f.fy, f.cx, f.cy, f.rms_px);
+    assert!((f.fx / k.fx - 1.0).abs() < 0.005 && (f.fy / k.fy - 1.0).abs() < 0.005, "fx {} fy {}", f.fx, f.fy);
+    let (bw, bh) = (spec().width_mm(), spec().height_mm());
+    let measured = config::load_surface(&dir, &spec()).expect("the calibration measured the board");
+    let err = measured.surface.max_difference(&bent, bw, bh);
+    eprintln!("partial views: shape off by {err:.3} mm after the calibration");
+    // solved along with K it is a stand-in: the views that follow, through
+    // the saved K, measure the board again
+    let mut states = Vec::new();
+    for yuv in frames.iter().take(48) {
+        for _ in 0..10 {
+            let s = step(&mut e, yuv)[h::SURFACE_STATE] as i32;
+            if states.last() != Some(&s) {
+                states.push(s);
+            }
+        }
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(20) {
+        let s = step(&mut e, &frames[0])[h::SURFACE_STATE] as i32;
+        if states.last() != Some(&s) {
+            states.push(s);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(states.contains(&(SurfaceState::Verified as i32)), "states {states:?}: {}", e.messages());
+    let measured = config::load_surface(&dir, &spec()).unwrap();
+    let err = measured.surface.max_difference(&bent, bw, bh);
+    eprintln!("partial views: states {states:?}, shape off by {err:.3} mm, dist {:?}", f.dist);
+    // Known gap: from close partial views K absorbs part of the warp (k1
+    // ~0.006 here), so the shape measured through it is off by ~0.45 mm at
+    // its worst point, against 0.05 mm through the true K
+    // (a_board_never_whole_in_view_is_measured_from_partial_views). Solving
+    // K and the shape in one bundle adjustment closes it; until then this
+    // bound guards against it getting worse.
+    assert!(err < 0.6, "shape off by {err:.3} mm");
 }
 
 #[test]

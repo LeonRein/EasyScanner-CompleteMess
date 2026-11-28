@@ -66,6 +66,7 @@
     <string name="step_board">Board</string>
     <string name="step_focus">Focus</string>
     <string name="step_camera">Camera</string>
+    <string name="step_shape">Board shape</string>
     <string name="step_laser">Laser</string>
     <string name="step_scan">Scan</string>
     <string name="step_locked">Finish %1$s first</string>
@@ -106,7 +107,7 @@
     <string name="title_camera">Calibrate the camera</string>
     <string name="instr_camera">Stay at the scanning distance and tilt the phone slowly to every side, so the board fills every part of the picture.</string>
     <string name="instr_camera_at">Stay about %1$s from the board, where the focus is locked, and tilt the phone slowly to every side, so the board fills every part of the picture.</string>
-    <string name="help_camera">The calibration measures the lens at the locked focus, so it happens at the scanning distance: stay about as far from the board as when you locked the focus, where the picture is sharp. Part of the board in view is enough: the markers tell which part it is.\n\nPress Start, then turn the phone 30–45° to every side and move it sideways, so the board visits every part of the picture. The panel counts the tilted views per side, and the shaded parts of the picture still need the board. It saves on its own when it has enough views. The same views also measure the board\'s shape and the gyroscope\'s timing, so these need no step of their own.</string>
+    <string name="help_camera">The calibration measures the lens at the locked focus, so it happens at the scanning distance: stay about as far from the board as when you locked the focus, where the picture is sharp. Part of the board in view is enough: the markers tell which part it is.\n\nPress Start, then turn the phone 30–45° to every side and move it sideways, so the board visits every part of the picture. The panel counts the tilted views per side, and the shaded parts of the picture still need the board. It saves on its own when it has enough views. The same views calibrate the gyroscope. The board\'s shape follows in the next step, measured through the new calibration.</string>
     <string name="camera_progress">%1$d of %2$d views</string>
     <string name="camera_solving">Computing the calibration…</string>
     <string name="camera_saved">Calibration saved</string>
@@ -133,6 +134,12 @@
     <string name="camera_rejected_add_views">Add views to try again, or start over.</string>
     <string name="camera_rejected_start_over">The set is full: start over.</string>
 
+    <string name="title_shape">Measure the board</string>
+    <string name="instr_shape">Board empty. Stay at the scanning distance and move the phone slowly around the board, tilting it to every side.</string>
+    <string name="instr_shape_at">Board empty. Stay about %1$s from the board and move the phone slowly around it, tilting it to every side.</string>
+    <string name="help_shape">A printed board is rarely quite flat, and it lies a little differently every time it is put down, so its shape is measured at the start of every session. Every square has its own marker, so the parts of the board in view are pieced together: the whole board never has to be in the picture.\n\nMove the phone slowly around the board at the distance the focus is locked at, tilting it to every side. The step finishes on its own.</string>
+    <string name="shape_progress">%1$d of %2$d views</string>
+    <string name="shape_done">Board measured</string>
     <string name="title_laser">Calibrate the laser</string>
     <string name="instr_laser">Laser plugged in, board empty. Hold the line still on the board for a moment, then change the phone\'s height and tilt and hold again.</string>
     <string name="help_laser">This finds where the laser line lies relative to the camera. Plug the laser into the phone\'s USB-C port and clear the board. Press Start, then hold the line still on the board for a moment at a time, changing the phone\'s height and tilt between holds, at about the distance the focus is locked at. It saves on its own once the plane is pinned down; \"Force fit\" saves early with the lines so far.</string>

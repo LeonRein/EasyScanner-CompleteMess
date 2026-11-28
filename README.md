@@ -83,11 +83,17 @@ What you need:
       waits for views with the board turned 20° or more toward each side
       (counted per side) and for corners in every cell of a 4×3 grid over
       the image (cells still missing are shaded); a rejected solve stops
-      with its reason, and you add views or start over.
-   4. **Laser plane**: Start, then sweep the stripe across the empty board at
-      varied tilts. A plane fitted with an earlier camera calibration is
+      with its reason, and you add views or start over. The same views
+      calibrate the gyroscope.
+   4. **Board shape**: at every start, the board's shape is measured anew
+      through the camera calibration (it lies a little differently every
+      time): move the phone around the empty board at the same distance.
+      Partial views are pieced together by their markers. A shape from an
+      earlier session or from the calibration is only used until then.
+   5. **Laser plane**: plug the laser in, Start, then hold the line still
+      on the empty board, changing height and tilt between holds. A plane fitted with an earlier camera calibration is
       refused, so a re-calibrated camera always gets a fresh plane.
-   5. **Scan**: put the object on the board, Start, sweep the laser over it
+   6. **Scan**: put the object on the board, Start, sweep the laser over it
       and walk around it; photos are taken on the way. Finish copies the
       whole scan to `Download/EasyScanner/<time>/` — `scan.ply` (binary
       PLY, mm, Z up, the object standing over the board), `laser.ply`, the

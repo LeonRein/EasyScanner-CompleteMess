@@ -307,7 +307,7 @@ impl Engine {
         self.close_photos(why);
         self.plane_cal.reset();
         self.plane_solved_at = 0;
-        self.surface.restart_views();
+        self.surface.camera_changed();
     }
 
     /// The laser plane, when it was fitted with the current camera model.
@@ -772,6 +772,7 @@ impl Engine {
             Verdict::Undetermined => return,
             Verdict::Inconsistent { rms_px } => format!("board shape: views disagree ({rms_px:.2} px) — measuring again"),
             Verdict::First => format!("board shape measured: {pv:.1} mm off flat"),
+            Verdict::StandIn => format!("board shape from the calibration ({pv:.1} mm off flat) — measuring it again through the new K"),
             Verdict::Confirmed { refined: false, .. } => {
                 if self.msgs.surface.starts_with("board shape verified") {
                     return;
