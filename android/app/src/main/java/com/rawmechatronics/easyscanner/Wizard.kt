@@ -57,11 +57,13 @@ class Wizard {
 
     /**
      * The user tapped [s]: any finished step or the first open one can be
-     * opened; later ones wait for their prerequisites.
+     * opened; later ones wait for their prerequisites. The focus opens from
+     * every step: a lock that blurs the board must never hide behind the
+     * board step it blurs.
      */
     fun open(s: Step, r: Readiness): Boolean {
         val first = r.firstOpen
-        if (s == Step.DONE || s > first) return false
+        if (s == Step.DONE || s > first && s != Step.FOCUS) return false
         step = s
         redoing = s != first
         return true

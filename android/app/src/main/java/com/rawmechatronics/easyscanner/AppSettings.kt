@@ -136,7 +136,7 @@ data class AppSettings(
                 autoResolution = p.getBoolean("auto_resolution", true),
                 maxLongSide = int("max_long_side", 1920),
                 cameraId = str("camera_id", ""),
-                manualFocus = p.getBoolean("manual_focus", false),
+                manualFocus = p.getBoolean(AppStart.KEY_MANUAL_FOCUS, false),
                 focusDiopters = p.getInt("focus_tenths", 30) / 10f,
                 manualExposure = p.getBoolean("manual_exposure", false),
                 exposureUs = p.getInt("exposure_us", 8000),

@@ -42,7 +42,10 @@ calibrated; the plane fit's RMS shows how flat it is.
    enough corners are found. Pick the exact preset: a smaller board than
    the print is found too (its rows are the first rows of the larger one),
    so the app warns when it sees markers that are not on the chosen board.
-2. **Focus**: hold the phone at the scanning distance and lock the focus.
+2. **Focus**: the camera starts on autofocus at every app start. Hold the
+   phone just far enough from the board that the object would fit completely
+   in the picture (the scanning distance), wait until it is sharp and lock
+   the focus. The step list opens this step from any other step.
    Lock it about 35 cm above the board (a little closer for tall objects):
    with the main camera's f/1.7 lens, everything from about 30 to 43 cm
    then stays within 3 px of blur at 1920 px. Every later step happens in
