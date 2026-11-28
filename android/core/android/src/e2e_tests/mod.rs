@@ -32,7 +32,7 @@ use scan_algo::surface_monitor::SurfaceState;
 
 const W: usize = 1280;
 const H: usize = 960;
-/// Board image resolution, px per mm.
+/// Width of the board image the tests' frames sample (px).
 const BOARD_PX: i32 = 1600;
 
 fn truth_k() -> Intrinsics {
@@ -72,6 +72,8 @@ fn inv3(m: &M3) -> M3 {
 struct Renderer {
     spec: BoardSpec,
     board_img: Mat,
+    /// The board image's width (px).
+    width_px: i32,
 }
 
 impl Renderer {
@@ -81,18 +83,23 @@ impl Renderer {
 
     /// For another board than [`spec`]; its image is [`BOARD_PX`] wide.
     fn for_board(spec: BoardSpec) -> Renderer {
+        Renderer::for_board_at(spec, BOARD_PX)
+    }
+
+    /// For `spec`, its image `width_px` wide.
+    fn for_board_at(spec: BoardSpec, width_px: i32) -> Renderer {
         let board = make_board(&spec).unwrap();
         let mut board_img = Mat::default();
-        let h_px = (f64::from(BOARD_PX) * spec.height_mm() / spec.width_mm()).round() as i32;
-        board.generate_image(Size::new(BOARD_PX, h_px), &mut board_img, 0, 1).unwrap();
-        Renderer { spec, board_img }
+        let h_px = (f64::from(width_px) * spec.height_mm() / spec.width_mm()).round() as i32;
+        board.generate_image(Size::new(width_px, h_px), &mut board_img, 0, 1).unwrap();
+        Renderer { spec, board_img, width_px }
     }
 
     /// RGB frame of the board at `pose`, with the laser stripe where the
     /// plane meets the board.
     fn render(&self, k: &Intrinsics, pose: &Pose, laser: Option<(V3, f64)>) -> Yuv {
         let (w, hh) = (k.width as usize, k.height as usize);
-        let s = BOARD_PX as f64 / self.spec.width_mm();
+        let s = f64::from(self.width_px) / self.spec.width_mm();
         let kk: M3 = [[k.fx, 0.0, k.cx], [0.0, k.fy, k.cy], [0.0, 0.0, 1.0]];
         let rt: M3 =
             [[pose.r[0][0], pose.r[0][1], pose.t[0]], [pose.r[1][0], pose.r[1][1], pose.t[1]], [pose.r[2][0], pose.r[2][1], pose.t[2]]];
@@ -150,7 +157,7 @@ impl Renderer {
     /// is met with the surface and samples the board image there.
     fn render_warped(&self, k: &Intrinsics, pose: &Pose, surface: &BoardSurface) -> Yuv {
         let (w, hh) = (k.width as usize, k.height as usize);
-        let s = BOARD_PX as f64 / self.spec.width_mm();
+        let s = f64::from(self.width_px) / self.spec.width_mm();
         let mut map_x = Mat::new_rows_cols_with_default(hh as i32, w as i32, core::CV_32FC1, Scalar::all(-1.0)).unwrap();
         let mut map_y = map_x.clone();
         for y in 0..hh {

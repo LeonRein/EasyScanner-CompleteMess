@@ -244,8 +244,6 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val ALIGNING = 2
         const val HOLDING = 3
         const val CAPTURED = 4
-        /** The hold was complete, but too few corners were sharp to take the view. */
-        const val BLURRED = 5
     }
 
     /** Bits of [H.CALIB_FIT], mirroring `frame_out::calib_fit`. */

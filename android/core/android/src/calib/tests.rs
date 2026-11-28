@@ -22,8 +22,15 @@ fn walk(c: &mut LiveCalibrator, t: &mut i64, sharp: usize, of: usize) -> usize {
         let pose = target_pose(&target, 200.0, 10.0);
         let cam = k();
         *t += 33_000_000;
-        let f =
-            Frame { ts_ns: *t, wh: (1280, 960), pose: Some((&pose, &cam)), sharp_corners: &sc, sharp_ids: &si, n_corners: of, still: true };
+        let f = Frame {
+            ts_ns: *t,
+            wh: (1280, 960),
+            pose: Some((&pose, &cam)),
+            sharp_corners: &sc,
+            sharp_ids: &si,
+            measured_corners: of,
+            still: true,
+        };
         match c.step(&f) {
             Step::Guided(Phase::Capture) => taken += 1,
             Step::Idle => break,
@@ -39,7 +46,15 @@ fn views_are_taken_only_at_the_targets_and_while_collecting() {
     let (sc, si) = corners(20);
     let pose = target_pose(c.guide().current().unwrap(), 200.0, 0.0);
     let cam = k();
-    let f = Frame { ts_ns: 0, wh: (1280, 960), pose: Some((&pose, &cam)), sharp_corners: &sc, sharp_ids: &si, n_corners: 20, still: true };
+    let f = Frame {
+        ts_ns: 0,
+        wh: (1280, 960),
+        pose: Some((&pose, &cam)),
+        sharp_corners: &sc,
+        sharp_ids: &si,
+        measured_corners: 20,
+        still: true,
+    };
     assert_eq!(c.step(&f), Step::Idle);
     assert_eq!(c.start(), Some(Start::Fresh));
     let mut t = 0;
@@ -61,8 +76,15 @@ fn the_first_view_waits_for_a_mostly_sharp_board() {
     let cam = k();
     for _ in 0..60 {
         t += 33_000_000;
-        let f =
-            Frame { ts_ns: t, wh: (1280, 960), pose: Some((&pose, &cam)), sharp_corners: &sc, sharp_ids: &si, n_corners: 30, still: true };
+        let f = Frame {
+            ts_ns: t,
+            wh: (1280, 960),
+            pose: Some((&pose, &cam)),
+            sharp_corners: &sc,
+            sharp_ids: &si,
+            measured_corners: 30,
+            still: true,
+        };
         assert!(matches!(c.step(&f), Step::Guided(Phase::Holding { sharp: false, .. })));
     }
     assert_eq!(c.count(), 0);
@@ -96,8 +118,15 @@ fn too_few_views_add_targets_instead_of_a_dead_end() {
     assert!(!c.maybe_solve(k(), None));
     assert_eq!(c.state(), CalibState::Collecting);
     assert!(matches!(c.rejection(), Some(Rejection::TooFewViews { .. })));
-    assert_eq!(c.guide().targets().len(), n + 4);
-    // skipping everything again, twice, ends with a stop that needs a fresh start
+    // the skipped targets come back first, once
+    assert_eq!((c.guide().targets().len(), c.guide().open()), (n, n));
+    while c.guide().current().is_some() {
+        c.skip();
+    }
+    assert!(!c.maybe_solve(k(), None));
+    // then steeper ones are added
+    assert_eq!((c.guide().targets().len(), c.guide().open()), (n + 4, 4));
+    // skipping everything again ends with a stop that needs a fresh start
     for _ in 0..MAX_EXTRA_ROUNDS {
         while c.guide().current().is_some() {
             c.skip();
@@ -118,4 +147,70 @@ fn a_new_board_starts_over() {
     c.set_board(BoardSpec::default());
     assert_eq!(c.state(), CalibState::Idle);
     assert_eq!(c.guide().skipped(), 0);
+}
+
+#[test]
+fn a_resumed_calibration_holds_the_pose_anew() {
+    let mut c = LiveCalibrator::new(a2());
+    c.start();
+    let (sc, si) = corners(20);
+    let pose = target_pose(c.guide().current().unwrap(), 200.0, 0.0);
+    let cam = k();
+    let frame = |t| Frame {
+        ts_ns: t,
+        wh: (1280, 960),
+        pose: Some((&pose, &cam)),
+        sharp_corners: &sc,
+        sharp_ids: &si,
+        measured_corners: 20,
+        still: true,
+    };
+    // most of the hold, then a pause
+    let mut t = 0;
+    for _ in 0..10 {
+        t += 33_000_000;
+        assert!(!matches!(c.step(&frame(t)), Step::Guided(Phase::Capture)));
+    }
+    c.pause();
+    assert_eq!(c.start(), Some(Start::Resumed));
+    // a minute later: the first frames start the hold over, they take nothing
+    t += 60_000_000_000;
+    for _ in 0..3 {
+        t += 33_000_000;
+        assert!(!matches!(c.step(&frame(t)), Step::Guided(Phase::Capture)));
+    }
+    assert_eq!(c.count(), 0);
+}
+
+#[test]
+fn a_frame_without_the_board_keeps_the_guidance_on_screen() {
+    let mut c = LiveCalibrator::new(a2());
+    c.start();
+    let (sc, si) = corners(20);
+    let pose = target_pose(c.guide().current().unwrap(), 200.0, 0.0);
+    let cam = k();
+    let seen = Frame {
+        ts_ns: 33_000_000,
+        wh: (1280, 960),
+        pose: Some((&pose, &cam)),
+        sharp_corners: &sc,
+        sharp_ids: &si,
+        measured_corners: 20,
+        still: true,
+    };
+    let before = c.step(&seen);
+    let (no_corners, no_ids) = (Vector::new(), Vector::new());
+    let lost = |t| Frame {
+        ts_ns: t,
+        wh: (1280, 960),
+        pose: None,
+        sharp_corners: &no_corners,
+        sharp_ids: &no_ids,
+        measured_corners: 0,
+        still: false,
+    };
+    // one dropped detection: the same guidance
+    assert_eq!(c.step(&lost(66_000_000)), before);
+    // the board gone for a while: said so
+    assert_eq!(c.step(&lost(300_000_000)), Step::Guided(Phase::NoBoard));
 }

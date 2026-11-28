@@ -1,13 +1,15 @@
 //! A phone camera for the end-to-end tests: frames of the board as the
 //! analysis stream delivers them, with what a real camera does to them.
 //!
-//! - the lens's distortion (the rays of the true camera model);
-//! - the depth of field at a locked focus, per pixel from the depth of the
-//!   board point it sees;
+//! - the lens's distortion, with terms (k3, decentring) the app's lens
+//!   model leaves out;
+//! - the depth of field at a locked focus: per pixel, the uniform blur disc
+//!   of a round aperture at the depth of the board point it sees;
 //! - motion blur: the board averaged over the exposure while the phone
-//!   moves;
+//!   moves, and a rolling shutter that exposes the rows one after another;
 //! - uneven light (vignetting and a gradient across the table), a printed
-//!   black that is not black, and sensor noise.
+//!   black that is not black, sensor noise, and the ISP's sharpening of it
+//!   all.
 
 use opencv::core::{self, Mat, Scalar, Size};
 use opencv::imgproc;
@@ -16,15 +18,19 @@ use scan_algo::board_surface::BoardSurface;
 use scan_algo::config::BoardSpec;
 use scan_algo::geom::{Intrinsics, Pose};
 
-use super::{BOARD_PX, Renderer, Yuv};
+use scan_algo::rolling::RowClock;
+
+use super::{Renderer, Yuv};
 
 /// The A2 preset the app offers, as Leon printed it.
 pub(super) const A2: BoardSpec = BoardSpec { squares_x: 8, squares_y: 10, square_mm: 45.0, marker_mm: 33.3, dict: 5 };
 
 /// A phone's main camera at the 1280×960 analysis size: ~68° across, with
-/// the mild barrel distortion of a phone lens left after the ISP.
+/// the mild barrel distortion of a phone lens left after the ISP, including
+/// a sixth-order term and a slightly decentred lens, which the app's model
+/// (k1, k2) cannot follow exactly.
 pub(super) fn phone_k() -> Intrinsics {
-    Intrinsics { fx: 950.0, fy: 950.0, cx: 641.3, cy: 476.8, dist: [0.06, -0.12, 0.0, 0.0, 0.0], width: 1280.0, height: 960.0 }
+    Intrinsics { fx: 950.0, fy: 950.0, cx: 641.3, cy: 476.8, dist: [0.06, -0.12, 2e-4, -1.5e-4, 0.02], width: 1280.0, height: 960.0 }
 }
 
 /// A phone's main camera focused at a fixed distance: its depth of field
@@ -61,21 +67,26 @@ pub(super) struct Light {
     pub vignette: f64,
     /// Brightness change across the picture's width (a window on one side).
     pub gradient: f64,
-    /// Sensor noise after the ISP's denoising (grey levels, 1 σ).
+    /// Sensor noise after the ISP's denoising, before its sharpening (grey
+    /// levels, 1 σ).
     pub noise: f64,
 }
 
 impl Light {
     /// A room lit from one side, indoors.
-    pub const ROOM: Light = Light { black: 38.0, white: 205.0, vignette: 0.25, gradient: 0.2, noise: 2.5 };
+    pub const ROOM: Light = Light { black: 38.0, white: 205.0, vignette: 0.25, gradient: 0.2, noise: 2.0 };
 }
 
 /// A phone camera taking the analysis frames.
 pub(super) struct PhoneCamera {
     pub k: Intrinsics,
     pub lens: Lens,
-    /// Exposure time (s): the phone moves this long while a frame is taken.
+    /// Exposure time of one row (s): the phone moves this long while a row
+    /// is exposed.
     pub exposure_s: f64,
+    /// First to last row readout (s): the rolling shutter exposes the rows
+    /// one after the other.
+    pub readout_s: f64,
     pub light: Light,
     /// The board as it lies on the table.
     pub surface: BoardSurface,
@@ -90,29 +101,58 @@ pub(super) struct PhoneCamera {
 /// coordinates are smooth, so the pixels between are interpolated.
 const GRID: usize = 4;
 
-/// The blur levels the depths are interpolated between (Gaussian σ, px).
-const SIGMAS: [f64; 9] = [0.8, 1.2, 1.7, 2.4, 3.2, 4.2, 5.5, 7.0, 9.0];
+/// Width of the printed board's image (px): finer than the frames ever
+/// resolve it, so the camera, not the print's rendering, sets the detail.
+const PRINT_PX: i32 = 3600;
+/// The print's image is smoothed by this much (Gaussian σ, print px)
+/// before the frames sample it, as a frame pixel integrates its area.
+const PRINT_SIGMA: f64 = 1.0;
+/// The lens's own blur at best focus (Gaussian σ, px).
+const LENS_SIGMA: f64 = 0.8;
+/// The defocus levels the depths are interpolated between: diameters of
+/// the uniform blur disc (px), 0 for the sharp image.
+const DISCS: [f64; 10] = [0.0, 1.5, 2.5, 3.5, 5.0, 7.0, 10.0, 14.0, 20.0, 28.0];
 /// Instants the exposure is sampled at for the motion blur.
-const EXPOSURE_SAMPLES: usize = 3;
+const EXPOSURE_SAMPLES: usize = 6;
+/// The ISP's sharpening: an unsharp mask of this strength and radius
+/// (Gaussian σ, px), after the noise, so it sharpens the noise too.
+const SHARPEN: f64 = 0.6;
+const SHARPEN_SIGMA: f64 = 1.2;
 
 impl PhoneCamera {
+    /// A phone camera whose rows are read out over 20 ms, as a phone's
+    /// main sensor does at the analysis stream's frame rate.
     pub fn new(spec: BoardSpec, k: Intrinsics, lens: Lens, exposure_s: f64, light: Light, surface: BoardSurface) -> PhoneCamera {
         let (grid_w, grid_h) = (k.width as usize / GRID + 2, k.height as usize / GRID + 2);
         let rays = (0..grid_h).flat_map(|r| (0..grid_w).map(move |c| k.ray((c * GRID) as f64, (r * GRID) as f64))).collect();
-        PhoneCamera { k, lens, exposure_s, light, surface, renderer: Renderer::for_board(spec), rays, grid_w }
+        let mut renderer = Renderer::for_board_at(spec, PRINT_PX);
+        // a frame pixel covers 1.3–2.5 print pixels: average over its area
+        // (roughly) so the sampling does not alias the print
+        let mut print = Mat::default();
+        imgproc::gaussian_blur_def(&renderer.board_img, &mut print, Size::new(0, 0), PRINT_SIGMA).unwrap();
+        renderer.board_img = print;
+        PhoneCamera { k, lens, exposure_s, readout_s: 0.020, light, surface, renderer, rays, grid_w }
     }
 
-    /// The frame whose exposure is centred on `t` (s), the phone at
-    /// `pose_at(t)`; `seed` makes its noise.
+    /// When the rows of a frame whose middle row is exposed around `t_ns`
+    /// were taken, as the camera reports it with the frame.
+    pub fn clock(&self, t_ns: i64) -> RowClock {
+        let (exposure_ns, readout_ns) = ((self.exposure_s * 1e9) as i64, (self.readout_s * 1e9) as i64);
+        RowClock { start_ns: t_ns - exposure_ns / 2 - readout_ns / 2, readout_ns, exposure_ns, height: self.k.height }
+    }
+
+    /// The frame whose middle row's exposure is centred on `t` (s), the
+    /// phone at `pose_at(t)`; `seed` makes its noise.
     pub fn shoot(&self, pose_at: impl Fn(f64) -> Pose, t: f64, seed: u64) -> Yuv {
         let (w, h) = (self.k.width as usize, self.k.height as usize);
-        // motion blur: the board's image averaged over the exposure
+        // motion blur: the board's image averaged over the exposure, each
+        // row later than the one above it
         let mut sum = vec![0f32; w * h];
         let mut depth = Vec::new();
         for i in 0..EXPOSURE_SAMPLES {
             let s = (i as f64 + 0.5) / EXPOSURE_SAMPLES as f64 - 0.5;
-            let pose = pose_at(t + s * self.exposure_s);
-            let (img, z) = self.sample(&pose, i == EXPOSURE_SAMPLES / 2);
+            let t_s = t + s * self.exposure_s;
+            let (img, z) = self.sample(|v| pose_at(t_s + (v / self.k.height - 0.5) * self.readout_s), i == EXPOSURE_SAMPLES / 2);
             if let Some(z) = z {
                 depth = z;
             }
@@ -121,24 +161,28 @@ impl PhoneCamera {
             }
         }
         let mean: Vec<f32> = sum.iter().map(|v| v / EXPOSURE_SAMPLES as f32).collect();
-        let src = Mat::new_rows_cols_with_data(h as i32, w as i32, &mean).unwrap().try_clone().unwrap();
-        // each pixel's blur: a uniform disc of diameter b has σ = b / 4, on top of the lens's own
+        let raw = Mat::new_rows_cols_with_data(h as i32, w as i32, &mean).unwrap().try_clone().unwrap();
+        let mut sharp = Mat::default();
+        imgproc::gaussian_blur_def(&raw, &mut sharp, Size::new(0, 0), LENS_SIGMA).unwrap();
+        // each pixel's defocus: the blur disc at its depth
         let blur: Vec<(usize, f64)> = depth
             .iter()
             .map(|&z| {
-                let sigma =
-                    if z.is_finite() { (SIGMAS[0].powi(2) + (self.lens.blur_px(self.k.fx, z) / 4.0).powi(2)).sqrt() } else { SIGMAS[0] };
-                let i = SIGMAS.iter().rposition(|&s| s <= sigma).unwrap_or(0).min(SIGMAS.len() - 2);
-                (i, ((sigma - SIGMAS[i]) / (SIGMAS[i + 1] - SIGMAS[i])).clamp(0.0, 1.0))
+                let d = if z.is_finite() { self.lens.blur_px(self.k.fx, z) } else { 0.0 };
+                let i = DISCS.iter().rposition(|&di| di <= d).unwrap_or(0).min(DISCS.len() - 2);
+                (i, ((d - DISCS[i]) / (DISCS[i + 1] - DISCS[i])).clamp(0.0, 1.0))
             })
             .collect();
         // only the levels some pixel needs
         let top = blur.iter().map(|&(i, _)| i + 1).max().unwrap_or(1);
-        let levels: Vec<Vec<f32>> = SIGMAS[..=top]
+        let levels: Vec<Vec<f32>> = DISCS[..=top]
             .iter()
-            .map(|&sg| {
+            .map(|&d| {
+                if d == 0.0 {
+                    return sharp.data_typed::<f32>().unwrap().to_vec();
+                }
                 let mut b = Mat::default();
-                imgproc::gaussian_blur_def(&src, &mut b, Size::new(0, 0), sg).unwrap();
+                imgproc::filter_2d_def(&sharp, &mut b, -1, &disc(d)).unwrap();
                 b.data_typed::<f32>().unwrap().to_vec()
             })
             .collect();
@@ -146,7 +190,7 @@ impl PhoneCamera {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let (cx, cy) = (self.k.cx, self.k.cy);
         let r_max2 = cx * cx + cy * cy;
-        let mut y = vec![0u8; w * h];
+        let mut exposed = vec![0f32; w * h];
         for row in 0..h {
             for col in 0..w {
                 let j = row * w + col;
@@ -155,30 +199,44 @@ impl PhoneCamera {
                 // the board image is 0 (black) to 255 (white)
                 let (dx, dy) = (col as f64 - cx, row as f64 - cy);
                 let shade = (1.0 - vignette * (dx * dx + dy * dy) / r_max2) * (1.0 + gradient * (col as f64 / w as f64 - 0.5));
-                let v = (black + (white - black) * g / 255.0) * shade + noise * rng.gauss();
-                y[j] = v.round().clamp(0.0, 255.0) as u8;
+                exposed[j] = ((black + (white - black) * g / 255.0) * shade + noise * rng.gauss()) as f32;
             }
         }
+        // the ISP sharpens what the sensor delivered, noise and all
+        let exposed = Mat::new_rows_cols_with_data(h as i32, w as i32, &exposed).unwrap().try_clone().unwrap();
+        let mut soft = Mat::default();
+        imgproc::gaussian_blur_def(&exposed, &mut soft, Size::new(0, 0), SHARPEN_SIGMA).unwrap();
+        let y = exposed
+            .data_typed::<f32>()
+            .unwrap()
+            .iter()
+            .zip(soft.data_typed::<f32>().unwrap())
+            .map(|(&v, &s)| (f64::from(v) + SHARPEN * f64::from(v - s)).round().clamp(0.0, 255.0) as u8)
+            .collect();
         let c = vec![128u8; (w / 2) * (h / 2)];
         Yuv { w, h, y, u: c.clone(), v: c }
     }
 
-    /// The board's image at `pose` through the true camera model (its
-    /// rays, so the lens's distortion), and with `depth`, each pixel's
-    /// depth along the optical axis (mm; infinite off the board).
+    /// The board's image through the true camera model (its rays, so the
+    /// lens's distortion), the phone at `pose_at(v)` while the row at image
+    /// height `v` is exposed, and with `depth`, each pixel's depth along
+    /// the optical axis (mm; infinite off the board).
     ///
     /// The board is traced at the [`GRID`] points and interpolated between
     /// them: the board coordinates a pixel sees change smoothly, so this
     /// differs from tracing every pixel by far less than the corner
     /// detector's precision.
-    fn sample(&self, pose: &Pose, depth: bool) -> (Mat, Option<Vec<f64>>) {
+    fn sample(&self, pose_at: impl Fn(f64) -> Pose, depth: bool) -> (Mat, Option<Vec<f64>>) {
         let (w, h) = (self.k.width as usize, self.k.height as usize);
-        let s = f64::from(BOARD_PX) / self.renderer.spec.width_mm();
+        let s = f64::from(self.renderer.width_px) / self.renderer.spec.width_mm();
+        let gw = self.grid_w;
+        let row_poses: Vec<Pose> = (0..self.rays.len() / gw).map(|r| pose_at((r * GRID) as f64)).collect();
         // board pixel (x, y) and depth at each grid point; NaN where the ray misses
         let traced: Vec<[f64; 3]> = self
             .rays
             .iter()
-            .map(|&ray| match self.surface.intersect(pose, ray) {
+            .enumerate()
+            .map(|(i, &ray)| match self.surface.intersect(&row_poses[i / gw], ray) {
                 Some((cam, b)) => [b[0] * s, b[1] * s, cam[2]],
                 None => [f64::NAN; 3],
             })
@@ -189,7 +247,6 @@ impl PhoneCamera {
         {
             let mx = map_x.data_typed_mut::<f32>().unwrap();
             let my = map_y.data_typed_mut::<f32>().unwrap();
-            let gw = self.grid_w;
             for row in 0..h {
                 let (gr, fy) = (row / GRID, (row % GRID) as f64 / GRID as f64);
                 for col in 0..w {
@@ -224,6 +281,34 @@ impl PhoneCamera {
         .unwrap();
         (img, z)
     }
+}
+
+/// A normalised uniform disc of diameter `d` px, its edge pixels weighted
+/// by how much of them the disc covers (defocus through a round aperture).
+fn disc(d: f64) -> Mat {
+    let r = 0.5 * d;
+    let n = 2 * (r.ceil() as i32) + 1;
+    let c = f64::from(n / 2);
+    const SUB: i32 = 4;
+    let mut k = Mat::new_rows_cols_with_default(n, n, core::CV_32FC1, Scalar::all(0.0)).unwrap();
+    let mut total = 0.0;
+    for y in 0..n {
+        for x in 0..n {
+            let inside = (0..SUB * SUB)
+                .filter(|&i| {
+                    let dx = f64::from(x) - c + (f64::from(i % SUB) + 0.5) / f64::from(SUB) - 0.5;
+                    let dy = f64::from(y) - c + (f64::from(i / SUB) + 0.5) / f64::from(SUB) - 0.5;
+                    dx * dx + dy * dy <= r * r
+                })
+                .count();
+            let v = inside as f64 / f64::from(SUB * SUB);
+            *k.at_2d_mut::<f32>(y, x).unwrap() = v as f32;
+            total += v;
+        }
+    }
+    let mut out = Mat::default();
+    k.convert_to(&mut out, -1, 1.0 / total, 0.0).unwrap();
+    out
 }
 
 /// A small deterministic random source (PCG-like LCG), so a test's frames

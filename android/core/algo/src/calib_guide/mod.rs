@@ -47,6 +47,9 @@ pub struct GuideCfg {
     pub hold_ns: i64,
     /// The board out of view for longer than this drops the matches.
     pub lost_ns: i64,
+    /// The board out of view for shorter than this is detection noise:
+    /// the screen goes on showing the last frame's guidance.
+    pub no_board_ns: i64,
 }
 
 impl Default for GuideCfg {
@@ -62,6 +65,7 @@ impl Default for GuideCfg {
             square_on_exit: 0.23,
             hold_ns: 400_000_000,
             lost_ns: 500_000_000,
+            no_board_ns: 150_000_000,
         }
     }
 }
@@ -126,13 +130,12 @@ pub enum Phase {
     Finished,
     /// No board pose in this frame.
     NoBoard,
-    /// Moving toward the target. `still`/`sharp` say whether the frame
-    /// could be taken if it fitted.
+    /// Moving toward the target.
     Aligning { fit: Fit, range: RangeHint },
     /// Everything fits; the hold runs while the board is still and sharp.
     Holding { progress: f64, still: bool, sharp: bool },
     /// The hold is complete: take this frame and report back with
-    /// [`Guide::captured`] or [`Guide::capture_failed`].
+    /// [`Guide::captured`].
     Capture,
 }
 
@@ -157,6 +160,8 @@ pub struct Guide {
     targets: Vec<(Target, TargetState)>,
     /// Rejected solves that added targets.
     extra_rounds: usize,
+    /// The skipped targets were offered again once.
+    reopened: bool,
     /// The distance of the first captured view: every later target is
     /// held there, where the focus is locked.
     range_mm: Option<f64>,
@@ -167,6 +172,8 @@ pub struct Guide {
     last_ts: Option<i64>,
     lost_since: Option<i64>,
     last: Option<Alignment>,
+    /// The phase of the last frame with a board, kept through a short dropout.
+    last_phase: Phase,
 }
 
 impl Guide {
@@ -178,6 +185,7 @@ impl Guide {
             spec,
             targets,
             extra_rounds: 0,
+            reopened: false,
             range_mm: None,
             aim: Latch::default(),
             range: Latch::default(),
@@ -186,6 +194,7 @@ impl Guide {
             last_ts: None,
             lost_since: None,
             last: None,
+            last_phase: Phase::NoBoard,
         }
     }
 
@@ -219,6 +228,11 @@ impl Guide {
         self.count(TargetState::Skipped)
     }
 
+    /// Targets still to take.
+    pub fn open(&self) -> usize {
+        self.count(TargetState::Open)
+    }
+
     fn count(&self, state: TargetState) -> usize {
         self.targets.iter().filter(|(_, s)| *s == state).count()
     }
@@ -243,7 +257,7 @@ impl Guide {
     }
 
     /// Advance with a frame at `ts_ns`: `None` when no board pose was found.
-    pub fn step(&mut self, ts_ns: i64, obs: Option<Observation<'_>>) -> Phase {
+    fn step_inner(&mut self, ts_ns: i64, obs: Option<Observation<'_>>) -> Phase {
         let dt = self.last_ts.map_or(0, |t| (ts_ns - t).clamp(0, 200_000_000));
         self.last_ts = Some(ts_ns);
         let Some(target) = self.current().copied() else {
@@ -256,7 +270,9 @@ impl Guide {
                 self.reset_fit();
                 self.last = None;
             }
-            return Phase::NoBoard;
+            // a frame or two without a board is detection noise, not a lost
+            // board: the screen keeps what it showed, the hold waits
+            return if ts_ns - since >= self.cfg.no_board_ns { Phase::NoBoard } else { self.last_phase };
         };
         self.lost_since = None;
         let a = align(obs.pose, obs.k, &target, self.patch_half_mm(), self.range_mm);
@@ -288,6 +304,15 @@ impl Guide {
         Phase::Holding { progress: self.hold_ns as f64 / self.cfg.hold_ns as f64, still: obs.still, sharp: obs.sharp }
     }
 
+    /// [`Self::step_inner`], remembering the phase for frames without a board.
+    pub fn step(&mut self, ts_ns: i64, obs: Option<Observation<'_>>) -> Phase {
+        let phase = self.step_inner(ts_ns, obs);
+        if !matches!(phase, Phase::NoBoard | Phase::Capture) {
+            self.last_phase = phase;
+        }
+        phase
+    }
+
     /// The frame of the last [`Phase::Capture`] went into the calibration:
     /// the target is done, the next one is shown.
     pub fn captured(&mut self) {
@@ -298,12 +323,6 @@ impl Guide {
             }
         }
         self.reset_fit();
-    }
-
-    /// The frame of the last [`Phase::Capture`] was not usable (too few
-    /// sharp corners after all): the hold starts again.
-    pub fn capture_failed(&mut self) {
-        self.hold_ns = 0;
     }
 
     /// The user cannot reach the current target.
@@ -330,12 +349,39 @@ impl Guide {
         self.extra_rounds
     }
 
+    /// Collecting goes on after a pause: the phone has moved meanwhile, so
+    /// nothing fits until a frame shows it does, and the hold starts anew.
+    pub fn resume(&mut self) {
+        self.reset_fit();
+        self.last_ts = None;
+    }
+
+    /// The skipped targets are needed after all (too few views to solve):
+    /// they are open again, once per calibration. Returns how many.
+    pub fn reopen_skipped(&mut self) -> usize {
+        if self.reopened {
+            return 0;
+        }
+        self.reopened = true;
+        let mut n = 0;
+        for (_, s) in self.targets.iter_mut().filter(|(_, s)| *s == TargetState::Skipped) {
+            *s = TargetState::Open;
+            n += 1;
+        }
+        self.reset_fit();
+        n
+    }
+
+    /// Whatever was measured against the target on screen no longer holds:
+    /// another target comes, or the phone moved while paused.
     fn reset_fit(&mut self) {
         self.aim = Latch::default();
         self.range = Latch::default();
         self.tilt = Latch::default();
         self.hold_ns = 0;
         self.lost_since = None;
+        self.last = None;
+        self.last_phase = Phase::NoBoard;
     }
 }
 
@@ -481,7 +527,14 @@ mod tests {
             t += FRAME;
             g.step(t, Some(Observation { pose: &on, k: &k(), still: true, sharp: true }));
         }
+        // a dropped detection shows what was shown; the hold does not advance
         t += FRAME;
+        let shown = g.step(t, None);
+        assert!(matches!(shown, Phase::Holding { .. }), "{shown:?}");
+        // gone longer: said so, the fit still kept
+        for _ in 0..8 {
+            t += FRAME;
+        }
         assert_eq!(g.step(t, None), Phase::NoBoard);
         t += FRAME;
         assert!(matches!(g.step(t, Some(Observation { pose: &on, k: &k(), still: true, sharp: true })), Phase::Holding { .. }));

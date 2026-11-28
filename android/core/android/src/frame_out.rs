@@ -127,8 +127,8 @@ pub mod h {
     pub const CALIB_HOLD: usize = 79;
     /// Which way the distance is off: −1 too close, 0 right, 1 too far.
     pub const CALIB_RANGE_HINT: usize = 80;
-    /// The aimed point of the board in the frame (px; NaN when it does not
-    /// project), and the radius of the ring it belongs in, centred in the
+    /// The aimed point of the board in the frame (px; outside the picture
+    /// too, in its direction), and the radius of the ring it belongs in, centred in the
     /// frame (px).
     pub const CALIB_AIM_X: usize = 81;
     pub const CALIB_AIM_Y: usize = 82;
@@ -175,8 +175,6 @@ pub mod calib_phase {
     pub const HOLDING: f64 = 3.0;
     /// This frame was taken; the next target is on.
     pub const CAPTURED: f64 = 4.0;
-    /// The hold was complete, but too few corners were sharp to take it.
-    pub const BLURRED: f64 = 5.0;
 }
 
 /// Bits of `h::CALIB_FIT`.

@@ -58,7 +58,7 @@ class CameraCalibrationPanel(private val ctx: Context) {
         s.state == Calib.REJECTED -> Notice(rejectionText(s.rejection) + " " + ctx.getString(R.string.calib_start_over), Notice.Level.WARNING)
         !s.collecting -> null
         s.phase == CalibPhase.NO_BOARD -> Notice(ctx.getString(R.string.calib_no_board), Notice.Level.WARNING)
-        s.phase == CalibPhase.BLURRED || s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.SHARP) ->
+        s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.SHARP) ->
             Notice(ctx.getString(if (s.firstTarget) R.string.calib_blurred_first else R.string.calib_blurred), Notice.Level.WARNING)
         s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.STILL) -> Notice(ctx.getString(R.string.calib_hold_still), Notice.Level.INFO)
         // the distance is the one thing left: say which way

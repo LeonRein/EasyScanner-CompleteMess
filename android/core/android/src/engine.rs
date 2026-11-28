@@ -348,7 +348,8 @@ impl Engine {
     /// fit. A calibration that was running says so instead of quietly
     /// counting from zero.
     fn restart_calibrations(&mut self, why: &str) {
-        if self.calib.state() != CalibState::Idle {
+        // a saved calibration is not stopped: it was finished before
+        if !matches!(self.calib.state(), CalibState::Idle | CalibState::Saved) {
             self.msgs.calib = format!("camera calibration stopped: {why} — start it again");
         }
         self.calib.reset();
@@ -642,7 +643,7 @@ impl Engine {
                 pose: pose_res.as_ref().map(|p| (&p.pose, &k)),
                 sharp_corners: &self.sharp_corners,
                 sharp_ids: &self.sharp_ids,
-                n_corners,
+                measured_corners: self.corner_sigma.iter().filter(|s| s.is_some()).count(),
                 still,
             };
             let step = self.calib.step(&frame);
@@ -657,7 +658,7 @@ impl Engine {
                 self.set_calib_msg(format!("solving over {} views… this takes a few seconds", self.calib.count()));
             } else if let Some(r) = self.calib.rejection().filter(|_| self.calib.collecting() && step == Step::Guided(Phase::Finished)) {
                 // too few views to solve: targets were added
-                self.set_calib_msg(format!("not solved: {r} — {} more targets", self.calib.guide().targets().len() - self.calib.count()));
+                self.set_calib_msg(format!("not solved: {r} — {} more targets", self.calib.guide().open()));
             }
         }
 
@@ -833,7 +834,6 @@ impl Engine {
         self.events = 0;
     }
 
-    /// Where the collection stands, for the calibration's message.
     /// Record the calibration that starts now, when sessions are recorded
     /// and none is being recorded yet (a resumed one goes on in its record).
     fn start_calib_record(&mut self) {
@@ -982,7 +982,7 @@ impl Engine {
                 self.msgs.calib = if self.calib.exhausted() {
                     format!("not saved: {reason} — start over")
                 } else {
-                    format!("not saved yet: {reason} — {} more targets", self.calib.guide().targets().len() - self.calib.count())
+                    format!("not saved yet: {reason} — {} more targets", self.calib.guide().open())
                 };
                 self.events |= ev::MESSAGES;
             }
@@ -1809,7 +1809,6 @@ fn default_guess() -> Intrinsics {
 fn step_verdict(step: Step) -> &'static str {
     match step {
         Step::Idle => "not_collecting",
-        Step::Blurred => "blurred",
         Step::Guided(Phase::Finished) => "finished",
         Step::Guided(Phase::NoBoard) => "no_pose",
         Step::Guided(Phase::Aligning { .. }) => "aligning",
@@ -1859,9 +1858,6 @@ fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>)
             (calib_phase::HOLDING, bits, progress, RangeHint::Fine)
         }
         Step::Guided(Phase::Capture) => (calib_phase::CAPTURED, 0, 1.0, RangeHint::Fine),
-        Step::Blurred => {
-            (calib_phase::BLURRED, calib_fit::AIM | calib_fit::RANGE | calib_fit::TILT | calib_fit::STILL, 1.0, RangeHint::Fine)
-        }
     };
     o.set(h::CALIB_PHASE, phase);
     o.set(h::CALIB_FIT, f64::from(fit));

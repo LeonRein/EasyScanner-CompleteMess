@@ -15,7 +15,7 @@ use scan_algo::geom::{Intrinsics, V3, add, cross, determinant, norm, scale, sub}
 
 use super::camera::{A2, Lens, Light, PhoneCamera, phone_k};
 use super::hand::{Hand, Person, Screen};
-use super::{CLOCK_NS, configure, step_at};
+use super::{CLOCK_NS, configure, step_at, step_clocked};
 use crate::engine::{Engine, cmd};
 use crate::frame_out::{calib_phase, ev, h};
 
@@ -79,7 +79,7 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
     let mut target_since = 0.0;
     while t < limit_s {
         let yuv = cam.shoot(|tau| hand.pose_at(t, tau), t, frame);
-        let out = step_at(&mut e, &yuv, t0 + (t * 1e9) as i64);
+        let out = step_clocked(&mut e, &yuv, cam.clock(t0 + (t * 1e9) as i64));
         let s = Screen::read(&out);
         if s.target != last_target {
             target_since = t;
@@ -284,7 +284,8 @@ fn a_shaky_hand_in_dim_light_still_gets_there() {
 fn every_planned_pose_shows_a_sharp_board_at_20_cm() {
     // held exactly at each target at the distance of the first view, turned
     // as a person may hold the phone: the board must be found, with most of
-    // it sharp, or the screen would ask for a pose the camera cannot see
+    // enough of it sharp to be taken, or the screen would ask for a pose
+    // the camera cannot see
     let k = phone_k();
     let cam = PhoneCamera::new(A2, k, Lens::PHONE_20CM, 0.0, Light::ROOM, printed_a2());
     let dir = PathBuf::from("./e2e_guided_poses");
@@ -302,10 +303,11 @@ fn every_planned_pose_shows_a_sharp_board_at_20_cm() {
             let out = step_at(&mut e, &yuv, t0 + (i as i64 * 3 + (spin as i64 / 30 + 1)) * 100_000_000);
             let (found, corners, sharp) = (out[h::DETECTED] > 0.5, out[h::N_CORNERS], out[h::CALIB_SHARP_CORNERS]);
             eprintln!("target {i} {:?} spin {spin}: found {found} corners {corners} sharp {sharp}", target.tilt);
-            if !found || corners < 12.0 {
-                failures.push((i, spin, corners));
+            // the capture takes at least the calibration's minimum of sharp corners
+            if !found || sharp < 8.0 {
+                failures.push((i, spin, sharp));
             }
         }
     }
-    assert!(failures.is_empty(), "poses without a board: {failures:?}");
+    assert!(failures.is_empty(), "poses without enough sharp corners: {failures:?}");
 }

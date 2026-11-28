@@ -70,8 +70,9 @@ pub struct Frame<'a> {
     /// The detected corners sharp enough to calibrate with.
     pub sharp_corners: &'a Vector<Point2f>,
     pub sharp_ids: &'a Vector<i32>,
-    /// All detected corners, sharp or not.
-    pub n_corners: usize,
+    /// The detected corners whose sharpness could be measured (not those
+    /// too near the frame's edge), sharp or not.
+    pub measured_corners: usize,
     /// The corners move slowly enough in the image for a view.
     pub still: bool,
 }
@@ -83,8 +84,6 @@ pub enum Step {
     Idle,
     /// The guidance's phase; [`Phase::Capture`] means the view was taken.
     Guided(Phase),
-    /// The hold was complete but too few corners were sharp to take it.
-    Blurred,
 }
 
 pub struct LiveCalibrator {
@@ -171,7 +170,10 @@ impl LiveCalibrator {
         let how = match self.state {
             CalibState::Solving => return None,
             CalibState::Collecting => Start::Resumed,
-            CalibState::Paused if !self.guide.finished() || !self.views.is_empty() => Start::Resumed,
+            CalibState::Paused if !self.guide.finished() || !self.views.is_empty() => {
+                self.guide.resume();
+                Start::Resumed
+            }
             _ => {
                 self.clear_views();
                 Start::Fresh
@@ -224,23 +226,20 @@ impl LiveCalibrator {
             self.clear_views();
         }
         let sharp_count = f.sharp_corners.len();
-        // the first view sets the distance of all others: most of its corners
-        // must be sharp, so it is taken where the focus is
-        let sharp = sharp_count >= self.min_corners && (self.guide.range_mm().is_some() || 5 * sharp_count >= 4 * f.n_corners);
+        // the first view sets the distance of all others: when it looks
+        // square-on at the board, most of its corners must be sharp, so it
+        // is taken where the focus is (a tilted view is sharp in a strip only)
+        let first_square_on = self.guide.range_mm().is_none() && self.guide.current().is_some_and(|t| t.tilt.is_square_on());
+        let sharp = sharp_count >= self.min_corners && (!first_square_on || 5 * sharp_count >= 4 * f.measured_corners);
         let obs = f.pose.map(|(pose, k)| Observation { pose, k, still: f.still, sharp });
-        match self.guide.step(f.ts_ns, obs) {
-            Phase::Capture if sharp_count >= self.min_corners => {
-                self.wh = Some(f.wh);
-                self.views.push(ViewCorners { corners: f.sharp_corners.to_vec(), ids: f.sharp_ids.to_vec() });
-                self.guide.captured();
-                Step::Guided(Phase::Capture)
-            }
-            Phase::Capture => {
-                self.guide.capture_failed();
-                Step::Blurred
-            }
-            phase => Step::Guided(phase),
+        let phase = self.guide.step(f.ts_ns, obs);
+        if phase == Phase::Capture {
+            // the hold ran only on frames with enough sharp corners
+            self.wh = Some(f.wh);
+            self.views.push(ViewCorners { corners: f.sharp_corners.to_vec(), ids: f.sharp_ids.to_vec() });
+            self.guide.captured();
         }
+        Step::Guided(phase)
     }
 
     /// Take the current frame as a view by hand (expert mode), whatever
@@ -276,10 +275,14 @@ impl LiveCalibrator {
     }
 
     /// A rejection adds targets and collects on, until no round is left.
+    /// Too few views first brings back the targets the user skipped.
     fn rejected(&mut self, r: Rejection) {
         self.last_rms = r.rms().or(self.last_rms);
+        let too_few = matches!(r, Rejection::TooFewViews { .. });
         self.rejection = Some(r);
-        if self.guide.extra_rounds() < MAX_EXTRA_ROUNDS {
+        if too_few && self.guide.reopen_skipped() > 0 {
+            self.state = CalibState::Collecting;
+        } else if self.guide.extra_rounds() < MAX_EXTRA_ROUNDS {
             self.guide.add_targets();
             self.state = CalibState::Collecting;
         } else {
