@@ -32,9 +32,9 @@
     <string name="act_solving">Computing…</string>
 
     <string name="hint_view">Point the phone at the ChArUco board: the overlay shows the pose and its error.</string>
-    <string name="hint_camera">Calibrate the camera at the distance the focus is locked at: Start, then turn the phone to every side step by step, holding it still for a moment at each angle, so the board visits every part of the frame. Part of the board in view is enough. It saves on its own.</string>
-    <string name="hint_laser">Calibrate the laser plane: plug the laser into the phone, Start, then hold the line still on the empty board, changing height and tilt between holds.</string>
-    <string name="hint_scan">Start, then sweep the laser over the object. Export writes the cloud as a PLY to Download/EasyScanner.</string>
+    <string name="hint_camera">Start, then tilt the phone to every side at the locked distance and hold it still at each angle. It saves on its own.</string>
+    <string name="hint_laser">Laser plugged in, board empty: Start, then hold the line still on the board at several heights and tilts.</string>
+    <string name="hint_scan">Start, then sweep the laser over the object. Export writes a PLY to Download/EasyScanner.</string>
     <string name="help_expert_view">The viewfinder: the overlay shows the board pose and its fit. Long-press the board status for the debug overlay with every number.</string>
     <string name="help_expert_camera">Start collects steady views of the board; Pause keeps them. The solve runs once the target is reached and the board was seen tilted from every side. A rejected solve stops with its reason: add views, or start over.\n\nCapture adds the current view by hand. Forget K deletes the saved calibration.</string>
     <string name="help_expert_laser">Start collects laser lines on the board; Pause keeps them. The plane is fitted and saved on its own once the lines are varied enough. Force fit saves it with the lines so far.</string>
@@ -68,7 +68,7 @@
     <string name="step_laser">Laser</string>
     <string name="step_scan">Scan</string>
     <string name="step_locked">Finish %1$s first</string>
-    <string name="step_position">Step %1$d of %2$d</string>
+    <string name="step_position">%1$d of %2$d</string>
     <string name="steps_title">Steps</string>
     <string name="steps_open">All steps: go back to an earlier one</string>
     <string name="step_entry_done">✓  %1$s</string>
@@ -93,7 +93,7 @@
     <string name="laser_saved">Laser calibrated in this session.</string>
     <string name="instr_scan_place">Place the object on the board without moving the board, then press Start.</string>
     <string name="stall_no_board_at">Board not found: hold the phone about %1$s from the board, where the focus is sharp</string>
-    <string name="board_focus_locked">The focus is locked, which can blur the board here. Open the Focus step (⋮) and switch to autofocus.</string>
+    <string name="board_focus_locked">The locked focus may blur the board here. Open the Focus step (⋮) and switch to autofocus.</string>
     <string name="act_open_focus">Open the Focus step</string>
     <string name="instr_focus_fixed">This camera has no adjustable focus: nothing to lock.</string>
     <string name="scan_laser_moved_notice">The laser line left the laser calibration. If the laser moved, calibrate it again (⋮): that ends this scan and saves it. Otherwise resume.</string>
@@ -110,7 +110,7 @@
     <string name="surface_verified">Board shape: measured, %1$.1f mm off flat</string>
     <string name="surface_replaced">The board was moved, so its shape was measured again.</string>
     <string name="board_mismatch">Markers seen, but they do not fit this board: pick the board you printed.</string>
-    <string name="board_larger">Markers of a larger board are in view: the printed board is bigger than this one. Pick the board you printed.</string>
+    <string name="board_larger">Markers of a larger board are in view. Pick the board you printed.</string>
     <string name="act_board_ok">Board is right</string>
     <string name="act_board_change">Other board</string>
     <string name="board_pick">The board you printed</string>
@@ -176,11 +176,11 @@
     <string name="scan_stopped_laser_moved">The scan paused: the laser line on the board no longer matches the laser calibration. The laser probably moved in its holder. Calibrate the laser again (this ends the scan and saves it), or resume if it did not move.</string>
     <string name="motion_full">Motion correction: gyro and rolling shutter in use.</string>
     <string name="motion_gyro_calibrating">Gyro calibrating: turn the phone a little.</string>
-    <string name="motion_turn_phone">Turn the phone a little, about two directions: the gyro calibrates itself and then helps correct the rolling-shutter distortion of every frame.</string>
+    <string name="motion_turn_phone">Turn the phone a little in two directions: the gyro calibrates itself.</string>
     <string name="motion_gyro_only">Gyro in use. This camera reports no row timing, so the rolling shutter is not corrected: move slowly.</string>
     <string name="motion_board_only">No gyro for this camera: the rolling shutter is corrected from the board alone.</string>
     <string name="motion_none">No gyro and no rolling-shutter correction for this camera: move slowly.</string>
-    <string name="plane_check">The laser line on the board matches the laser calibration (%1$s mm off).</string>
+    <string name="plane_check">Laser line on the board: %1$s mm off its calibration</string>
     <string name="act_resume">Resume</string>
     <string name="act_finish">Finish</string>
     <string name="act_discard">Discard scan</string>
