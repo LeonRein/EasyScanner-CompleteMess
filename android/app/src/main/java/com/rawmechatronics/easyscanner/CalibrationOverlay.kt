@@ -48,6 +48,8 @@ class CalibrationOverlay(private val dp: Float) {
         color = Color.argb(90, 0, 0, 0)
     }
     private val dashed = DashPathEffect(floatArrayOf(10 * dp, 7 * dp), 0f)
+    /** Finer dashes for the level's small ring, which the big ones would break into a C. */
+    private val dashedFine = DashPathEffect(floatArrayOf(3 * dp, 2.5f * dp), 0f)
     private val holdArc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 6 * dp
@@ -205,7 +207,7 @@ class CalibrationOverlay(private val dp: Float) {
         // never smaller than the ball, or a flat pose's ring hides under it
         val ringR = max((r[H.CALIB_BALL_RING].takeUnless { it.isNaN() } ?: 0.1f) * scale, BALL_RADIUS * dp + 4 * dp)
         ring.color = if (tilted) green else Color.WHITE
-        ring.pathEffect = if (tilted) null else dashed
+        ring.pathEffect = if (tilted) null else dashedFine
         canvas.drawCircle(cx + tx, cy + ty, ringR, ring)
         val bLen = hypot(bx, by)
         val clamp = if (bLen > outer) outer / bLen else 1f

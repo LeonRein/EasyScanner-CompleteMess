@@ -77,7 +77,7 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         canvas.concat(m)
         r.forEachLayer { kind, stride, count, offset ->
             // while calibrating, the target square says enough about the board:
-            // no corners, grid, outline or axes
+            // no corners, grid, outline, axes or scan volume
             if (status.collecting && kind in CALIBRATION_HIDDEN) return@forEachLayer
             val paint = paints[kind] ?: return@forEachLayer
             val base = paint.strokeWidth
@@ -93,6 +93,6 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
 
     private companion object {
         /** Layers left out while the calibration collects views. */
-        val CALIBRATION_HIDDEN = setOf(Layer.CORNERS, Layer.GRID, Layer.OUTLINE, Layer.AXIS_X, Layer.AXIS_Y, Layer.AXIS_Z)
+        val CALIBRATION_HIDDEN = setOf(Layer.CORNERS, Layer.GRID, Layer.OUTLINE, Layer.AXIS_X, Layer.AXIS_Y, Layer.AXIS_Z, Layer.VOLUME)
     }
 }
