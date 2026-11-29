@@ -239,6 +239,10 @@ pub struct Engine {
     sharp_corners: Vector<Point2f>,
     sharp_ids: Vector<i32>,
     image_speed: Option<f64>,
+    /// How fast the picture moves (`h::VIEW_SPEED`): the corners' speed,
+    /// or without corners in view the gyro's, so a board lost to motion
+    /// blur reads as moving, not as gone.
+    view_speed: Option<f64>,
     /// What the calibration did with this frame, while it collects.
     calib_step: Option<Step>,
     /// Gyro samples, the gyro calibration and the recent motion.
@@ -253,7 +257,8 @@ pub struct Engine {
     stripe_seen: VecDeque<i64>,
     /// The guided step on screen, which decides what runs and is drawn.
     step: FlowStep,
-    /// What ran this frame ([`Row::bit`]s, `h::RAN`).
+    /// What ran this frame and since the last one, as a command's
+    /// checkpoint ([`Row::bit`]s, `h::RAN`).
     ran: u32,
     /// The lens reports moving (`cmd::LENS`).
     lens_moving: bool,
@@ -329,6 +334,7 @@ impl Engine {
             sharp_corners: Vector::new(),
             sharp_ids: Vector::new(),
             image_speed: None,
+            view_speed: None,
             calib_step: None,
             fusion: PoseFusion::new(cfg.fusion),
             trigger: Trigger::default(),
@@ -663,7 +669,6 @@ impl Engine {
             self.size_changed(w, hgt);
         }
         self.frame_no += 1;
-        self.ran = 0;
         self.poll_calibration();
         if self.calib.solving() && self.allows(Row::CalibSolver) {
             self.mark(Row::CalibSolver);
@@ -689,6 +694,10 @@ impl Engine {
             None
         };
         self.image_speed = image_speed;
+        // a turn moves the picture at ω·f (px/s, at the corners' reference width)
+        let gyro_speed =
+            || self.fusion.turn_rate_deg_s(&clock).map(|w_deg| w_deg.to_radians() * k.fx * ImageMotion::REF_WIDTH / f64::from(w));
+        self.view_speed = image_speed.or_else(gyro_speed);
         if self.allows(Row::CornerSharpness) {
             self.measure_corner_sharpness(f.luma(), f.y_stride(), (w as usize, hgt as usize));
             self.mark(Row::CornerSharpness);
@@ -1004,6 +1013,8 @@ impl Engine {
         let o = &mut self.out;
         o.set(h::STEP, f64::from(self.step.code()));
         o.set(h::RAN, f64::from(self.ran));
+        // what runs between frames (a command's checkpoint) shows in the next
+        self.ran = 0;
         o.set(h::T_TOTAL_MS, t0.elapsed().as_secs_f64() * 1e3);
         o.set(h::T_BOARD_MS, t_board.as_secs_f64() * 1e3);
         o.set(h::T_LASER_MS, t_laser.as_secs_f64() * 1e3);
@@ -1469,7 +1480,7 @@ impl Engine {
         o.set(h::CALIB_EXHAUSTED, self.calib.exhausted() as u8 as f64);
         o.set(h::CALIB_SHARP_CORNERS, self.sharp_corners.len() as f64);
         guidance_header(o, &self.calib, self.calib_step);
-        o.set(h::VIEW_SPEED, self.image_speed.unwrap_or(f64::NAN));
+        o.set(h::VIEW_SPEED, self.view_speed.unwrap_or(f64::NAN));
         o.set(h::VIEW_SPEED_MAX, self.cfg.view_gate.max_image_speed_px_s);
         o.set(h::PLANE_ACTIVE, self.plane_active as u8 as f64);
         o.set(h::PLANE_ADVICE, plane_advice);
@@ -1882,7 +1893,11 @@ impl Engine {
             };
         }
         // the raw laser.ply only: the cleaned scan.ply takes seconds on a
-        // large cloud and is written when the scan is finished
+        // large cloud and is written when the scan is finished. A pause's
+        // checkpoint is the matrix's; one on leaving the step is not
+        if self.allows(Row::Checkpoint) {
+            self.mark(Row::Checkpoint);
+        }
         match self.write_session_laser() {
             Ok(_) => {
                 if self.save_error.take().is_some() {
