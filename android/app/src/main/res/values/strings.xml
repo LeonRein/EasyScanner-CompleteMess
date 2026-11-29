@@ -128,6 +128,7 @@
     <string name="calib_blurred_first">The board is blurred: move closer or farther until it is sharp, as when you locked the focus.</string>
     <string name="calib_blurred">The board is blurred here: keep the distance of the first pose.</string>
     <string name="calib_hold_still">Hold the phone still.</string>
+    <string name="calib_board_blurred">The board is blurred: hold the phone still.</string>
     <string name="calib_lens_settling">Focus is settling. Hold on a moment.</string>
     <string name="calib_more_poses">%1$s A few more poses follow.</string>
     <string name="calib_start_over">Start over to try again.</string>

@@ -76,10 +76,14 @@ class CameraCalibrationPanel(private val ctx: Context) {
      * Why the solve failed, or the one thing that keeps the view from being
      * taken, if any, by [Rank]; [PanelView] holds it steady.
      * [lensMoving]: the lens does not report stationary at its lock, so no view is taken.
+     * [boardBlurred]: the board chip says the board is blurred ([BoardStatus.Kind.BLURRED]),
+     * so a lost board is said as motion blur, not as a board out of view.
      */
-    fun notice(s: CalibrationStatus, lensMoving: Boolean = false): Notice? = when {
+    fun notice(s: CalibrationStatus, lensMoving: Boolean = false, boardBlurred: Boolean = false): Notice? = when {
         s.state == Calib.REJECTED -> Notice(rejectionText(s.rejection), Notice.Level.WARNING, Rank.FAILED)
         !s.collecting -> null
+        // the board is there but blurred by motion: the same as the chip says ([BoardStatus.kindOf])
+        s.phase == CalibPhase.NO_BOARD && boardBlurred -> Notice(ctx.getString(R.string.calib_board_blurred), Notice.Level.INFO, Rank.NO_BOARD)
         s.phase == CalibPhase.NO_BOARD -> Notice(ctx.getString(R.string.calib_no_board), Notice.Level.WARNING, Rank.NO_BOARD)
         lensMoving -> Notice(ctx.getString(R.string.calib_lens_settling), Notice.Level.INFO, Rank.LENS_SETTLING)
         s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.SHARP) -> Notice(
