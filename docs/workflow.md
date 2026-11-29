@@ -16,7 +16,7 @@ It is the single source of truth for the guided flow (`Wizard`,
 `workflow.rs`). Tests are derived from it (section 10). Where the code and this
 document disagree, one of them is a bug.
 
-Every rule has an id (`T-…` transition or exception, `I-…` invalidation,
+Every rule has an id (`P…` principle, `T-…` transition or exception, `I-…` invalidation,
 `L-…` lifecycle). A test names the id it checks.
 
 Expert mode (the tabs Viewfinder / Camera / Laser / Scan) is a development
@@ -86,14 +86,14 @@ tool. It is specified only where it touches the guided flow (section 8).
   stays at least 2.5 s, and goes 0.8 s after its cause. A rule may give its own
   delay for one hint; that delay then replaces the 0.6 s, and the rest still
   holds. A frame without the board changes nothing on screen.
-- **P11 – A corner is used only where it is sure.** A ChArUco corner counts
-  only when both neighbouring markers are fully detected. A corner at the edge
-  of the object, with a marker partly hidden, is dropped, in every step.
 - **P10 – Nothing the user did is dropped without asking.** An action that
   would throw away collected calibration views, a calibration, laser lines, a
   plane or an open scan asks first and names what is lost. Events the user
   did not cause (section 6) drop it with a notice that names what was lost and
   why. Nothing is ever dropped silently.
+- **P11 – A corner is used only where it is sure.** A ChArUco corner counts
+  only when both neighbouring markers are fully detected. A corner at the edge
+  of the object, with a marker partly hidden, is dropped, in every step.
 
 ## 3. Steps and sub-states
 
@@ -447,7 +447,9 @@ Each step lists, in order:
     to detect. When the board was found on the last AUTO frames and is not
     found under SHORT for 1 s, the exposure is raised step-wise up to the
     8 ms cap, and the hint reads *More light, please*. It stays until the board
-    is found again. This does not invalidate anything.
+    is found again. This does not invalidate anything. The same rule holds in
+    SCAN (`T-5-dark`), where a running scan keeps going and frames without the
+    board keep no points (`T-5-board-lost`).
   - `T-4-board-lost`: frames without the board take no line. A hold in
     progress ends after 0.5 s without the board; its lines so far are kept.
     After 0.15 s the hint reads *Board not found*.
@@ -459,7 +461,10 @@ Each step lists, in order:
     a measured one confirmed with a change), the lines are met with the new
     shape again and the plane is refit from them. With a scan session that
     holds points, the refit waits until that session is closed, so one scan
-    never mixes two planes.
+    never mixes two planes. A refit plane that fails its gates is not used:
+    the old plane stays, and the notice says *The laser plane could not be
+    updated to the new board shape; calibrate the laser again for best
+    accuracy*.
   - `T-4-from-scan`: reached from a scan the plane check paused
     (`T-5-laser-moved`). The step offers *Start*, not *Next*, and a notice
     explains why. A new plane ends that scan (saved, `I-plane-refit`).
@@ -514,7 +519,10 @@ Each step lists, in order:
     hides corners. On entry to `place` the shape views keep running, and the
     shape is checked anew on every entry, whether or not an object was placed:
     *Start* is enabled once the shape monitor has a verdict (confirmed or
-    replaced) from 3 views taken in `place`. The coach line reads *Checking the
+    replaced) from 3 views taken in `place`. A view here is the shape
+    monitor's own view: a steady frame (corners moving at most 75 px/s at
+    1920 px width) with at least `MIN_BOARD_CORNERS` corners (P11), whose
+    viewing direction differs by at least 5° from the views already taken. The coach line reads *Checking the
     board n/3 – hold the phone over it a moment*. A shape replaced here closes
     nothing: no session is open yet.
   - `T-5-placed-timeout`: when no verdict comes within 10 s of steady frames
