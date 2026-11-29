@@ -39,7 +39,13 @@ class CameraCalibrationPanel(private val ctx: Context) {
         Calib.IDLE -> null
         else -> if (s.targets > 0) {
             val pose = (s.targetIndex ?: s.targets - 1) + 1
-            Progress.of(s.finished, s.targets, ctx.getString(R.string.calib_progress, pose, s.targets))
+            val skipped = Integer.bitCount(s.skippedMask)
+            val label = if (skipped > 0) {
+                ctx.getString(R.string.calib_progress_skipped, pose, s.targets, skipped)
+            } else {
+                ctx.getString(R.string.calib_progress, pose, s.targets)
+            }
+            Progress.of(s.finished, s.targets, label)
         } else null
     }
 

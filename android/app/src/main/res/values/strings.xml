@@ -130,6 +130,7 @@
 
     <!-- the guided camera calibration: one target pose at a time -->
     <string name="calib_progress">Pose %1$d of %2$d</string>
+    <string name="calib_progress_skipped">Pose %1$d of %2$d, %3$d skipped for later</string>
     <string name="calib_instr_first">Hold the phone flat over the board, about as far away as when you locked the focus, so that the blue square covers the circle.</string>
     <string name="calib_instr_flat">Hold the phone flat over the board and move it until the blue square covers the circle.</string>
     <string name="calib_instr_tilt">Lower the phone\'s %1$s about %2$d° toward the table, until the ball sits in its ring. Keep the blue square over the circle.</string>
