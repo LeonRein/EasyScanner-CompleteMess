@@ -233,8 +233,9 @@ fun cargoTask(variant: String, abi: String): TaskProvider<Exec> {
 
 rustVariants.keys.forEach { variant ->
     val name = variant.replaceFirstChar { it.uppercase() }
+    val builds = rustAbis.map { abi -> cargoTask(variant, abi) }
     val copy = tasks.register<Copy>("copyRustLibs$name") {
-        dependsOn(rustAbis.map { abi -> cargoTask(variant, abi) })
+        dependsOn(builds)
         rustAbis.forEach { abi ->
             from(rustTargetDir(variant).resolve("${abiTriples.getValue(abi)}/release/libeasyscanner_core.so")) { into(abi) }
         }
