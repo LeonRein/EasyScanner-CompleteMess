@@ -11,7 +11,6 @@ import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
