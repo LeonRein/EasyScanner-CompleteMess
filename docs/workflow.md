@@ -337,7 +337,11 @@ Each step lists, in order:
   - Status once the solve is accepted (and whenever the step is opened
     again): *✓ Camera ✓ Board shape ✓ Gyro*, ticked together, with the
     results in words: *Board shape measured, bends up to x mm* or *Board
-    shape approximate*, and *Gyro not usable* where it applies. The same
+    shape approximate*, and *Gyro not usable* where it applies. With an
+    approximate K (`K_SCAN_ERROR_MM` above 0.05 mm) the camera line reads
+    *Camera approximate: accuracy reduced by about x mm*. The same line is
+    shown in the LASER and SCAN status and on SAVED, so a scan made with it
+    is never presented as full accuracy (P5). The same
     shape line is shown in the status of LASER and SCAN (*Board shape*), so
     the result is visible without the debug overlay (P5).
   - Tilt and square: the check's tick and the drawn ring's green are one
@@ -374,9 +378,15 @@ Each step lists, in order:
     memory.
 - **Exit:** the solve is accepted (`T-3-done`). There is no extra tap and no
   later phase. An accepted solve means, in one go:
-  1. K passed its gates at the locked focus. The core reports `K_OK`, and the
-     event `CALIBRATION_ADOPTED` is raised. This, not the file write, is what
-     makes the step done.
+  1. K passed its gates at the locked focus, or K is *approximate*: its
+     focal σ is out of reach of the rounds left but within 2 × its gate
+     (`APPROXIMATE_FOCAL_FACTOR`). The core reports `K_OK`, and the event
+     `CALIBRATION_ADOPTED` is raised. This, not the file write, is what makes
+     the step done. The calibration in use reports the scan error its focal
+     σ adds, `h::K_SCAN_ERROR_MM` = (σ(f)/f) / gate × 0.05 mm, which is
+     stored in `live_intrinsics.json` as `scan_error_mm`. An approximate K
+     adds up to 0.10 mm (on the realistic bench 0.21 mm in all instead of
+     0.18 mm).
   2. The board shape is measured (σ(height) in its gate), or, after the
      fourth round, kept as *approximate*. An approximate shape is refined by
      the shape views of steps 4–5 and does not block.
@@ -416,7 +426,8 @@ Each step lists, in order:
     take effect only where the size is ALLOWED, and say so when changed.
   - `T-3-too-few-corners`: checked once, after a solve, when the focal
     estimate above exceeds the views the plan can still collect (rounds
-    included). There is no early check from corner counts: Leon's first
+    included) and σ(f) is more than 2 × its gate. Within 2 × it, K is saved
+    as approximate instead (Exit 1). There is no early check from corner counts: Leon's first
     three views had 11, 11, 12 sharp corners in a session that reaches K at
     15 views, and 9, 11, 11 in one that cannot, so only the solve's σ tells a
     workable setup from a hopeless one. Holds with fewer than 8 corners
@@ -1033,3 +1044,6 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
     still needed and no too-few-corners stop (4.3, `T-3-too-few-corners`).
 33. A hold with fewer than 8 corners in view is shown as blurred; there is no
     CORNERS check (`T-3-few-corners`).
+34. A focal length out of reach of the rounds left always stops the step;
+    there is no approximate K, no `h::K_SCAN_ERROR_MM` and no *accuracy
+    reduced* line (Exit 1 of 4.3).

@@ -59,6 +59,7 @@ const AWAITING: &[(&str, &str)] = &[
     ("T-expert-isolated", JOURNEY),
     ("T-4-dark", EXPOSURE),
     ("T-5-dark", EXPOSURE),
+    ("T-3-few-corners", CORE_TODO),
     ("T-4-shape-refined", CORE_TODO),
     ("T-5-placed-timeout", CORE_TODO),
 ];
@@ -77,6 +78,8 @@ const AWAITING_DEVIATIONS: &[(usize, &str)] = &[
     (16, JOURNEY),
     (17, JOURNEY),
     (18, SCAN_SIZE),
+    (33, CORE_TODO),
+    (34, CORE_TODO),
 ];
 
 /// Every rule id of `doc`: the `T-…`, `I-…`, `L-…` ids in backticks and
