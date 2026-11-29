@@ -62,6 +62,7 @@
     <string name="instr_calibrate_done">Camera, board shape and gyro are measured for this session.</string>
     <string name="help_calibrate">One pass measures three things at the locked focus: the camera lens, the shape of the board as it lies now, and the gyro.\n\nAfter Start the screen shows one pose at a time, about 13 in all:\n• The blue square is a spot on the board. Move the phone until it covers the white circle in the middle of the picture. Its size tells the distance: the square just covers the circle.\n• The ball shows how the phone is tilted against the board, like a marble that rolls to the lowered edge. Tilt the phone until the ball sits in its ring. The text says which edge to lower and by how much.\n• When everything fits, the circle turns green and fills up. Hold still until it is full: the phone vibrates and the next pose follows.\n\nThe first pose sets the distance for all others: hold the phone where the board is sharp, as when you locked the focus. A pose you cannot reach can be skipped.\n\nThe lens and the board\'s shape are computed together from these poses. If one of them is not measured well enough yet, the app works out which poses would help most and shows them the same way; the blue square shows the part of the board that is missing.\n\nThe camera and the board are measured in every session, because the board lies a little differently every time and the focus is locked anew.</string>
     <string name="check_camera">Camera</string>
+    <string name="camera_approximate">Camera approximate: accuracy reduced by about %1$.2f mm</string>
     <string name="check_shape">Board shape</string>
     <string name="check_shape_approximate">Board shape approximate</string>
     <string name="shape_measured">Board shape measured</string>
@@ -106,6 +107,15 @@
     <!-- the guided camera calibration: one target pose at a time -->
     <string name="calib_progress">Pose %1$d of %2$d</string>
     <string name="calib_progress_skipped">Pose %1$d of %2$d · %3$d skipped</string>
+    <!-- after a solve: its estimate of the poses still needed, in place of the plan's growing total -->
+    <plurals name="calib_progress_more">
+        <item quantity="one">Pose %1$d · about %2$d more pose</item>
+        <item quantity="other">Pose %1$d · about %2$d more poses</item>
+    </plurals>
+    <plurals name="calib_progress_more_skipped">
+        <item quantity="one">Pose %1$d · about %2$d more pose · %3$d skipped</item>
+        <item quantity="other">Pose %1$d · about %2$d more poses · %3$d skipped</item>
+    </plurals>
     <string name="calib_instr_first">Hold the phone flat over the board, about as far away as when you locked the focus, so that the blue square covers the circle.</string>
     <string name="calib_instr_flat">Hold the phone flat over the board and move it until the blue square covers the circle.</string>
     <string name="calib_instr_tilt">Lower the phone\'s %1$s about %2$d° toward the table, until the ball sits in its ring. Keep the blue square over the circle.</string>
@@ -124,6 +134,10 @@
     <string name="calib_check_closer">Closer</string>
     <string name="calib_check_farther">Farther</string>
     <string name="calib_check_tilt">Tilt</string>
+    <string name="calib_few_corners">Too few corners in view: show more of the board.</string>
+    <string name="calib_squares_too_big">At this distance the squares are too big for enough sharp corners. Print a board with squares of at most %1$d mm, or focus farther away.</string>
+    <string name="calib_squares_too_big_any">At this distance the squares are too big for enough sharp corners. Print a board with smaller squares, or focus farther away.</string>
+    <string name="act_continue_anyway">Continue anyway</string>
     <string name="calib_no_board">Board not found: hold the phone over it again, about as far away as at the first pose.</string>
     <string name="calib_blurred_first">The board is blurred: move closer or farther until it is sharp, as when you locked the focus.</string>
     <string name="calib_blurred">The board is blurred here: hold the phone still, or skip the pose if it stays blurred.</string>

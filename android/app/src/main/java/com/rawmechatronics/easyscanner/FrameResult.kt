@@ -166,7 +166,13 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val PLACE_CHECK = 95
         /** Views that check has taken, of [Place.VIEWS]. */
         const val PLACE_VIEWS = 96
-        const val LEN = 97
+        /** The largest square (mm) that gives enough sharp corners at this distance (`T-3-too-few-corners`). */
+        const val CALIB_MAX_SQUARE_MM = 97
+        /** Poses still needed, as the last solve estimates them; NaN before the first solve. */
+        const val CALIB_MORE_POSES = 98
+        /** What the calibration in use adds to a scan's error (mm); NaN without a session calibration. */
+        const val K_SCAN_ERROR_MM = 99
+        const val LEN = 100
     }
 
     /** States in [H.PLACE_CHECK], mirroring `scan_algo::placement_check::PlacementState`. */
@@ -280,6 +286,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val TILT = 4
         const val STILL = 8
         const val SHARP = 16
+        /** Enough corners in view for a view (8); without it a fitting pose is not blur but too few corners. */
+        const val CORNERS = 32
     }
 
     /** Target states in the [Layer.CALIB_PLAN] layer, mirroring `frame_out::calib_target`. */
@@ -360,6 +368,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val REJECT_GYRO_UNFITTED = 8
         /** The board's shape from the earlier and the later views disagree: it moved or bent, the poses start again. */
         const val REJECT_BOARD_MOVED = 9
+        /** The squares are too big for enough sharp corners at this distance: the step stopped with its views kept. */
+        const val REJECT_TOO_FEW_CORNERS = 10
     }
 }
 

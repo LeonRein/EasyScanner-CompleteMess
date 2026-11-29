@@ -208,7 +208,7 @@ abstract class PanelLayoutTest(device: String, widthDp: Int, heightDp: Int, whol
         val holding = arrayOf(
             *collecting,
             H.CALIB_PHASE to CalibPhase.HOLDING.toFloat(),
-            H.CALIB_FIT to (CalibFit.AIM or CalibFit.RANGE or CalibFit.TILT or CalibFit.STILL).toFloat(),
+            H.CALIB_FIT to (CalibFit.AIM or CalibFit.RANGE or CalibFit.TILT or CalibFit.STILL or CalibFit.CORNERS).toFloat(),
             H.CALIB_RANGE_HINT to 0f,
         )
         val distance = ctx.getString(R.string.calib_check_distance)
@@ -221,6 +221,87 @@ abstract class PanelLayoutTest(device: String, widthDp: Int, heightDp: Int, whol
         val text = later.notice?.text.orEmpty()
         assertEquals(ctx.getString(R.string.calib_blurred), text)
         assertFalse(text, text.contains("distance", ignoreCase = true))
+    }
+
+    // T-3-few-corners: a fitting pose with too few corners in view is not blur
+    @Test
+    fun aPoseWithTooFewCornersInViewIsNotCalledBlurred() {
+        val r = frame(
+            *collecting,
+            H.CALIB_PHASE to CalibPhase.HOLDING.toFloat(),
+            H.CALIB_FIT to (CalibFit.AIM or CalibFit.RANGE or CalibFit.TILT or CalibFit.STILL).toFloat(),
+        )
+        val c = guided.content(screen(Step.CALIBRATE, calibrating, r))
+        assertEquals(ctx.getString(R.string.calib_few_corners), c.notice?.text)
+        assertEquals(CameraCalibrationPanel.Rank.FEW_CORNERS, c.notice?.rank)
+        // the distance is not what is wrong
+        assertTrue(c.status, c.status.orEmpty().contains(ctx.getString(R.string.calib_check_ok, ctx.getString(R.string.calib_check_distance))))
+        // ranked after a lost board, before a settling lens (4.3, Screen)
+        assertTrue(CameraCalibrationPanel.Rank.NO_BOARD > CameraCalibrationPanel.Rank.FEW_CORNERS)
+        assertTrue(CameraCalibrationPanel.Rank.FEW_CORNERS > CameraCalibrationPanel.Rank.LENS_SETTLING)
+    }
+
+    // 4.3, Solve: after a solve, its estimate of the poses left instead of the plan's growing total
+    @Test
+    fun afterASolveTheProgressSaysAboutHowManyPosesAreLeft() {
+        val before = guided.content(screen(Step.CALIBRATE, calibrating, frame(*collecting))).progress?.label.orEmpty()
+        assertTrue(before, before.contains(" of 13"))
+        val after = guided.content(screen(Step.CALIBRATE, calibrating, frame(*collecting, H.CALIB_TARGET to 17f, H.CALIB_MORE_POSES to 4.2f)))
+        val label = after.progress?.label.orEmpty()
+        assertTrue(label, label.contains(ctx.resources.getQuantityString(R.plurals.calib_progress_more_skipped, 5, 12, 5, 1)))
+        assertFalse(label, label.contains(" of "))
+    }
+
+    // T-3-too-few-corners: the stop names the cause and the ways on, the views kept
+    @Test
+    fun squaresTooBigForTheDistanceStopWithTheReasonAndTheWaysOn() {
+        val sent = mutableListOf<Cmd>()
+        val opened = mutableListOf<Step>()
+        var boards = 0
+        val panels = GuidedPanels(ctx, object : GuidedActions by NoGuidedActions {
+            override fun calibration(cmd: Cmd) {
+                sent += cmd
+            }
+            override fun openStep(step: Step) {
+                opened += step
+            }
+            override fun chooseBoard() {
+                boards++
+            }
+        })
+        val r = frame(
+            *collecting,
+            H.CALIB_STATE to Calib.PAUSED.toFloat(),
+            H.CALIB_RETRY_REASON to Calib.REJECT_TOO_FEW_CORNERS.toFloat(),
+            H.CALIB_MAX_SQUARE_MM to 23.7f,
+        )
+        val c = panels.content(screen(Step.CALIBRATE, calibrating, r))
+        assertEquals(ctx.getString(R.string.calib_squares_too_big, 23), c.instruction)
+        c.primary!!.run()
+        c.secondary!!.run()
+        c.overflow.single { it.label == ctx.getString(R.string.act_continue_anyway) }.run()
+        assertEquals(listOf(Step.FOCUS), opened)
+        assertEquals(1, boards)
+        assertEquals(listOf(Cmd.CALIB_START), sent)
+        // no "more poses follow": the instruction says why it stopped
+        assertEquals(null, c.notice)
+    }
+
+    // 4.3, Exit 1: an approximate camera is said wherever a result depends on it, never ticked as full
+    @Test
+    fun anApproximateCameraIsNeverShownAsAFullOne() {
+        val r = frame(*board, H.K_SCAN_ERROR_MM to 0.12f, H.SURFACE_STATE to Surface.VERIFIED.toFloat())
+        val line = ctx.getString(R.string.camera_approximate, 0.12f)
+        val calibrate = guided.content(screen(Step.CALIBRATE, ready.copy(planeReady = false), r)).status.orEmpty()
+        assertTrue(calibrate, calibrate.contains(line))
+        assertFalse(calibrate, calibrate.contains("✓ ${ctx.getString(R.string.check_camera)}"))
+        for (step in listOf(Step.LASER, Step.SCAN, Step.DONE)) {
+            val status = guided.content(screen(step, ready.copy(planeReady = step != Step.LASER), r)).status.orEmpty()
+            assertTrue("$step: $status", status.contains(line))
+        }
+        // within 0.05 mm it is a full camera
+        val full = guided.content(screen(Step.CALIBRATE, ready.copy(planeReady = false), frame(*board, H.K_SCAN_ERROR_MM to 0.03f))).status.orEmpty()
+        assertTrue(full, full.contains("✓ ${ctx.getString(R.string.check_camera)}"))
     }
 
     @Test

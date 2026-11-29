@@ -30,15 +30,28 @@ class StatusText(private val ctx: Context) {
      * show, so this is never a progress of its own.
      */
     fun calibrationResult(rd: Readiness, r: FrameResult?, motion: MotionCorrection.State): String = listOfNotNull(
+        // an approximate camera is never ticked as a full one (4.3, Exit 1)
         checks(
-            rd.calibrated to ctx.getString(R.string.check_camera),
-            rd.shapeMeasured to ctx.getString(R.string.check_shape),
-            rd.gyroReady to ctx.getString(R.string.check_gyro),
+            *listOfNotNull(
+                (rd.calibrated to ctx.getString(R.string.check_camera)).takeIf { cameraApproximate(r) == null },
+                rd.shapeMeasured to ctx.getString(R.string.check_shape),
+                rd.gyroReady to ctx.getString(R.string.check_gyro),
+            ).toTypedArray(),
         ),
+        cameraApproximate(r),
         listOfNotNull(shape(r), ctx.getString(R.string.gyro_not_usable).takeIf { gyroUnusable(motion) })
             .joinToString(" · ")
             .ifEmpty { null },
     ).joinToString("\n")
+
+    /**
+     * The calibration in use when it costs accuracy (docs/workflow.md 4.3,
+     * Exit 1): how much it adds to a scan's error, in words; null when it
+     * is a full one or there is none. Shown wherever a result depends on it
+     * (Calibrate, Laser, Scan, Saved), so no scan reads as full accuracy.
+     */
+    fun cameraApproximate(r: FrameResult?): String? =
+        r?.get(H.K_SCAN_ERROR_MM)?.takeIf { it.isFinite() && it > APPROXIMATE_MM }?.let { ctx.getString(R.string.camera_approximate, it) }
 
     /**
      * The board's shape in words (principle P5), the same in Calibrate,
@@ -69,8 +82,17 @@ class StatusText(private val ctx: Context) {
                 shape to ctx.getString(R.string.check_shape),
                 corrected to ctx.getString(R.string.check_motion),
             ),
+            cameraApproximate(r),
             shape(r),
         ).joinToString("\n")
+    }
+
+    /** What the board pose's accuracy rests on, in words: an approximate camera, then the board's shape. */
+    fun accuracy(r: FrameResult?): String? = listOfNotNull(cameraApproximate(r), shape(r)).joinToString("\n").ifEmpty { null }
+
+    companion object {
+        /** A calibration adding more than this to a scan's error (mm) is approximate (4.3, Exit 1). */
+        const val APPROXIMATE_MM = 0.05f
     }
 
     private fun checks(vararg items: Pair<Boolean, String>) =
