@@ -926,7 +926,7 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
 7. After the solve the step shows separate shape and gyro phases with their
    own instructions. They go: the shape is part of the solve, a missing gyro
    fit is answered by targets, and the gyro is refit with the new K (4.3).
-8. Recording continues outside SCAN. *Record sessions* defaults to on, and
+8. *(fixed)* Recording continues outside SCAN. *Record sessions* defaults to on, and
    it and the debug HUD exist in the release build (`P12`).
 9. An expert scan without a session keeps running after resume
    (`T-expert-leave`).
@@ -945,7 +945,7 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
 18. The governor does not pick the locked size for the scan's frame rate
     (section 9, `frame_size`).
 19. *(fixed)* Corners with a partly hidden marker are used (P11).
-20. Expert mode exists in the release build (`P12`, section 8).
+20. *(fixed)* Expert mode exists in the release build (`P12`, section 8).
 21. *(fixed)* CI runs every test on every build; there are no tiers (section 10).
 22. *(fixed)* The scan gate counts only ChArUco corners (`min_corners` 10), so an
     object in the board's middle blocks almost every frame
