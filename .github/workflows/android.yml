@@ -11,12 +11,15 @@ name: Android build
 #   crates and of the app, the spec checks that need no rendered frames
 #   (the matrix against the core's step table, rule coverage), and the debug
 #   APK. Target: 10 minutes.
-# - Changed area, on a PR, by path: the engine's rendered-frame e2e tests
-#   and its known-deviation tests when the core or its harness change; the
+# - Changed area, on a PR, by path: a representative subset of the engine's
+#   rendered-frame e2e tests (about a minute) when the core or its harness
+#   change; the
 #   rendered panel tests when layouts, strings or the panel code change.
 # - Full, on every push to main, nightly, and from "Run workflow" (before
-#   every APK handed to a tester): everything, including the e2e tests in a
-#   module named `full` (long realistic runs) and the release-variant test.
+#   every APK handed to a tester), or on a PR labelled `full-e2e`:
+#   everything, including the workflow e2e suite, the known deviations, the
+#   e2e tests in a module named `full` (long realistic runs) and the
+#   release-variant test.
 #
 # A draft pull request runs nothing; marking it ready for review runs it.
 # Known deviations of the spec (section 11) only report: their steps go red
@@ -47,7 +50,8 @@ on:
   pull_request:
     # a draft runs nothing: work in progress pushes no CI (and no failure
     # mails); marking it ready runs it
-    types: [opened, synchronize, reopened, ready_for_review]
+    # labeled: the `full-e2e` label runs the Full tier on a PR
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths: *built
   schedule:
     - cron: "23 1 * * *"
@@ -76,7 +80,10 @@ jobs:
   # as a change of the engine.
   tier:
     name: Test tiers
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # a label other than `full-e2e` runs nothing
+    if: >-
+      github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e'))
     runs-on: ubuntu-latest
     outputs:
       full: ${{ steps.pick.outputs.full }}
@@ -91,8 +98,9 @@ jobs:
       - id: pick
         env:
           EVENT: ${{ github.event_name }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-e2e') }}
         run: |
-          if [ "$EVENT" != pull_request ]; then
+          if [ "$EVENT" != pull_request ] || [ "$FULL_LABEL" = true ]; then
             echo "full=true" >> "$GITHUB_OUTPUT"
             echo "engine=true" >> "$GITHUB_OUTPUT"
             echo "panels=true" >> "$GITHUB_OUTPUT"
@@ -179,19 +187,26 @@ jobs:
           workspaces: android/core
           key: engine-host-opencv-4.12.0
           save-if: false
-      - name: e2e tests (the long ones in `full` modules only in Full)
+      # A PR runs a representative subset of about a minute: the engine's
+      # own e2e tests. The workflow suite (every matrix column and rule on
+      # the realistic bench), the guided calibration runs and the `full`
+      # modules take about an hour on a runner: Full only (main, nightly,
+      # "Run workflow", or a PR labelled `full-e2e`).
+      - name: e2e tests
         env:
           FULL: ${{ needs.tier.outputs.full }}
         run: |
           if [ "$FULL" = true ]; then
             cargo test --locked -p easyscanner-core e2e_tests::
           else
-            cargo test --locked -p easyscanner-core e2e_tests:: -- --skip ::full::
+            cargo test --locked -p easyscanner-core e2e_tests:: -- \
+              --skip ::full:: --skip e2e_tests::workflow:: --skip e2e_tests::guided_calibration::
           fi
       # report-only: expected failures, red only when one passes (a fixed
-      # deviation whose mark is still there), see the script
+      # deviation whose mark is still there), see the script. They are
+      # workflow tests, so Full only.
       - name: Known deviations (docs/workflow.md, section 11)
-        if: success() || failure()
+        if: needs.tier.outputs.full == 'true' && (success() || failure())
         run: ../../.github/scripts/known-deviations.sh
 
   # Fast; the rendered panels when they change, and in Full
