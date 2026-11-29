@@ -83,8 +83,12 @@ tool. It is specified only where it touches the guided flow (section 8).
   a layer on or off, in the guided flow.
 - **P9 – One message at a time, held steady.** A step shows at most one notice.
   Every notice and every live hint is debounced: it appears after 0.6 s,
-  stays at least 2.5 s, and goes 0.8 s after its cause. A frame without the
-  board changes nothing on screen.
+  stays at least 2.5 s, and goes 0.8 s after its cause. A rule may give its own
+  delay for one hint; that delay then replaces the 0.6 s, and the rest still
+  holds. A frame without the board changes nothing on screen.
+- **P11 – A corner is used only where it is sure.** A ChArUco corner counts
+  only when both neighbouring markers are fully detected. A corner at the edge
+  of the object, with a marker partly hidden, is dropped, in every step.
 - **P10 – Nothing the user did is dropped without asking.** An action that
   would throw away collected calibration views, a calibration, laser lines, a
   plane or an open scan asks first and names what is lost. Events the user
@@ -97,9 +101,9 @@ tool. It is specified only where it touches the guided flow (section 8).
 |---|---|---|---|
 | BOARD | – | | Confirm which printed board lies on the table |
 | FOCUS | – | | Lock the lens at the scan distance |
-| CALIBRATE | `idle` | not started, or paused | Camera intrinsics, board shape and gyro in one pass |
-| | `collecting` | `CALIB_STATE` = COLLECTING | |
-| | `solving` | `CALIB_STATE` = SOLVING | |
+| CALIBRATE | `idle` | not started, paused, failed (four rounds, K out of its gates, *Start over* shown), or done (opened again) | Camera intrinsics, board shape and gyro in one pass |
+| | `collecting` | `CALIB_STATE` = COLLECTING; also while re-measuring the board with K held fixed (`T-3-remeasure`) | |
+| | `solving` | `CALIB_STATE` = SOLVING; for a re-measure, a shape-only solve | |
 | LASER | `idle` | `PLANE_ACTIVE` = 0 | Fit the laser plane |
 | | `collecting` | `PLANE_ACTIVE` = 1 | |
 | SCAN | `place` | no scan session open | Place the object, scan, finish |
@@ -173,8 +177,9 @@ Each step lists, in order:
     corners → notice to show more of it, primary disabled.
   - `T-1-other-board`: *Other board* opens the presets. Picking another
     board asks first when anything of section 6 depends on the board in this
-    session (a focus lock, calibration views, a calibration, lines, a plane,
-    an open scan), and names it (P10). A changed board triggers
+    session (calibration views, a calibration, lines, a plane, an open scan),
+    and names it (P10). The focus lock does not depend on the board: it
+    belongs to the object distance and stays. A changed board triggers
     `I-board-changed`.
 
 ### 4.2 FOCUS
@@ -211,7 +216,8 @@ Each step lists, in order:
   - `T-2-unlock`: *Autofocus* asks first under the same condition. With
     nothing measured at the lock it unlocks directly.
   - `T-2-settled`: the lens counts as locked only once it reports
-    `LENS_STATE` stationary at the locked value. Until then the status reads
+    `LENS_STATE` stationary, with `LENS_FOCUS_DISTANCE` within 0.05 D of
+    the locked value (the reported value is quantised). Until then the status reads
     *Locking…* and step 3 takes no view.
   - `T-2-lock-from-settings`: a lock left in the settings by an earlier
     process is not applied (P2). A lock set in this process in Settings or
@@ -279,8 +285,9 @@ Each step lists, in order:
     information. The best two are asked for next, as normal targets, and the
     notice names what is missing (*the board's left edge*, *more tilt*,
     *turn the phone more between poses*).
-  - The gyro's gate: the clock offset and the mount are fitted
-    (`FITTED_MOUNT`), or the gyro is known to be unusable. A tilted pose,
+  - The gyro's gate: the clock offset is fitted and the mount is known,
+    either fitted (`FITTED_MOUNT`) or taken from the platform
+    (`PLATFORM_MOUNT`); or the gyro is known to be unusable. A tilted pose,
     reached by turning the phone, is what the gyro fit needs, so a missing gyro
     fit is answered by more tilted targets, not by a separate instruction.
   - Up to four rounds.
@@ -304,7 +311,8 @@ Each step lists, in order:
   - Actions:
     - `idle`: *Start*, or *Resume* after a pause.
     - `collecting`: *Pause*, plus *Skip this pose*.
-    - `solving`: none.
+    - `solving`: none. The progress line stays, and the status reads
+      *Computing the calibration…* with a spinner. It takes a few seconds.
     - done (opened again): *Next*, with *Calibrate again* and *Re-measure
       board* in the menu.
 - **Steadiness:** the fits use hysteresis. The square enters at 0.35 ring radii
@@ -389,7 +397,8 @@ Each step lists, in order:
     Calibration poses are tilted up to 35°; a scan may hold the phone
     steeper. Not compensated.
   - K holds only at the frame size it was measured at. It is stored with
-    that size and is never scaled to another.
+    that size and is never scaled to another. That is why the size stays
+    locked while the session holds anything measured at it (section 9).
 
 ### 4.4 LASER
 
@@ -408,6 +417,8 @@ Each step lists, in order:
   - Title *Calibrate the laser*, step *4 of 5*.
   - Instruction.
   - Progress: *n of m lines*. At the target or beyond: *n lines*.
+  - Status: *✓/○ Laser line seen*, *Board shape measured / approximate*,
+    *Motion: gyro / board only / none* (P5).
   - Live hint: no laser line seen (is it plugged in?), board not found, hold
     still.
   - Notice (`PLANE_ADVICE`): more height and tilt between holds, or the lines
@@ -432,11 +443,23 @@ Each step lists, in order:
   - `T-4-need-tilt`: the fit is too uncertain → notice to vary height and
     tilt.
   - `T-4-pause`: *Pause*, or leaving the step, pauses. The lines are kept.
+  - `T-4-dark`: the short exposure (section 9) can make a dim board too dark
+    to detect. When the board was found on the last AUTO frames and is not
+    found under SHORT for 1 s, the exposure is raised step-wise up to the
+    8 ms cap, and the hint reads *More light, please*. It stays until the board
+    is found again. This does not invalidate anything.
   - `T-4-board-lost`: frames without the board take no line. A hold in
     progress ends after 0.5 s without the board; its lines so far are kept.
     After 0.15 s the hint reads *Board not found*.
   - `T-4-board-moved`: the shape is replaced. The lines collected so far are
-    dropped, and a saved plane stays valid.
+    dropped, and a saved plane stays valid. The notice says *The board moved;
+    n lines dropped* (P10).
+  - `T-4-shape-refined`: every line keeps its stripe's image points and its
+    board pose. When the shape is refined (an approximate shape measured, or
+    a measured one confirmed with a change), the lines are met with the new
+    shape again and the plane is refit from them. With a scan session that
+    holds points, the refit waits until that session is closed, so one scan
+    never mixes two planes.
   - `T-4-from-scan`: reached from a scan the plane check paused
     (`T-5-laser-moved`). The step offers *Start*, not *Next*, and a notice
     explains why. A new plane ends that scan (saved, `I-plane-refit`).
@@ -462,11 +485,16 @@ Each step lists, in order:
   - Instruction per sub-state: place / sweep / paused / laser moved / cloud
     full.
   - Metric: *n k points*.
-  - Status: checks *✓/○ Laser ✓/○ Board shape ✓/○ Motion*, and the photo
-    state when photos are on.
+  - Status, three short items and the photo state when photos are on:
+    - *Laser*: *line seen*, *plane checked* (the stripe on the board agrees
+      with the saved plane), or *no line*.
+    - *Board shape*: *measured* or *approximate*.
+    - *Motion*: *gyro* (rolling shutter corrected from the gyro), *board only*
+      (from board poses), or *none*.
   - Notice, at most one, in this order of precedence: not saved (save error),
-    laser moved, why the last scan ended, board re-measured, gyro still
-    calibrating.
+    laser moved, why the last scan ended, board re-measured.
+  - The gyro fit keeps running. A gyro marked *not usable* that fits later
+    switches motion correction on; the status changes, no notice.
   - Actions:
     - `place`: *Start*.
     - `running`: *Pause*, with *Finish* secondary.
@@ -483,11 +511,16 @@ Each step lists, in order:
   Download/EasyScanner, and the flow shows SAVED (`T-5-finish`).
 - **Rules:**
   - `T-5-placed`: placing the object may press a curled print flat, and it
-    hides corners. In `place` the shape views keep running. *Start* is enabled
-    only once the shape monitor has confirmed the shape (or replaced it) on
-    frames taken after the board region under the object changed, with the
-    hint *Hold the phone over the board a moment*. A shape replaced here
-    closes nothing: no session is open yet.
+    hides corners. On entry to `place` the shape views keep running, and the
+    shape is checked anew on every entry, whether or not an object was placed:
+    *Start* is enabled once the shape monitor has a verdict (confirmed or
+    replaced) from 3 views taken in `place`. The coach line reads *Checking the
+    board n/3 – hold the phone over it a moment*. A shape replaced here closes
+    nothing: no session is open yet.
+  - `T-5-placed-timeout`: when no verdict comes within 10 s of steady frames
+    (a large object hides too much), *Start* is enabled anyway with the shape
+    as it is. A note says *The board under the object could not be checked*
+    (P3).
   - `T-5-occluded`: corners hidden by the object are missing corners, not a
     move. The monitor judges only the corners it sees, and needs at least
     `MIN_BOARD_CORNERS` of them; fewer means *no judgement*, never *moved*.
@@ -567,7 +600,7 @@ Each step lists, in order:
 | Id | Event | Invalidates | The flow returns to |
 |---|---|---|---|
 | `I-process-start` | App process starts | everything (P1) | BOARD |
-| `I-board-changed` | Board changed (here or in Settings) | 1–5; the calibration views; an open session is closed | BOARD |
+| `I-board-changed` | Board changed (here or in Settings) | 1 and 3–5 (the focus stays); the calibration views; an open session is closed | BOARD |
 | `I-camera-changed` | Camera changed in Settings | 2–5; the gyro fit; the session is closed | FOCUS |
 | `I-focus-changed` | Focus unlocked or locked at another value | 3–5; the session is closed | FOCUS (then CALIBRATE) |
 | `I-new-calibration` | A guided solve accepted, or a saved calibration adopted in expert mode | the laser plane, the session; after an expert adopt also the board shape | LASER after a guided solve (it carries its own shape); CALIBRATE with *Re-measure board* (`T-3-remeasure`) after an expert adopt |
@@ -644,7 +677,7 @@ column for a step without sub-states applies to the whole step.
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | `af_mode` *(app)* | CONTINUOUS | CONTINUOUS — LOCKED once the user locks | LOCKED | LOCKED | LOCKED | LOCKED | LOCKED | LOCKED | LOCKED | LOCKED | LOCKED |
 | `exposure` *(app)* | AUTO | AUTO | AUTO ≤ 8 ms | AUTO ≤ 8 ms | AUTO ≤ 8 ms | SHORT | SHORT | SHORT | SHORT | SHORT | AUTO |
-| `frame_size` *(app)* | ALLOWED | ALLOWED | ALLOWED — LOCKED once a view is taken | LOCKED | LOCKED | LOCKED | LOCKED | LOCKED | LOCKED | LOCKED | ALLOWED |
+| `frame_size` *(app)* | ALLOWED — LOCKED while the session holds views, a calibration or a plane | ALLOWED — LOCKED while the session holds views, a calibration or a plane | ALLOWED — LOCKED while the session holds views, a calibration or a plane | LOCKED | LOCKED | LOCKED | LOCKED | LOCKED | LOCKED | LOCKED | LOCKED |
 | `stills` *(app)* | OFF | OFF | OFF | OFF | OFF | OFF | OFF | OFF | ON — with photos on | OFF | OFF |
 | `gyro_sensor` *(app)* | OFF | OFF | ON | ON | ON | ON | ON | ON | ON | ON | OFF |
 | `board_detector` | ON | ON | ON | ON | ON | ON | ON | ON | ON | ON | ON |
@@ -671,7 +704,7 @@ column for a step without sub-states applies to the whole step.
 | `overlay_laser` | HIDDEN | HIDDEN | HIDDEN | HIDDEN | HIDDEN | DRAWN | DRAWN | DRAWN | DRAWN | DRAWN | HIDDEN |
 | `overlay_cloud` | HIDDEN | HIDDEN | HIDDEN | HIDDEN | HIDDEN | HIDDEN | HIDDEN | HIDDEN | DRAWN | DRAWN | HIDDEN |
 | `overlay_calib_target` *(app)* | HIDDEN | HIDDEN | HIDDEN | DRAWN | DRAWN — frozen | HIDDEN | HIDDEN | HIDDEN | HIDDEN | HIDDEN | HIDDEN |
-| `coach_line` *(app)* | OFF | OFF | OFF | OFF | OFF | ON | ON | OFF | ON | OFF | OFF |
+| `coach_line` *(app)* | OFF | OFF | OFF | OFF | OFF | ON | ON | ON | ON | OFF | OFF |
 <!-- matrix:end -->
 
 Notes on the matrix:
@@ -681,12 +714,22 @@ Notes on the matrix:
 - **`corner_sharpness`** (per-corner edge width) costs time and serves only the
   calibration.
 - **`frame_size`.**
-  - The size is locked from the first calibration view until the scan is
-    finished. Intrinsics, shape views, plane lines and scan points are all
-    measured at that one size: a switch would drop views or mix sizes.
-  - If frames are too slow in that span, frames are dropped; the size does not
-    change.
-  - In BOARD, FOCUS and SAVED the governor may pick a size freely.
+  - The size is locked from the first calibration view for as long as the
+    session holds views, a calibration or a plane, in every step, including
+    a visit to FOCUS (P3) and SAVED. Intrinsics, shape views, plane lines and
+    scan points are all measured at that one size: a switch would drop them
+    (`I-size-changed`). Only `I-board-changed`, `I-focus-changed` and
+    `I-camera-changed`, which drop all of that anyway, unlock it.
+  - The locked size is the scan size, so it is chosen for the scan. When
+    *Start* is tapped in step 3, the governor picks the largest size of the
+    sensor's aspect at which the board detector and the laser detector
+    together reach 20 frames per second on this phone. It measures that once,
+    at that tap, with a short benchmark (under 1 s) on copies of the current
+    frame, outside the frame path: nothing of it is used, drawn or reported
+    in `h::RAN`.
+  - If frames are too slow while locked, frames are dropped; the size does
+    not change.
+  - Before the first view the governor may pick any size.
 - **`gyro_fit` after CALIBRATE** only refines. It never makes the step undone
   (section 6).
 - **`overlay_volume` in FOCUS** shows where the object must fit while the
@@ -706,7 +749,8 @@ Notes on the matrix:
   aid, it costs about 1 MB per second of scan, and it lives in the session
   directory, so deleting a scan in the Library deletes its recording. Whether
   it should be on by default is Leon's open decision.
-- **`coach_line`** is the live hint under the picture. In
+- **`coach_line`** is the live hint under the picture. In SCAN.place it
+  carries the shape check (`T-5-placed`). In
   CALIBRATE.collecting the target and the notice carry all the guidance, so
   there is no coach line there.
 - **The debug HUD** is not part of the guided flow. It follows its setting in
@@ -736,7 +780,7 @@ Notes on the matrix:
   CALIBRATE.
 - **Gyro in the one pass:** the calibration e2e test feeds a synthetic gyro
   that matches the rendered hand motion (rate, clock offset, mount). It checks
-  that the 13 poses plus next best poses reach `FITTED_MOUNT` before the
+  that the 13 poses plus next best poses pass the gyro gate before the
   solve is accepted, and that the refit with the new K moves the mount
   toward the truth.
 - **Object on the board:** an e2e test places an object on a bent board
@@ -764,7 +808,8 @@ document, and each gets a test named after the rule it breaks.
 4. Autofocus asks only when a calibration is saved. Collected views, lines
    and a plane are dropped without asking. A board change never asks (P10,
    `T-2-unlock`, `T-1-other-board`).
-5. A frame-size change drops the calibration views silently. Shape views and
+5. K is scaled to other frame sizes (`Intrinsics::for_frame`), against the
+   known limit of 4.3. A frame-size change drops the calibration views silently. Shape views and
    plane lines do not hold the size at all (`T-3-size-changed`, section 9).
 6. `session_k` is set even when the file write fails, so `K_OK` is set but
    `INTRINSICS_SAVED` is missing, and the session's new-calibration reset does
@@ -787,3 +832,6 @@ document, and each gets a test named after the rule it breaks.
 16. Back on SAVED does not wait for the copy (`T-6-back`).
 17. A restart after a killed process starts at BOARD without a word
     (`L-process-killed`).
+18. The governor does not pick the locked size for the scan's frame rate
+    (section 9, `frame_size`).
+19. Corners with a partly hidden marker are used (P11).
