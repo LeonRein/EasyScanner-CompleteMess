@@ -8,13 +8,13 @@
 //! markers whole: with the object in the middle of the picture no frame
 //! passes the scan gate today (§11.22, `T-5-pose-points`).
 
-use scan_algo::board_surface::BoardSurface;
 use scan_algo::calib_guide::Tilt;
 use scan_algo::geom::{mat_vec, normalize, rodrigues};
 use scan_algo::surface_monitor::SurfaceState;
 
 use super::super::camera::{A2, LaserLine};
 use super::probe::Scene;
+use super::rig::printed_a2_laid_anew;
 use super::rig::{Hold, Rig, mounted_laser, ring_of_holds};
 use super::stage;
 use crate::engine::cmd;
@@ -116,13 +116,16 @@ fn frames_without_the_board_keep_no_points_and_the_scan_goes_on() {
 
 // spec: T-5-board-moved, T-5-start, I-board-moved
 #[test]
-#[ignore = "spec §11.29: the shape monitor needs 12 corners per view, so beside a centred object it never judges"]
+#[ignore = "spec §11.29: the shape monitor judges only its long-term set of views, which a scan beside the object barely renews"]
 fn a_board_laid_down_anew_closes_the_scan_with_its_points_and_a_new_scan_starts_clean() {
     let mut rig = scanning("scan_board_moved");
     let n = with_points(&mut rig);
     let before = rig.files();
-    rig.camera.surface =
-        BoardSurface::for_board(A2.width_mm(), A2.height_mm(), 3).with_coeffs(vec![3.0, -0.8, 2.0, 0.0, -0.2, 0.0, 0.16]).unwrap();
+    // laid down anew, it differs where the scan looks by more than two
+    // seconds of partial views can blur
+    let old = std::mem::replace(&mut rig.camera.surface, printed_a2_laid_anew());
+    let under_the_scan = rig.camera.surface.max_difference_within(&old, [90.0, 90.0], [270.0, 360.0]);
+    assert!(under_the_scan >= 1.5, "the new bend differs by only {under_the_scan:.2} mm where the scan looks");
     let frames = rig.run(&sweeps(14, 0.8));
     let at = frames.iter().position(|o| o[h::SCAN_ON] == 0.0).unwrap_or_else(|| {
         // the monitor's view of it: surface state and gate, once a second
@@ -258,7 +261,7 @@ fn finish_writes_the_session() {
 
 // spec: T-5-occluded
 #[test]
-#[ignore = "spec §11.29: the shape monitor needs 12 corners per view, so beside a centred object it never judges"]
+#[ignore = "spec §11.29: no pooled residual check confirms the shape, and loose fits beside the object never verify it"]
 fn a_stand_in_shape_is_verified_while_scanning_beside_the_object() {
     // the earlier session's shape stands in; the board has not moved since
     let mut rig = scanning("stand_in_verified");

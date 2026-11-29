@@ -1541,6 +1541,12 @@ impl Engine {
         self.surface.surface()
     }
 
+    /// The gyro's fitted mount and clock offset, for tests.
+    #[cfg(test)]
+    pub(crate) fn gyro_fit(&self) -> Option<&scan_algo::imu::GyroFit> {
+        self.fusion.gyro_fit()
+    }
+
     /// The scan's cloud, for tests that need points without rendering an
     /// object; what they push counts as not yet written.
     #[cfg(test)]

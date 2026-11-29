@@ -3,13 +3,14 @@
 //! phone camera at a locked focus, a laser line is in the picture
 //! throughout (it must change nothing), and the gyro runs.
 
-use scan_algo::geom::V3;
+use scan_algo::config::BoardSpec;
+use scan_algo::geom::{V3, mat_mul, rotation_vector};
 
 use super::super::camera::A2;
 use super::super::camera::{Lens, PhoneCamera, phone_k};
 use super::super::hand::Person;
 use super::probe::Scene;
-use super::rig::{Hold, Rig, Script, printed_a2};
+use super::rig::{GYRO_FROM_CAM, GYRO_OFFSET_NS, Hold, Rig, Script, printed_a2, printed_a2_laid_anew};
 use super::stage;
 use crate::calib::CalibState;
 use crate::calib::Rejection;
@@ -330,10 +331,9 @@ fn a_solve_finishes_after_leaving_the_step_and_never_collects_there() {
     }
 }
 
-// spec: T-3-board-moved, P10
+// spec: T-3-board-moved
 #[test]
-#[ignore = "spec §11.30: a board moved during the calibration pass is not detected"]
-fn a_board_turned_on_the_table_during_the_pass_starts_the_poses_again() {
+fn a_board_turned_on_the_table_during_the_pass_keeps_its_views() {
     let mut rig = calibrating("board_turned");
     take_views(&mut rig, 4);
     // the board is turned 5° on the table while the phone follows it: the
@@ -343,8 +343,8 @@ fn a_board_turned_on_the_table_during_the_pass_starts_the_poses_again() {
     rig.run(&[Hold::over(middle, 1.5)]);
     let w = rig.follow(Person::CAREFUL, 10.0, &mut (), |o| o[h::CALIB_COUNT] < 4.0);
     let last = w.frames.last().unwrap();
-    assert!(last[h::CALIB_COUNT] < 4.0, "the views of the board before the turn were kept: {}", rig.engine.messages());
-    assert_ne!(last[h::CALIB_RETRY_REASON], 0.0, "the views were dropped without a reason (P10)");
+    assert!(last[h::CALIB_COUNT] >= 4.0, "a rigid turn of the board dropped the views: {}", rig.engine.messages());
+    assert_eq!(last[h::CALIB_RETRY_REASON], 0.0, "a rigid turn of the board gave a reason to start again");
 }
 
 // spec: T-3-again, I-new-calibration
@@ -365,7 +365,80 @@ fn calibrating_again_keeps_the_old_calibration_in_use_until_replaced() {
 mod full {
     use super::*;
 
-    // spec: T-3-start, T-3-done, I-new-calibration
+    // spec: T-3-board-moved, P10
+    #[test]
+    #[ignore = "spec §11.30: a board bent differently during the pass is not detected"]
+    fn a_board_laid_down_anew_halfway_through_the_pass_rejects_the_solve_and_starts_the_poses_again() {
+        let mut rig = calibrating("board_laid_anew");
+        take_views(&mut rig, 6);
+        // the person lifts the sheet and lays it down again: the later half
+        // of the views sees another bend, which the poses would absorb
+        let old = std::mem::replace(&mut rig.camera.surface, printed_a2_laid_anew());
+        let bend = rig.camera.surface.max_difference(&old, A2.width_mm(), A2.height_mm());
+        assert!(bend >= 3.0, "the new bend differs by only {bend:.2} mm");
+        let solved = |o: &[f32]| events(o) & (ev::CALIBRATION_SOLVED | ev::CALIBRATION_ADOPTED) != 0 || o[h::CALIB_RETRY_REASON] != 0.0;
+        let w = rig.follow(Person::CAREFUL, 300.0, &mut (), solved);
+        let last = w.frames.last().unwrap();
+        assert!(events(last) & ev::CALIBRATION_ADOPTED == 0, "a solve over two bends of the board was kept: {}", rig.engine.messages());
+        assert!(!w.written.iter().any(|p| p.ends_with(scan_algo::config::INTRINSICS_FILE)), "a solve over two bends was stored");
+        assert_ne!(last[h::CALIB_RETRY_REASON], 0.0, "no reason for the rejected solve (P10): {}", rig.engine.messages());
+        let w = rig.follow(Person::CAREFUL, 1.0, &mut (), |_| false);
+        assert!(w.frames.last().unwrap()[h::CALIB_COUNT] < 6.0, "the views of the two bends were kept: {}", rig.engine.messages());
+    }
+
+    // spec: T-3-board-moved
+    #[test]
+    #[ignore = "spec §11.31: the gyro fit is plain least squares, so the pose pairs across a board move pull it"]
+    fn a_board_turned_on_the_table_halfway_through_the_pass_leaves_the_gyro_fit_true() {
+        let mut rig = calibrating("board_turned_gyro");
+        take_views(&mut rig, 6);
+        // a 5° turn on the table that the gyro never sees: only the pose
+        // pairs that span it disagree with the gyro
+        rig.turn_board(5.0, 0.1, 1.0);
+        let w = rig.follow(Person::CAREFUL, 300.0, &mut (), |o| events(o) & ev::CALIBRATION_ADOPTED != 0 || o[h::CALIB_EXHAUSTED] == 1.0);
+        let last = w.frames.last().unwrap();
+        assert!(events(last) & ev::CALIBRATION_ADOPTED != 0, "no accepted solve in 300 s: {}", rig.engine.messages());
+        assert!(last[h::GYRO_STATE] >= 2.0, "the gyro did not pass its gate: state {}", last[h::GYRO_STATE]);
+        let fit = rig.engine.gyro_fit().expect("no gyro fit");
+        // the mount: the angle between the fitted and the true IMU→camera rotation
+        let err = mat_mul(&fit.calib.cam_from_imu, &GYRO_FROM_CAM);
+        let mount_deg = rotation_vector(&err).iter().map(|v| v * v).sum::<f64>().sqrt().to_degrees();
+        assert!(mount_deg < 1.0, "the mount is {mount_deg:.2}° off");
+        let offset_ms = (fit.calib.offset_ns - GYRO_OFFSET_NS as f64) / 1e6;
+        assert!(offset_ms.abs() < 1.0, "the clock offset is {offset_ms:.2} ms off");
+    }
+
+    // spec: T-3-too-few-corners, P10
+    #[test]
+    #[ignore = "spec §11.32: there is no too-few-corners stop"]
+    fn squares_too_big_for_the_distance_stop_the_pass_after_the_plan_until_continued() {
+        // the A2 sheet printed with 72 mm squares: at 20 cm a view holds only
+        // a few sharp corners, too few for the focal gate in any number of poses
+        let big = BoardSpec { squares_x: 5, squares_y: 6, square_mm: 72.0, marker_mm: 53.0, dict: 5 };
+        let mut rig = Rig::with_board("big_squares", SCENE, big);
+        assert!(rig.engine.command(cmd::STEP, "calibrate").starts_with("step"));
+        assert!(rig.engine.command(cmd::CALIB_START, "").starts_with("calibrating"));
+        let stopped =
+            |o: &[f32]| o[h::CALIB_RETRY_REASON] != 0.0 || events(o) & ev::CALIBRATION_ADOPTED != 0 || o[h::CALIB_EXHAUSTED] == 1.0;
+        let w = rig.follow(Person::CAREFUL, 400.0, &mut (), stopped);
+        let last = w.frames.last().unwrap();
+        assert!(events(last) & ev::CALIBRATION_ADOPTED == 0, "a calibration from too few corners was kept: {}", rig.engine.messages());
+        assert_ne!(last[h::CALIB_RETRY_REASON], 0.0, "the pass went on with too few corners: {}", rig.engine.messages());
+        assert_eq!(last[h::CALIB_EXHAUSTED], 0.0, "too few corners counted as a failed calibration");
+        let kept = last[h::CALIB_COUNT];
+        assert!(kept >= 13.0, "stopped before the plan's 13 views ({kept}), or the views were not kept");
+        assert!(rig.engine.messages().contains("squares"), "the reason does not name the square size: {}", rig.engine.messages());
+        // stopped: no further view is taken while the person keeps holding
+        let w = rig.follow(Person::CAREFUL, 10.0, &mut (), |_| false);
+        assert!(!w.frames.iter().any(|o| captured(o)), "a view was taken after the stop");
+        // Continue anyway: collecting goes on with the views kept
+        assert!(rig.engine.command(cmd::CALIB_START, "").starts_with("calibrating"));
+        take_views(&mut rig, 2);
+        let w = rig.follow(Person::CAREFUL, 5.0, &mut (), |_| false);
+        assert!(w.frames.last().unwrap()[h::CALIB_COUNT] >= kept + 2.0, "the views before Continue anyway were dropped");
+    }
+
+    // spec: T-3-start, T-3-done, T-3-too-few-corners, I-new-calibration
     #[test]
     fn a_careful_person_calibrates_camera_shape_and_gyro_in_one_pass() {
         let mut rig = calibrating("one_pass");
