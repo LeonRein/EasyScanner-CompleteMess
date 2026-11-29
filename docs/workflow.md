@@ -420,8 +420,8 @@ Each step lists, in order:
     three views had 11, 11, 12 sharp corners in a session that reaches K at
     15 views, and 9, 11, 11 in one that cannot, so only the solve's σ tells a
     workable setup from a hopeless one. Holds with fewer than 8 corners
-    already get `T-3-few-corners`. Either way the step
-    stops before the pass gets long, keeps the views, and says *At this
+    already get `T-3-few-corners`. The step then stops,
+    keeps the views, and says *At this
     distance the squares are too big for enough sharp corners. Print a board
     with squares of at most X mm, or focus farther away.* X = d · W / (7 · f),
     for W the frame width in pixels, so that 7 squares span the picture.
