@@ -223,6 +223,25 @@ impl PoseFusion {
         self.gyro.mean_rate(t0 + offset, t1 + offset).map(|w| norm(w).to_degrees())
     }
 
+    /// Fit the gyro again to `poses` (camera time ns, trusted pose), oldest
+    /// first: the same frames' poses through a new camera model. The fit
+    /// in use stays when they do not pin a new one down. True when refit.
+    pub fn refit(&mut self, poses: impl IntoIterator<Item = (f64, Pose)>) -> bool {
+        if !self.cfg.gyro {
+            return false;
+        }
+        self.calibrator.clear();
+        for (t, pose) in poses {
+            self.calibrator.add(t, pose.r);
+        }
+        // the new poses decide the mount anew: no earlier fit as its start
+        let solved = self.calibrator.solve(&self.gyro, &self.cfg.calibration, self.platform_mount.as_ref(), None);
+        if let Some(fit) = solved {
+            self.fit = Some(fit);
+        }
+        solved.is_some()
+    }
+
     /// Called once per frame with the frame's pose if it is trusted (good
     /// fit, enough corners, no ambiguity): only trusted poses feed the
     /// velocity, the expected rotation and the gyro calibration.

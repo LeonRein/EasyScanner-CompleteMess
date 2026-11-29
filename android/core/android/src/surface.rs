@@ -97,6 +97,16 @@ impl SurfaceTracker {
     /// that K (see [`SurfaceMonitor::adopt`]), when it is well determined,
     /// and save it for the board in `dir`. `None` leaves the shape to the
     /// monitor.
+    /// Use a calibration's shape that its views left open (see
+    /// [`SurfaceMonitor::adopt_approximate`]). Not saved: a later session
+    /// measures anew anyway, and only a determined shape is worth keeping.
+    pub fn adopt_approximate(&mut self, fit: SurfaceFit) {
+        if self.cfg.enabled && fit.height_sigma_mm.is_finite() {
+            self.job = None;
+            self.monitor.adopt_approximate(MeasuredSurface::from(fit));
+        }
+    }
+
     pub fn adopt(&mut self, dir: &Path, fit: SurfaceFit) -> Option<Settled> {
         if !self.cfg.enabled || !fit.height_sigma_mm.is_finite() || fit.height_sigma_mm > SurfaceMonitor::MAX_SIGMA_MM {
             return None;

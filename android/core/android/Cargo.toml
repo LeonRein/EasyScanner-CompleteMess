@@ -7,6 +7,12 @@ description = "EasyScanner native core: OpenCV ChArUco pose + calibration, the p
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Expert mode (docs/workflow.md, P12): the debug build's free use of every
+# component. Without it the release build has no expert step. Tests always
+# have it: most of them drive the engine without the guided flow.
+expert = []
+
 [dependencies]
 scan-algo = { path = "../algo" }
 opencv = { version = "0.101.1", default-features = false, features = ["calib3d", "objdetect", "imgproc", "clang-runtime"] }

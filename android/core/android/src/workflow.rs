@@ -8,11 +8,14 @@
 //! the matrix: there the settings decide, except that the camera
 //! calibration's views are never mixed with a laser stripe or a shape view.
 
+/// Expert mode exists in this build: the debug build (`expert` feature)
+/// and the tests. The release build has no expert step (P12).
+pub const EXPERT_BUILT: bool = cfg!(any(test, feature = "expert"));
+
 /// The step on screen (`h::STEP` codes: Kotlin `Step` ordinal + 1).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Expert mode: the settings decide.
-    #[default]
+    /// Expert mode: the settings decide. Only where [`EXPERT_BUILT`].
     Expert,
     Board,
     Focus,
@@ -23,12 +26,20 @@ pub enum Step {
     Saved,
 }
 
+impl Default for Step {
+    /// Where the engine starts: expert mode where it is built (the app
+    /// switches to its step at once), else the guided flow's first step.
+    fn default() -> Step {
+        if EXPERT_BUILT { Step::Expert } else { Step::Board }
+    }
+}
+
 impl Step {
     /// The step named `name` (case-insensitive) as the app and the spec
-    /// write it.
+    /// write it; "expert" only where [`EXPERT_BUILT`].
     pub fn parse(name: &str) -> Option<Step> {
         Some(match name.to_ascii_lowercase().as_str() {
-            "expert" => Step::Expert,
+            "expert" if EXPERT_BUILT => Step::Expert,
             "board" => Step::Board,
             "focus" => Step::Focus,
             "calibrate" => Step::Calibrate,
@@ -193,6 +204,18 @@ impl Column {
         }
     }
 
+    /// The pose takes the corners of the whole markers as well as the
+    /// ChArUco corners (`T-5-pose-points`): where the laser is measured, an
+    /// object hides the corners around it. The camera calibration measures
+    /// ChArUco corners only.
+    pub fn pose_from_markers(self) -> bool {
+        use Column::*;
+        match self {
+            Expert { calibrating } => !calibrating,
+            col => matches!(col, LaserIdle | LaserCollecting | ScanPlace | ScanRunning | ScanPaused),
+        }
+    }
+
     /// Whether `row` may run (or draw) in this column: the matrix's cell.
     pub fn allows(self, row: Row) -> bool {
         use Column::*;
@@ -251,6 +274,23 @@ mod tests {
         });
         // h::RAN is an f32: the bits must stay exact
         assert!(all < 1 << 24);
+    }
+
+    #[test]
+    fn only_laser_and_scan_pose_from_marker_corners() {
+        let f = Flags::default();
+        for (step, markers) in [
+            (Step::Board, false),
+            (Step::Focus, false),
+            (Step::Calibrate, false),
+            (Step::Laser, true),
+            (Step::Scan, true),
+            (Step::Saved, false),
+        ] {
+            assert_eq!(Column::of(step, f).pose_from_markers(), markers, "{step:?}");
+        }
+        let collecting = Flags { calib_collecting: true, ..f };
+        assert!(!Column::of(Step::Expert, collecting).pose_from_markers());
     }
 
     #[test]

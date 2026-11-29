@@ -54,8 +54,6 @@ data class GuidedScreen(
     val endedReason: String? = null,
     /** The camera calibration's own account, when it stopped for a reason the user did not give. */
     val calibStopped: String?,
-    /** The board shape's fits disagree and it is being measured again. */
-    val shapeRechecking: Boolean = false,
     val result: SavedResult,
 )
 
@@ -73,7 +71,6 @@ interface GuidedActions {
     /** Back to autofocus; [confirm] when the calibrations of this session are lost by it. */
     fun unlockFocus(confirm: Boolean)
     fun calibration(cmd: Cmd)
-    fun measureShapeAgain()
     fun togglePlane()
     fun forcePlane()
     fun toggleScan()
@@ -206,7 +203,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val c = s.frame?.let { CalibrationStatus.of(it) }
         val title = ctx.getString(R.string.title_calibrate)
         val help = ctx.getString(R.string.help_calibrate)
-        val status = text.calibrationChecks(rd, s.motion)
+        val status = text.calibrationChecks(rd, s.motion, s.f(H.SURFACE_STATE).toInt() == FrameResult.Surface.APPROXIMATE)
         // collecting for a new calibration while the last one still holds ("Calibrate again"):
         // the collection's own progress, notices and buttons
         val collecting = c != null && c.state != Calib.IDLE && c.state != Calib.SAVED
@@ -229,7 +226,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             )
         }
         val again = PanelAction(ctx.getString(R.string.act_calibrate_again)) { actions.calibration(Cmd.CALIB_START) }
-        val remeasure = PanelAction(ctx.getString(R.string.act_measure_again)) { actions.measureShapeAgain() }
+        // the same square-on targets with the camera held fixed (T-3-remeasure)
+        val remeasure = PanelAction(ctx.getString(R.string.act_measure_again)) { actions.calibration(Cmd.CALIB_REMEASURE) }
         if (rd.done(Step.CALIBRATE)) {
             // opened again from the step list: everything holds; going on is the main way
             return PanelContent(
@@ -241,27 +239,29 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 overflow = listOf(again, remeasure),
             )
         }
-        // the camera is calibrated; the board shape, then the gyro, each with
-        // one thing to do and nothing to press: the progress tells how far it is
-        val moving = s.frame?.viewMoving == true
+        if (!rd.shapeMeasured) {
+            // a calibration without its shape (one adopted in expert mode, or a
+            // shape dropped): the board alone is measured, under the same guidance
+            return PanelContent(
+                title = title,
+                instruction = ctx.getString(R.string.instr_calibrate_shape),
+                help = help,
+                status = status,
+                primary = PanelAction(ctx.getString(R.string.act_measure_board), icon = R.drawable.ic_play_arrow) {
+                    actions.calibration(Cmd.CALIB_REMEASURE)
+                },
+                overflow = listOf(again),
+            )
+        }
+        // camera and shape hold; only the gyro is still fitting (it runs on
+        // its own while the phone turns, nothing to press)
         return PanelContent(
             title = title,
-            instruction = ctx.getString(if (rd.shapeMeasured) R.string.instr_calibrate_gyro else R.string.instr_calibrate_finish),
+            instruction = ctx.getString(R.string.instr_calibrate_gyro),
             help = help,
-            progress = if (rd.shapeMeasured) {
-                null
-            } else {
-                countProgress(s.f(H.SURFACE_VIEWS), s.f(H.SURFACE_VIEWS_MIN), R.string.shape_progress)
-                    ?: Progress(null, ctx.getString(R.string.shape_measuring))
-            },
             status = status,
-            notice = when {
-                !rd.shapeMeasured && s.shapeRechecking -> Notice(ctx.getString(R.string.shape_rechecking), Notice.Level.INFO)
-                !rd.shapeMeasured && moving -> Notice(ctx.getString(R.string.hold_still), Notice.Level.INFO)
-                else -> null
-            },
             primary = null,
-            overflow = listOf(again),
+            overflow = listOf(again, remeasure),
         )
     }
 

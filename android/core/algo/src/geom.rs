@@ -311,7 +311,14 @@ impl Intrinsics {
         (a - self.width / self.height).abs() < 0.005 * a
     }
 
-    /// These intrinsics re-expressed for a `w`×`h` frame.
+    /// Measured at the same frame size as `other`.
+    pub fn same_size(&self, other: &Intrinsics) -> bool {
+        (self.width - other.width).abs() < 0.5 && (self.height - other.height).abs() < 0.5
+    }
+
+    /// These intrinsics re-expressed for a `w`×`h` frame: a seed or a
+    /// guess only, never a calibration to measure with (docs/workflow.md,
+    /// 4.3).
     ///
     /// Camera2 scales every output stream of the same aspect ratio from the
     /// same sensor crop, so for a matching aspect the scaling is exact
@@ -340,10 +347,12 @@ impl Intrinsics {
     }
 
     /// The same camera model as `other` up to the rounding of a saved file:
-    /// what a laser plane fitted with `other` needs to still hold.
+    /// what a laser plane fitted with `other` needs to still hold. A model
+    /// holds only at the frame size it was measured at (docs/workflow.md,
+    /// 4.3): one scaled to another size is not the same.
     pub fn same_model(&self, other: &Intrinsics) -> bool {
-        let o = other.for_frame(self.width as u32, self.height as u32);
-        self.same_aspect(other.width as u32, other.height as u32)
+        let o = other;
+        self.same_size(o)
             && (self.fx - o.fx).abs() <= 0.002 * self.fx
             && (self.fy - o.fy).abs() <= 0.002 * self.fy
             && (self.cx - o.cx).abs() <= 0.002 * self.width
@@ -549,10 +558,12 @@ mod tests {
     }
 
     #[test]
-    fn same_model_across_sizes_not_across_calibrations() {
+    fn same_model_only_at_its_own_size() {
         let k = test_k();
-        assert!(k.same_model(&k.for_frame(640, 480)));
-        assert!(k.for_frame(640, 480).same_model(&k));
+        assert!(k.same_model(&k));
+        assert!(k.same_model(&Intrinsics { fx: k.fx * 1.0005, ..k }));
+        assert!(!k.same_model(&k.for_frame(640, 480)));
+        assert!(!k.for_frame(640, 480).same_model(&k));
         assert!(!k.same_model(&Intrinsics { fx: k.fx * 1.01, ..k }));
         assert!(!k.same_model(&Intrinsics { cx: 0.0, ..k }));
         assert!(!k.same_model(&Intrinsics { dist: [0.0; 5], ..k }));

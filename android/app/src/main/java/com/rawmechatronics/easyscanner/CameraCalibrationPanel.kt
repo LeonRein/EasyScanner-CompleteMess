@@ -119,6 +119,7 @@ class CameraCalibrationPanel(private val ctx: Context) {
             Calib.REJECT_FOCAL_UNCERTAIN -> R.string.camera_rejected_focal
             Calib.REJECT_SHAPE_UNCERTAIN -> R.string.camera_rejected_shape
             Calib.REJECT_SIZE_CHANGED -> R.string.camera_rejected_size
+            Calib.REJECT_GYRO_UNFITTED -> R.string.camera_rejected_gyro
             else -> R.string.camera_rejected_failed
         }
     )

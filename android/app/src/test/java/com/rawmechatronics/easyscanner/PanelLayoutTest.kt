@@ -155,14 +155,11 @@ abstract class PanelLayoutTest(
         ),
     )
 
+    // a calibration without its shape (adopted in expert mode): the board alone is measured
     @Test
-    fun calibrateFinishing() = check(
-        "calibrate-finishing",
-        screen(
-            Step.CALIBRATE, calibrating.copy(calibrated = true),
-            frame(*board, H.CALIB_STATE to Calib.SAVED.toFloat(), H.SURFACE_VIEWS to 7f, H.SURFACE_VIEWS_MIN to 12f),
-            State.GYRO_CALIBRATING,
-        ),
+    fun calibrateShapeOnly() = check(
+        "calibrate-shape-only",
+        screen(Step.CALIBRATE, calibrating.copy(calibrated = true), frame(*board, H.CALIB_STATE to Calib.SAVED.toFloat())),
     )
 
     // the calibration as the person sees it: a frame of the simulated camera
@@ -418,7 +415,6 @@ abstract class PanelLayoutTest(
         override fun keepFocusLock() {}
         override fun unlockFocus(confirm: Boolean) {}
         override fun calibration(cmd: Cmd) {}
-        override fun measureShapeAgain() {}
         override fun togglePlane() {}
         override fun forcePlane() {}
         override fun toggleScan() {}

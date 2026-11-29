@@ -206,7 +206,8 @@ pub mod calib_target {
 
 /// Values of `h::LASER_STATE`.
 pub mod laser_state {
-    /// stripe detection is switched off in the settings
+    /// stripe detection does not run: this step has no laser detector
+    /// (docs/workflow.md, section 9), or expert mode switched it off
     pub const OFF: f64 = 0.0;
     /// on, but no stripe in this frame
     pub const NONE: f64 = 1.0;

@@ -443,7 +443,8 @@ mod tests {
         let plane = SavedPlane { n: [0.0, 0.8, -0.6], d: -120.0, k: Some(k) };
         save_plane(&dir, "0", &plane, 0.4, 900).unwrap();
         let back = load_plane(&dir, "0").unwrap();
-        assert!(back.fits(&k) && back.fits(&k.for_frame(1440, 1080)));
+        assert!(back.fits(&k));
+        assert!(!back.fits(&k.for_frame(1440, 1080)), "a plane holds only at the size it was fitted at");
         assert!(!back.fits(&Intrinsics { cx: 0.0, ..k }), "a re-calibrated camera makes the plane stale");
         assert!(load_plane(&dir, "1").is_none());
         // the desktop prototype's file has no model: present, but not usable
