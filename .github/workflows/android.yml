@@ -210,10 +210,10 @@ jobs:
           FULL: ${{ needs.tier.outputs.full }}
         run: |
           if [ "$FULL" = true ]; then
-            cargo test --locked -p easyscanner-core --features field-tape e2e_tests::
+            cargo test --locked -p easyscanner-core --features recording,field-tape e2e_tests::
           else
-            # with the field tape: the replay of the field corpus
-            cargo test --locked -p easyscanner-core --features field-tape e2e_tests:: -- \
+            # the debug build's core, with the field tape: the replay of the field corpus
+            cargo test --locked -p easyscanner-core --features recording,field-tape e2e_tests:: -- \
               --skip ::full:: --skip e2e_tests::workflow:: --skip e2e_tests::guided_calibration::
           fi
       # report-only: expected failures, red only when one passes (a fixed

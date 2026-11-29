@@ -62,6 +62,13 @@ fn reported(frames: &[Vec<f32>], bit: usize) -> Activity {
 /// (`h::RAN`) and the component's effects must both match the cell.
 fn check_cell(component: Component, bit: usize, column: &Column, expect: &Expect, w: &Window) -> Result<(), String> {
     let id = component.id();
+    // the release build has no recordings (P12): both rows are OFF in every column
+    let release_off = Expect::Off;
+    let expect = if matches!(component, Component::Recording | Component::CalibRecording) && !cfg!(feature = "recording") {
+        &release_off
+    } else {
+        expect
+    };
     let want = match expect {
         Expect::On | Expect::Drawn => Activity::Active,
         Expect::Off | Expect::Hidden => Activity::Inactive,

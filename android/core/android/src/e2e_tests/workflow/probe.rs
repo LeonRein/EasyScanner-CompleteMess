@@ -15,6 +15,9 @@ use std::time::SystemTime;
 use crate::calib::CalibState;
 use crate::frame_out::{h, laser_state, layer, photo_state};
 
+/// The scan session's recording (docs/workflow.md, section 9, `recording`).
+const RECORDING_FILE: &str = "recording.jsonl";
+
 /// A core row of the matrix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Component {
@@ -163,7 +166,7 @@ impl Component {
             Component::PlaneCheck => any(&|o| o[h::PLANE_CHECK_MM].is_finite()),
             Component::CloudAccumulate => Evidence::Effects(grew(&w.frames, h::CLOUD_POINTS)),
             Component::PhotoSession => any(&|o| f64::from(o[h::PHOTO_STATE]) != photo_state::OFF),
-            Component::Recording => wrote(&|p| p.file_name().is_some_and(|n| n == scan_algo::recording::session::FILE_NAME)),
+            Component::Recording => wrote(&|p| p.file_name().is_some_and(|n| n == RECORDING_FILE)),
             Component::Checkpoint => wrote(&|p| p.file_name().is_some_and(|n| n == "laser.ply")),
             Component::Overlay(ov) => any(&|o| has_layer(o, ov)),
         }

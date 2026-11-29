@@ -272,6 +272,7 @@ fn a_stand_in_shape_is_verified_while_scanning_beside_the_object() {
 }
 
 // spec: T-5-disk-full
+#[cfg(feature = "recording")]
 #[test]
 fn a_recording_that_cannot_be_written_stops_and_the_scan_goes_on() {
     let mut rig = Rig::after_earlier_session("recording_full", SCENE);
