@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use scan_algo::board_surface::BoardSurface;
 use scan_algo::calib_guide::{Target, Tilt, target_pose};
-use scan_algo::config;
+use scan_algo::config::{self, BoardSpec};
 use scan_algo::geom::{Intrinsics, M3, Pose, V3, add, mat_mul, mat_vec, normalize, rodrigues, rotation_vector, scale, slerp, transpose};
 use scan_algo::imu::GyroSample;
 use scan_algo::surface_monitor::MeasuredSurface;
@@ -34,14 +34,22 @@ const MOVE_S: f64 = 0.8;
 /// The phone's gyro: how its axes sit against the camera's (a phone's IMU
 /// is turned against the camera), its clock's lead on the camera's, its
 /// residual bias, and its rate.
-const GYRO_FROM_CAM: M3 = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
-const GYRO_OFFSET_NS: i64 = 6_400_000;
+pub(crate) const GYRO_FROM_CAM: M3 = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+pub(crate) const GYRO_OFFSET_NS: i64 = 6_400_000;
 const GYRO_BIAS_DEG_S: V3 = [0.1, -0.1, 0.1];
 const GYRO_HZ: f64 = 200.0;
 
 /// A printed A2 sheet lying on a table: 1.5 mm of sag and a little twist.
 pub(crate) fn printed_a2() -> BoardSurface {
     BoardSurface::for_board(A2.width_mm(), A2.height_mm(), 3).with_coeffs(vec![-1.2, 0.4, -1.0, 0.0, 0.1, 0.0, -0.08]).unwrap()
+}
+
+/// The same sheet laid down again straight from its tube: it now bowls up,
+/// its edges about 7 mm above its middle. It differs from [`printed_a2`] by
+/// about 5 mm over the board and 1.5 mm in its middle, where a scan beside a
+/// centred object looks.
+pub(crate) fn printed_a2_laid_anew() -> BoardSurface {
+    BoardSurface::for_board(A2.width_mm(), A2.height_mm(), 3).with_coeffs(vec![6.0, 0.4, 8.0, 0.0, 0.1, 0.0, -0.08]).unwrap()
 }
 
 /// The scanner's laser, 60 mm beside the camera, its plane turned in so the
@@ -140,23 +148,29 @@ impl Rig {
     /// A fresh engine (as at an app start) in `./e2e_workflow_{name}`, in
     /// front of `scene`.
     pub(crate) fn new(name: &str, scene: Scene) -> Rig {
-        Rig::start(name, scene, false)
+        Rig::start(name, scene, A2, false)
+    }
+
+    /// As [`Rig::new`], over another board printed on the A2 sheet.
+    pub(crate) fn with_board(name: &str, scene: Scene, board: BoardSpec) -> Rig {
+        assert!(board.width_mm() <= A2.width_mm() && board.height_mm() <= A2.height_mm(), "the bench's holds are laid out on an A2 sheet");
+        Rig::start(name, scene, board, false)
     }
 
     /// As [`Rig::new`], with the board's shape saved by an earlier session:
     /// the steps after CALIBRATE start from it, as they do when CALIBRATE
     /// measured it (docs/workflow.md 4.4, Entry).
     pub(crate) fn after_earlier_session(name: &str, scene: Scene) -> Rig {
-        Rig::start(name, scene, true)
+        Rig::start(name, scene, A2, true)
     }
 
-    fn start(name: &str, scene: Scene, shape_known: bool) -> Rig {
+    fn start(name: &str, scene: Scene, board: BoardSpec, shape_known: bool) -> Rig {
         let dir = PathBuf::from(format!("./e2e_workflow_{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         if shape_known {
             let measured = MeasuredSurface { surface: printed_a2(), rms_px: 0.3, flat_rms_px: 1.2, height_sigma_mm: 0.1, covered_mm: None };
-            config::save_surface(&dir, &A2, &measured).unwrap();
+            config::save_surface(&dir, &board, &measured).unwrap();
         }
         let mut engine = Engine::new(dir.clone()).unwrap();
         let k = phone_k();
@@ -164,15 +178,15 @@ impl Rig {
         let guess = Intrinsics { fx: k.fx * 1.04, fy: k.fy * 1.04, cx: k.width / 2.0, cy: k.height / 2.0, dist: [0.0; 5], ..k };
         let settings = format!(
             r#","board":{{"squares_x":{},"squares_y":{},"square_mm":{},"marker_mm":{},"dict":{}}},"sessions_root":{:?}"#,
-            A2.squares_x,
-            A2.squares_y,
-            A2.square_mm,
-            A2.marker_mm,
-            A2.dict,
+            board.squares_x,
+            board.squares_y,
+            board.square_mm,
+            board.marker_mm,
+            board.dict,
             dir.join("sessions")
         );
         configure(&mut engine, guess, &settings);
-        let mut camera = PhoneCamera::new(A2, k, Lens::PHONE_20CM, 0.016, Light::ROOM, printed_a2());
+        let mut camera = PhoneCamera::new(board, k, Lens::PHONE_20CM, 0.016, Light::ROOM, printed_a2());
         if scene.laser {
             camera = camera.with_laser(mounted_laser());
         }
