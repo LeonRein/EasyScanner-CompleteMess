@@ -1,0 +1,181 @@
+name: User journey
+
+# The guided flow as a person goes through it, before any APK reaches a
+# tester: the real scanner screen (Robolectric) with the real core (built
+# for the host with the `sim` feature), a simulated phone camera with depth
+# of field, motion blur and a rolling shutter, and a simulated person who
+# follows what the screen shows and taps its buttons
+# (app/src/test/.../journey). It reports what a user would notice (overlay
+# lines off the board, counters running backwards, flickering text, a step
+# that gets nowhere, the laser detector while calibrating) and keeps a
+# picture of every moment, a video and a timeline per journey. Findings
+# do not fail the job (each failed run mails the owner): they are the
+# verdict in the report and the job summary, which the release gate reads.
+
+# Each journey takes up to about 90 minutes on its own runner, so it runs as the release gate, not on every
+# push: nightly, by hand, and on a pull request that carries the label
+# "journey" (an APK candidate).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  LIBCLANG_WHEEL: "18.1.1"
+  OPENCV_VERSION: "4.12.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  journey:
+    name: User journey ${{ matrix.journey }} (simulated person, real screen and core)
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'journey')
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    # one runner per journey: a journey that fails takes its whole time limit
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - journey: careful
+            test: aCarefulPerson
+          - journey: shaky-dim
+            test: aShakyPerson
+          - journey: close-up
+            test: aPersonWhoLockedTheFocusCloseUp
+          - journey: wandering
+            test: aWanderingPerson
+    env:
+      OPENCV_PREFIX: ${{ github.workspace }}/../opencv-install
+    steps:
+      - uses: actions/checkout@v7
+
+      # the same host OpenCV as the engine tests (android.yml), from their cache;
+      # saved here too when built, so the journeys of one pull request share it
+      - name: Restore the OpenCV build
+        id: opencv-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.OPENCV_PREFIX }}
+          key: opencv-${{ env.OPENCV_VERSION }}-core-imgproc-calib3d-objdetect-v1
+
+      - name: Build OpenCV
+        if: steps.opencv-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -o pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ninja-build > /dev/null
+          curl -sSfL "https://github.com/opencv/opencv/archive/refs/tags/$OPENCV_VERSION.tar.gz" | tar xz
+          cmake -S "opencv-$OPENCV_VERSION" -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$OPENCV_PREFIX" \
+            -DBUILD_LIST=core,imgproc,calib3d,features2d,flann,objdetect \
+            -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_opencv_apps=OFF \
+            -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_OPENCL=OFF -DWITH_ADE=OFF -DWITH_PROTOBUF=OFF \
+            -DWITH_FFMPEG=OFF -DWITH_GTK=OFF -DBUILD_JAVA=OFF -DBUILD_opencv_python3=OFF | tail -n 20
+          cmake --build build --target install | tail -n 60
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: libclang and the opencv crate's paths
+        run: |
+          python3 -m pip install --quiet "libclang==$LIBCLANG_WHEEL"
+          dir=$(python3 -c 'import clang, os; print(os.path.join(os.path.dirname(clang.__file__), "native"))')
+          {
+            echo "LIBCLANG_PATH=$dir"
+            echo "OPENCV_LINK_LIBS=opencv_core,opencv_imgproc,opencv_calib3d,opencv_features2d,opencv_flann,opencv_objdetect"
+            echo "OPENCV_LINK_PATHS=$OPENCV_PREFIX/lib"
+            echo "OPENCV_INCLUDE_PATHS=$OPENCV_PREFIX/include/opencv4"
+            echo "LD_LIBRARY_PATH=$OPENCV_PREFIX/lib"
+          } >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/core
+          key: journey-opencv-${{ env.OPENCV_VERSION }}
+
+      # the debug app's core features (the journey runs the debug build), plus the simulation
+      - name: The core with the simulation, for the host
+        working-directory: android/core
+        run: |
+          debug=$(sed -n 's/^ *"debug" to listOf(\(.*\)),.*/\1/p' ../app/build.gradle.kts | tr -d '" ')
+          echo "debug features: $debug"
+          cargo build --locked -p easyscanner-core --features "sim,$debug" --release
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK packages
+        run: |
+          # the versions the app's build pins
+          gradle=android/app/build.gradle.kts
+          platform=$(sed -n 's/^ *compileSdk = \([0-9]*\).*/\1/p' "$gradle")
+          tools=$(sed -n 's/^ *buildToolsVersion = "\([^"]*\)".*/\1/p' "$gradle")
+          echo "platform android-$platform, build-tools $tools"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;android-$platform" "build-tools;$tools" > /dev/null
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      # no ABIs: the unit tests need no Android build of the core
+      - name: Journeys
+        working-directory: android
+        run: |
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests "*UserJourneyTest.${{ matrix.test }}*" \
+            -Peasyscanner.journeyLib="$GITHUB_WORKSPACE/android/core/target/release" \
+            -Peasyscanner.abis=
+
+      - name: Videos
+        if: always()
+        working-directory: android/app/build/journey
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg > /dev/null
+          for d in */; do
+            d=${d%/}
+            [ -d "$d/frames" ] || continue
+            ffmpeg -loglevel error -y -framerate 5 -pattern_type glob -i "$d/frames/*.jpg" \
+              -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -pix_fmt yuv420p "$d/journey.mp4"
+          done
+
+      - name: Journey records
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: user-journey-${{ matrix.journey }}
+          path: android/app/build/journey/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      # the reports and the moments' pictures, small, as text in the log: for
+      # reviewers whose network reaches the GitHub API but not the artifacts
+      - name: Print the reports
+        if: always()
+        working-directory: android/app/build/journey
+        run: |
+          for d in */; do
+            echo "===== ${d%/} ====="
+            cat "$d/report.md" 2>/dev/null || echo "(no report)"
+            cat "$d/report.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          done
+          echo "-----BEGIN JOURNEY MOMENTS (tar.gz, base64)-----"
+          mkdir -p ../journey-small
+          for f in */moments/*.png; do
+            mkdir -p "../journey-small/$(dirname "$f")"
+            ffmpeg -loglevel error -y -i "$f" -vf scale=410:-1 -q:v 6 "../journey-small/${f%.png}.jpg"
+          done
+          cp --parents */findings.json */timeline.jsonl ../journey-small/ 2>/dev/null || true
+          tar czf - -C ../journey-small . | base64 -w 120
+          echo "-----END JOURNEY MOMENTS-----"

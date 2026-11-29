@@ -29,6 +29,11 @@ use super::{Renderer, Yuv};
 /// The A2 preset the app offers, as Leon printed it.
 pub(super) const A2: BoardSpec = BoardSpec { squares_x: 8, squares_y: 10, square_mm: 45.0, marker_mm: 33.3, dict: 5 };
 
+/// A printed A2 sheet lying on a table: 1.5 mm of sag and a little twist.
+pub(super) fn printed_a2() -> BoardSurface {
+    BoardSurface::for_board(A2.width_mm(), A2.height_mm(), 3).with_coeffs(vec![-1.2, 0.4, -1.0, 0.0, 0.1, 0.0, -0.08]).unwrap()
+}
+
 /// A phone's main camera at the 1280×960 analysis size: ~68° across, with
 /// the mild barrel distortion of a phone lens left after the ISP, including
 /// a sixth-order term and a slightly decentred lens, which the app's model

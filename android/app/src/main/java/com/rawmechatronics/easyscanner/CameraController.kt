@@ -22,6 +22,7 @@ import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
+import android.view.TextureView
 import java.util.concurrent.Executor
 import kotlin.math.PI
 import kotlin.math.abs
@@ -257,29 +258,18 @@ class Still(val jpeg: ByteArray, val timestampNs: Long, val width: Int, val heig
  */
 class CameraController(
     private val mgr: CameraManager,
-    private val imageHandler: Handler,
-    private val imageListener: ImageReader.OnImageAvailableListener,
-    private val onError: (String) -> Unit,
-    /** The camera could not stream this analysis size (called on the camera thread). */
-    private val onSizeFailed: (Size) -> Unit,
-    /** A still arrived (called on the still thread). */
-    private val onStill: (Still) -> Unit,
-    /**
-     * A still could not be taken (camera thread); `fatal` = no still stream
-     * can be had at all, so asking again is pointless.
-     */
-    private val onStillFailed: (msg: String, fatal: Boolean) -> Unit,
-    /**
-     * The open camera was taken away (another app, split screen, a policy;
-     * camera thread). It is closed; opening it again is up to the caller.
-     */
-    private val onDisconnected: () -> Unit,
-    /**
-     * Whether the lens is still on its way to the locked value changed
-     * (camera thread); see [lensSettled].
-     */
-    private val onLensMoving: (Boolean) -> Unit = {},
-) : RowTimingSource, LumaSink {
+    /** The viewfinder the preview stream is shown in. */
+    private val viewfinder: TextureView,
+    callbacks: CameraSource.Callbacks,
+) : CameraSource {
+    private val imageHandler: Handler = callbacks.frames.handler
+    private val imageListener: ImageReader.OnImageAvailableListener = callbacks.frames
+    private val onError = callbacks.onError
+    private val onSizeFailed = callbacks.onSizeFailed
+    private val onStill = callbacks.onStill
+    private val onStillFailed = callbacks.onStillFailed
+    private val onDisconnected = callbacks.onDisconnected
+    private val onLensMoving = callbacks.onLensMoving
     private val thread = HandlerThread("es-camera").apply { start() }
     private val handler = Handler(thread.looper)
     private val stillThread = HandlerThread("es-still").apply { start() }
@@ -305,19 +295,25 @@ class CameraController(
     private var settings: AppSettings? = null
     private var analysisSize: Size? = null
 
-    /** Lens focus of the last frame (diopters), for locking it where autofocus settled. */
-    @Volatile var focusDiopters: Float? = null
+    @Volatile override var focusDiopters: Float? = null
         private set
-    /** Autofocus had settled (or the focus is manual) at [focusDiopters]. */
-    @Volatile var focusSettled = false
+    @Volatile override var focusSettled = false
         private set
+    @Volatile override var heldDiopters: Float? = null
+        private set
+
+    override val previewReady get() = viewfinder.isAvailable
+
+    override fun backCameraIds() = CameraInfo.backCameraIds(mgr)
+
+    override fun describe(id: String, targetFps: Int, maxLongSide: Int) = CameraInfo.query(mgr, id, targetFps, maxLongSide)
 
     /**
      * The lens is held and reports `LENS_STATE` stationary within
      * [LOCK_TOLERANCE_D] of the held value (docs/workflow.md, `T-2-settled`):
      * only then does it count as locked. True while it runs on autofocus.
      */
-    @Volatile var lensSettled = true
+    @Volatile override var lensSettled = true
         private set
     private var reportedMoving: Boolean? = null
 
@@ -334,13 +330,6 @@ class CameraController(
     @Volatile override var wantsLuma = false
         private set
 
-    /**
-     * The lens position the last frame's request held the lens at (diopters),
-     * null while it ran on autofocus: what the camera really does, whatever
-     * the settings say.
-     */
-    @Volatile var heldDiopters: Float? = null
-        private set
 
     /** Row timing of the recent frames by sensor timestamp, newest last. */
     private val recentTiming = object : LinkedHashMap<Long, RowTiming>() {
@@ -369,8 +358,13 @@ class CameraController(
         }
     }
 
+    override fun open(info: CameraInfo, analysis: Size, settings: AppSettings) {
+        val texture = checkNotNull(viewfinder.surfaceTexture) { "the viewfinder is not ready" }
+        handler.post { openNow(info, texture, analysis, settings) }
+    }
+
     @SuppressLint("MissingPermission") // the activity checks CAMERA before opening
-    fun open(info: CameraInfo, texture: SurfaceTexture, analysis: Size, settings: AppSettings) = handler.post {
+    private fun openNow(info: CameraInfo, texture: SurfaceTexture, analysis: Size, settings: AppSettings) {
         closeNow()
         val gen = generation
         this.info = info
@@ -417,17 +411,21 @@ class CameraController(
      * Expose by [plan] from now on (the step's row of the matrix), with the
      * settings' auto exposure compensation.
      */
-    fun setExposurePlan(plan: ExposurePlan) = handler.post {
-        exposurePlan = plan
-        val control = exposure ?: return@post
-        if (control.setPlan(plan, settings?.exposureComp ?: 0)) session?.let { repeat(it) }
-        wantsLuma = control.needsLuma
+    override fun setExposurePlan(plan: ExposurePlan) {
+        handler.post {
+            exposurePlan = plan
+            val control = exposure ?: return@post
+            if (control.setPlan(plan, settings?.exposureComp ?: 0)) session?.let { repeat(it) }
+            wantsLuma = control.needsLuma
+        }
     }
 
     /** A new step under the same held plan: meter once more, then hold again. */
-    fun meterExposureAgain() = handler.post {
-        if (exposure?.meterAgain() == true) session?.let { repeat(it) }
-        wantsLuma = exposure?.needsLuma == true
+    override fun meterExposureAgain() {
+        handler.post {
+            if (exposure?.meterAgain() == true) session?.let { repeat(it) }
+            wantsLuma = exposure?.needsLuma == true
+        }
     }
 
     /**
@@ -450,16 +448,22 @@ class CameraController(
      * the exposure one step. [done] gets false on the camera thread when it
      * is at its limit already.
      */
-    fun raiseForDarkBoard(done: (Boolean) -> Unit = {}) = handler.post {
-        val raised = exposure?.raiseForDarkBoard() == true
-        if (raised) session?.let { repeat(it) }
-        wantsLuma = exposure?.needsLuma == true
-        done(raised)
+    override fun raiseForDarkBoard(done: (Boolean) -> Unit) {
+        handler.post {
+            val raised = exposure?.raiseForDarkBoard() == true
+            if (raised) session?.let { repeat(it) }
+            wantsLuma = exposure?.needsLuma == true
+            done(raised)
+        }
     }
 
     /** Switch the analysis stream to [size] (rebuilds the session). */
-    fun setAnalysisSize(size: Size) = handler.post {
-        if (size == analysisSize) return@post
+    override fun setAnalysisSize(size: Size) {
+        handler.post { switchAnalysisSize(size) }
+    }
+
+    private fun switchAnalysisSize(size: Size) {
+        if (size == analysisSize) return
         analysisSize = size
         startSession()
     }
@@ -469,15 +473,20 @@ class CameraController(
      * analysis stream (largest first), or none for an empty list. Rebuilds
      * the session.
      */
-    fun setStills(sizes: List<Size>) = handler.post {
-        if (sizes == stillSizes) return@post
+    override fun setStills(sizes: List<Size>) {
+        handler.post { switchStills(sizes) }
+    }
+
+    private fun switchStills(sizes: List<Size>) {
+        if (sizes == stillSizes) return
         stillSizes = sizes
         stillWanted = false
         startSession()
     }
 
-    /** Take one still with the current focus and exposure. */
-    fun captureStill() = handler.post { takeStill() }
+    override fun captureStill() {
+        handler.post { takeStill() }
+    }
 
     private fun takeStill() {
         if (stillSizes.isEmpty()) {
@@ -512,15 +521,19 @@ class CameraController(
     }
 
     /** New focus / fps / exposure compensation settings on the running session. */
-    fun applySettings(s: AppSettings) = handler.post {
-        settings = s
-        exposure?.setPlan(exposurePlan, s.exposureComp)
-        session?.let { repeat(it) }
+    override fun applySettings(s: AppSettings) {
+        handler.post {
+            settings = s
+            exposure?.setPlan(exposurePlan, s.exposureComp)
+            session?.let { repeat(it) }
+        }
     }
 
-    fun close() = handler.post { closeNow() }
+    override fun close() {
+        handler.post { closeNow() }
+    }
 
-    fun quit() {
+    override fun quit() {
         close()
         thread.quitSafely()
         stillThread.quitSafely()

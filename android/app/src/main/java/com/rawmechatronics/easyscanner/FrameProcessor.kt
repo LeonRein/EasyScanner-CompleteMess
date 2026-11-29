@@ -9,6 +9,22 @@ import android.util.Log
 import java.nio.ByteBuffer
 
 /**
+ * One analysis frame's YUV_420_888 planes as the camera delivers them
+ * ([timestampNs]: its sensor timestamp).
+ */
+class CameraFrame(
+    val y: ByteBuffer,
+    val yStride: Int,
+    val u: ByteBuffer,
+    val v: ByteBuffer,
+    val uvStride: Int,
+    val uvPixelStride: Int,
+    val width: Int,
+    val height: Int,
+    val timestampNs: Long,
+)
+
+/**
  * The processing thread. Owns the native engine handle; camera frames,
  * configuration and commands all run here, in order, so the engine needs no
  * locks. Results go to the UI through a [TripleBuffer]: the camera never
@@ -112,13 +128,31 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
             null // reader closed by a resolution switch
         } ?: return
         try {
-            if (handle == 0L) return
             val p = img.planes
-            if (img.width != loggedW || img.height != loggedH) {
-                loggedW = img.width
-                loggedH = img.height
-                Log.i(TAG, "frames ${img.width}x${img.height}: y stride ${p[0].rowStride}, " +
-                    "uv stride ${p[1].rowStride} pixel stride ${p[1].pixelStride}")
+            process(
+                CameraFrame(
+                    p[0].buffer, p[0].rowStride, p[1].buffer, p[2].buffer, p[1].rowStride, p[1].pixelStride,
+                    img.width, img.height, img.timestamp,
+                ),
+            )
+        } finally {
+            img.close()
+        }
+    }
+
+    /**
+     * Run one analysis frame through the core and publish its result (on
+     * the processing thread). The frame's buffers are read during the call
+     * only. Returns the published result, which stays as it is until the
+     * next call, or null when there is none.
+     */
+    fun process(f: CameraFrame): FrameResult? {
+        if (handle == 0L) return null
+        return try {
+            if (f.width != loggedW || f.height != loggedH) {
+                loggedW = f.width
+                loggedH = f.height
+                Log.i(TAG, "frames ${f.width}x${f.height}: y stride ${f.yStride}, uv stride ${f.uvStride} pixel stride ${f.uvPixelStride}")
             }
             gyro?.let { g ->
                 g.drain(gyroBatch)
@@ -126,15 +160,15 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
                     NativeLib.nativePushGyro(handle, gyroBatch.timestampsNs, gyroBatch.rates, gyroBatch.count)
                 }
             }
-            luma?.takeIf { it.wantsLuma }?.onFrameLuma(img.timestamp, meanLuma(p[0].buffer, p[0].rowStride, img.width, img.height))
-            val rows = timing?.rowTiming(img.timestamp) ?: RowTiming.UNKNOWN
+            luma?.takeIf { it.wantsLuma }?.onFrameLuma(f.timestampNs, meanLuma(f.y, f.yStride, f.width, f.height))
+            val rows = timing?.rowTiming(f.timestampNs) ?: RowTiming.UNKNOWN
             val out = results.writeBuffer()
             val t0 = System.nanoTime()
             var n = NativeLib.nativeProcess(
                 handle,
-                p[0].buffer, p[0].rowStride,
-                p[1].buffer, p[2].buffer, p[1].rowStride, p[1].pixelStride,
-                img.width, img.height, img.timestamp, rows.readoutNs, rows.exposureNs, out.data,
+                f.y, f.yStride,
+                f.u, f.v, f.uvStride, f.uvPixelStride,
+                f.width, f.height, f.timestampNs, rows.readoutNs, rows.exposureNs, out.data,
             )
             out.procMs = (System.nanoTime() - t0) / 1e6
             if (n < 0) {
@@ -143,19 +177,19 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
                 n = 0
             }
             out.length = n
-            out.timestampNs = img.timestamp
+            out.timestampNs = f.timestampNs
             out.generation = appliedGeneration
-            if (n == 0) return
+            if (n == 0) return null
             val ev = out.events()
             results.publish()
             if (ev and FrameResult.Ev.PHOTO_DUE != 0) listener.onPhotoDue()
             listener.onResult(out)
             if (ev and FrameResult.Ev.MESSAGES != 0) pullMessages()
+            out
         } catch (e: RuntimeException) {
             Log.e(TAG, "frame failed", e)
             report(e.message ?: "frame failed")
-        } finally {
-            img.close()
+            null
         }
     }
 

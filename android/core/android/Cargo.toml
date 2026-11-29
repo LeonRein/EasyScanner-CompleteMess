@@ -12,6 +12,9 @@ crate-type = ["cdylib", "rlib"]
 # component. Without it the release build has no expert step. Tests always
 # have it: most of them drive the engine without the guided flow.
 expert = []
+# The simulated phone camera and person of the e2e tests as a JNI library,
+# for the app's user-journey harness on the host (never in the APK).
+sim = []
 # The development recordings (calibration.jsonl with its frames,
 # recording.jsonl): only the debug app build enables it.
 recording = ["scan-algo/recording", "dep:png"]

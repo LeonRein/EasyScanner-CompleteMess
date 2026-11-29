@@ -335,6 +335,32 @@ fx within 0.01 % (rms 0.13 px, ~2 s); the laser plane comes back within
 surfaces as an `Err` (the opencv wrapper shares `libc++_shared` with
 `libopencv_java4.so`).
 
+### User journey (release gate)
+
+Before an APK goes to a tester, the guided flow is walked through as a
+person does it: the real scanner screen runs under Robolectric with the real
+core (built for the host with the `sim` feature), the e2e tests' phone
+camera renders the frames, and a simulated person moves the phone by what
+the screen shows and taps its buttons (`app/src/test/.../journey`). It
+reports what a user would notice: board overlay off the board, counters
+running backwards, flickering text, a step that gets nowhere, the laser
+detector while calibrating. No device or emulator is needed. With a host
+OpenCV 4.7+ (the system's, found through pkg-config, e.g. Arch's `opencv`;
+or one built by `tools/build-host-opencv.sh <prefix>` and passed as
+`OPENCV_PREFIX=<prefix>`, where the system's is older, as on Ubuntu), on any
+checked-out branch:
+
+```
+android/tools/user-journey.sh                          # both journeys, ~20 min each
+android/tools/user-journey.sh --only careful --strict  # fail on a blocking finding
+```
+
+Results land in `app/build/journey/<journey>/`: `report.md` (findings and
+taps), `findings.json`, `timeline.jsonl` (screen text and core header per
+frame), `moments/` (a picture at every change and finding), `frames/` and
+`journey.mp4`. CI runs it as "User journey" nightly, by hand, and on pull
+requests labelled `journey`.
+
 `easyscanner.abis` in `gradle.properties` selects the ABIs (default
 `arm64-v8a`; add `x86_64` for the emulator).
 
