@@ -221,7 +221,8 @@ impl Default for Config {
             plane_views: 12,
             max_cloud_points: 6_000_000,
             export_clean: CleanCfg::default(),
-            record_sessions: true,
+            // a development aid, off unless asked for (docs/workflow.md, P12)
+            record_sessions: false,
             recording_max_mb: 2048,
             sessions_root: None,
         }

@@ -416,7 +416,7 @@ abstract class PanelLayoutTest(
         override fun chooseBoard() {}
         override fun lockFocus(diopters: Float) {}
         override fun keepFocusLock() {}
-        override fun unlockFocus(confirm: Boolean) {}
+        override fun unlockFocus() {}
         override fun calibration(cmd: Cmd) {}
         override fun measureShapeAgain() {}
         override fun togglePlane() {}

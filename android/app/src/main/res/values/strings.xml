@@ -288,4 +288,32 @@
     <string name="check_laser">Laser</string>
     <string name="check_motion">Motion</string>
     <string name="instr_scan_paused">Paused. Tap Resume to scan on, or Finish to save the scan.</string>
+
+    <!-- what a change of board or focus drops (docs/workflow.md, P10) -->
+    <plurals name="lost_views">
+        <item quantity="one">%d calibration view</item>
+        <item quantity="other">%d calibration views</item>
+    </plurals>
+    <string name="lost_calibration">the camera calibration</string>
+    <plurals name="lost_lines">
+        <item quantity="one">%d laser line</item>
+        <item quantity="other">%d laser lines</item>
+    </plurals>
+    <string name="lost_plane">the laser plane</string>
+    <string name="lost_scan">the open scan (its points are saved)</string>
+    <string name="lost_list_last">%1$s and %2$s</string>
+    <string name="confirm_board_title">Use another board?</string>
+    <string name="confirm_board_body">This drops what was measured with the current board: %1$s.</string>
+    <string name="act_board_switch">Use this board</string>
+    <string name="confirm_focus_lock_title">Lock the focus here?</string>
+    <string name="confirm_focus_lock_body">The measurements hold only at the old focus. This drops %1$s.</string>
+    <string name="confirm_focus_auto_title">Back to autofocus?</string>
+    <string name="confirm_focus_auto_body">The measurements hold only at the locked focus. This drops %1$s.</string>
+    <string name="dropped_board">The board changed in Settings: %1$s dropped.</string>
+    <string name="dropped_focus">The focus changed in Settings: %1$s dropped.</string>
+    <string name="dropped_camera">The camera changed in Settings: %1$s dropped.</string>
+    <string name="focus_locking">Locking…</string>
+    <string name="stall_more_light">More light, please: the board is too dark to find</string>
+    <string name="copy_wait">Copying… the app closes once the scan is in Download.</string>
+    <string name="restarted_note">The app was restarted. Board, focus and calibration are measured again.</string>
 </resources>

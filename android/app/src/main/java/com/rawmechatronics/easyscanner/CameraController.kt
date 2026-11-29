@@ -56,6 +56,14 @@ interface RowTimingSource {
     fun rowTiming(timestampNs: Long): RowTiming
 }
 
+/** Something that wants the analysis frames' mean brightness, while [wantsLuma]. */
+interface LumaSink {
+    val wantsLuma: Boolean
+
+    /** The mean luma (0–255) of the frame with this sensor timestamp (processing thread). */
+    fun onFrameLuma(timestampNs: Long, luma: Float)
+}
+
 /** What the app needs to know about one back camera. */
 data class CameraInfo(
     val id: String,
@@ -266,7 +274,12 @@ class CameraController(
      * camera thread). It is closed; opening it again is up to the caller.
      */
     private val onDisconnected: () -> Unit,
-) : RowTimingSource {
+    /**
+     * Whether the lens is still on its way to the locked value changed
+     * (camera thread); see [lensSettled].
+     */
+    private val onLensMoving: (Boolean) -> Unit = {},
+) : RowTimingSource, LumaSink {
     private val thread = HandlerThread("es-camera").apply { start() }
     private val handler = Handler(thread.looper)
     private val stillThread = HandlerThread("es-still").apply { start() }
@@ -300,6 +313,28 @@ class CameraController(
         private set
 
     /**
+     * The lens is held and reports `LENS_STATE` stationary within
+     * [LOCK_TOLERANCE_D] of the held value (docs/workflow.md, `T-2-settled`):
+     * only then does it count as locked. True while it runs on autofocus.
+     */
+    @Volatile var lensSettled = true
+        private set
+    private var reportedMoving: Boolean? = null
+
+    /** Turns the step's exposure plan into requests; made for each opened camera (camera thread). */
+    private var exposure: ExposureControl? = null
+    private var exposurePlan: ExposurePlan = ExposurePlan.Auto
+
+    /** How the recent frames were exposed, by sensor timestamp, for matching their brightness. */
+    private val recentExposure = object : LinkedHashMap<Long, ExposureReading>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ExposureReading>) = size > TIMING_FRAMES
+    }
+
+    /** The frames' mean brightness is wanted ([onFrameLuma]); read on the processing thread. */
+    @Volatile override var wantsLuma = false
+        private set
+
+    /**
      * The lens position the last frame's request held the lens at (diopters),
      * null while it ran on autofocus: what the camera really does, whatever
      * the settings say.
@@ -323,6 +358,8 @@ class CameraController(
             focusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
             heldDiopters = if (held) request.get(CaptureRequest.LENS_FOCUS_DISTANCE) else null
             focusSettled = held || af == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED || af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+            noteLens(held, result)
+            noteExposure(request, result)
             val timing = RowTiming(
                 readoutNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: 0L,
                 exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
@@ -340,6 +377,11 @@ class CameraController(
         this.settings = settings
         this.analysisSize = analysis
         this.texture = texture
+        exposure = ExposureControl(
+            manualSensor = info.manualSensor,
+            exposureRangeNs = info.exposureRangeNs?.let { it.lower..it.upper },
+            isoRange = info.isoRange?.let { it.lower..it.upper },
+        ).also { it.setPlan(exposurePlan, settings.exposureComp) }
         preview = Surface(texture)
         try {
             mgr.openCamera(info.id, executor, object : CameraDevice.StateCallback() {
@@ -369,6 +411,44 @@ class CameraController(
         } catch (e: Exception) {
             onError("cannot open camera: ${e.message}")
         }
+    }
+
+    /**
+     * Expose by [plan] from now on (the step's row of the matrix), with the
+     * settings' auto exposure compensation.
+     */
+    fun setExposurePlan(plan: ExposurePlan) = handler.post {
+        exposurePlan = plan
+        val control = exposure ?: return@post
+        if (control.setPlan(plan, settings?.exposureComp ?: 0)) session?.let { repeat(it) }
+        wantsLuma = control.needsLuma
+    }
+
+    /**
+     * The mean brightness (0–255) of the analysis frame with this sensor
+     * timestamp, while [wantsLuma]: a held exposure follows the scene with it.
+     */
+    override fun onFrameLuma(timestampNs: Long, luma: Float) {
+        handler.post { frameLuma(timestampNs, luma) }
+    }
+
+    private fun frameLuma(timestampNs: Long, luma: Float) {
+        val control = exposure ?: return
+        val reading = recentExposure[timestampNs] ?: return
+        if (control.onLuma(luma, reading)) session?.let { repeat(it) }
+        wantsLuma = control.needsLuma
+    }
+
+    /**
+     * The board is not found under the short exposure (`T-4-dark`): raise
+     * the exposure one step. [done] gets false on the camera thread when it
+     * is at its limit already.
+     */
+    fun raiseForDarkBoard(done: (Boolean) -> Unit = {}) = handler.post {
+        val raised = exposure?.raiseForDarkBoard() == true
+        if (raised) session?.let { repeat(it) }
+        wantsLuma = exposure?.needsLuma == true
+        done(raised)
     }
 
     /** Switch the analysis stream to [size] (rebuilds the session). */
@@ -425,9 +505,10 @@ class CameraController(
         }
     }
 
-    /** New focus / exposure / fps settings on the running session. */
+    /** New focus / fps / exposure compensation settings on the running session. */
     fun applySettings(s: AppSettings) = handler.post {
         settings = s
+        exposure?.setPlan(exposurePlan, s.exposureComp)
         session?.let { repeat(it) }
     }
 
@@ -532,17 +613,50 @@ class CameraController(
                 }
                 LensFocus.Auto -> b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
             }
-            if (st.manualExposure && inf.manualSensor) {
-                val exp = (st.exposureUs * 1000L).let { e -> inf.exposureRangeNs?.clamp(e) ?: e }
-                b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp)
-                b.set(CaptureRequest.SENSOR_SENSITIVITY, inf.isoRange?.clamp(st.iso) ?: st.iso)
-                b.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exp, 1_000_000_000L / st.targetFps))
-            } else {
-                b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
-                b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, inf.aeCompRange.clamp(st.exposureComp))
+            when (val e = exposure?.request ?: ExposureRequest.Auto(st.exposureComp)) {
+                is ExposureRequest.Manual -> {
+                    b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+                    b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, e.exposureNs)
+                    b.set(CaptureRequest.SENSOR_SENSITIVITY, e.iso)
+                    b.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(e.exposureNs, 1_000_000_000L / st.targetFps))
+                }
+                is ExposureRequest.Auto -> {
+                    b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+                    b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, inf.aeCompRange.clamp(e.compensation))
+                }
             }
         }
+    }
+
+    /** Follow the lens on its way to a held value, and report when that changes. */
+    private fun noteLens(held: Boolean, result: TotalCaptureResult) {
+        val settled = !held || run {
+            val stationary = result.get(CaptureResult.LENS_STATE) != CaptureResult.LENS_STATE_MOVING
+            val at = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
+            val want = heldDiopters
+            stationary && at != null && want != null && abs(at - want) <= LOCK_TOLERANCE_D
+        }
+        lensSettled = settled
+        if (reportedMoving != !settled) {
+            reportedMoving = !settled
+            onLensMoving(!settled)
+        }
+    }
+
+    /** Keep how this frame was exposed, and let a capped auto exposure take over when it metered past the cap. */
+    private fun noteExposure(request: CaptureRequest, result: TotalCaptureResult) {
+        val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
+        val auto = request.get(CaptureRequest.CONTROL_AE_MODE) != CameraMetadata.CONTROL_AE_MODE_OFF
+        val ae = result.get(CaptureResult.CONTROL_AE_STATE)
+        val reading = ExposureReading(
+            exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
+            iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0,
+            aeConverged = auto && (ae == CaptureResult.CONTROL_AE_STATE_CONVERGED || ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED),
+        )
+        recentExposure[ts] = reading
+        val control = exposure ?: return
+        if (control.onResult(reading)) session?.let { repeat(it) }
+        wantsLuma = control.needsLuma
     }
 
     private fun deliverStill(r: ImageReader) {
@@ -579,6 +693,11 @@ class CameraController(
         focusDiopters = null
         focusSettled = false
         heldDiopters = null
+        lensSettled = true
+        // the next camera reports its lens anew, also when it is the same state
+        reportedMoving = null
+        recentExposure.clear()
+        wantsLuma = false
         session?.close()
         session = null
         device?.close()
@@ -593,6 +712,9 @@ class CameraController(
         private const val TAG = "EasyScanner"
         /** Capture results kept to match row timing to frames: a few frames of slack. */
         private const val TIMING_FRAMES = 8
+
+        /** The reported lens position is quantised: within this many diopters it is at the held value. */
+        const val LOCK_TOLERANCE_D = 0.05f
 
         /** A steady `[fps, fps]` when offered, else the closest range reaching fps. */
         fun pickFpsRange(ranges: Array<Range<Int>>, fps: Int): Range<Int>? =

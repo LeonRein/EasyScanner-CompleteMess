@@ -286,7 +286,7 @@ Built on Windows; the same steps work on Linux/macOS.
    (`LIBCLANG_PATH` works too.)
 
 OpenCV itself comes from Maven (`org.opencv:opencv:4.14.0`): Gradle packages its
-`libopencv_java4.so`, and the `cargoBuild-<abi>` tasks extract the AAR's prefab
+`libopencv_java4.so`, and the `cargoBuild-<debug|release>-<abi>` tasks extract the AAR's prefab
 headers for cargo to link against the same library. The Rust build is wired
 into `preBuild`:
 

@@ -19,6 +19,8 @@ data class AppSettings(
     val exposureUs: Int,
     val iso: Int,
     val exposureComp: Int,
+    /** The exposure of the guided laser and scan steps (`SHORT` in docs/workflow.md, section 9). */
+    val shortExposure: ExposurePlan,
     val board: Board,
     val laserEnabled: Boolean,
     val laserColor: String,
@@ -32,11 +34,11 @@ data class AppSettings(
     val roiTracking: Boolean,
     val draw: Draw,
     val photos: Photos,
-    /** Stream each scan session's raw observations into its `recording.jsonl`. */
+    /** Stream each scan session's raw observations into its `recording.jsonl` (debug build only, P12). */
     val recordSessions: Boolean,
     /** The four tool modes instead of the guided steps. */
     val expertMode: Boolean,
-    /** The core's numbers over the camera picture. */
+    /** The core's numbers over the camera picture (debug build only, P12). */
     val debugOverlay: Boolean,
     /** Where sessions are kept; with [recordSessions], camera calibrations are recorded there too. */
     val sessionsRoot: String? = null,
@@ -63,6 +65,10 @@ data class AppSettings(
         /** Take photo keyframes during every scan. */
         val withScan: Boolean,
     )
+
+    /** The exposure Settings give expert mode: manual when asked for, else the camera's auto exposure. */
+    val expertExposure: ExposurePlan
+        get() = if (manualExposure) ExposurePlan.Manual(exposureUs * 1000L, iso) else ExposurePlan.Auto
 
     /** The core's `Config` JSON (`core/algo/src/config.rs`). */
     fun nativeConfig(camera: CameraInfo?): String = JSONObject().apply {
@@ -128,6 +134,19 @@ data class AppSettings(
         /** Preference key of [debugOverlay], which the scanner screen also toggles. */
         const val KEY_DEBUG_OVERLAY = "debug_overlay"
 
+        const val KEY_SHORT_EXPOSURE_MODE = "short_exposure_mode"
+        const val KEY_SHORT_EXPOSURE_US = "short_exposure_us"
+
+        /** [KEY_SHORT_EXPOSURE_MODE] values: auto exposure up to the time, or exactly the time. */
+        const val SHORT_CAPPED = "capped"
+        const val SHORT_FIXED = "fixed"
+
+        /** The laser steps' exposure from its two settings; the time is kept within 1–8 ms. */
+        fun shortExposure(mode: String, us: Int): ExposurePlan {
+            val ns = us.coerceIn(1000, 8000) * 1000L
+            return if (mode == SHORT_FIXED) ExposurePlan.Fixed(ns) else ExposurePlan.Capped(ns)
+        }
+
         fun load(ctx: Context): AppSettings {
             val p = PreferenceManager.getDefaultSharedPreferences(ctx)
             fun str(k: String, d: String) = p.getString(k, d) ?: d
@@ -144,6 +163,7 @@ data class AppSettings(
                 exposureUs = p.getInt("exposure_us", 8000),
                 iso = p.getInt("iso", 400),
                 exposureComp = p.getInt("exposure_comp", 0),
+                shortExposure = shortExposure(str(KEY_SHORT_EXPOSURE_MODE, SHORT_CAPPED), p.getInt(KEY_SHORT_EXPOSURE_US, 4000)),
                 board = Board(
                     squaresX = int("board_squares_x", 8),
                     squaresY = int("board_squares_y", 8),
@@ -177,9 +197,10 @@ data class AppSettings(
                     maxTurnDegS = dbl("photo_max_turn", 8.0),
                     withScan = p.getBoolean("photos_with_scan", true),
                 ),
-                recordSessions = p.getBoolean("record_sessions", true),
+                // a development aid (docs/workflow.md, P12): off unless asked for
+                recordSessions = DevAids.available && p.getBoolean("record_sessions", false),
                 expertMode = p.getBoolean("expert_mode", false),
-                debugOverlay = p.getBoolean(KEY_DEBUG_OVERLAY, false),
+                debugOverlay = DevAids.available && p.getBoolean(KEY_DEBUG_OVERLAY, false),
                 sessionsRoot = ctx.getExternalFilesDir(null)?.let { File(it, "sessions").absolutePath },
             )
         }

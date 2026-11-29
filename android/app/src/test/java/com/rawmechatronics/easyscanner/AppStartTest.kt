@@ -59,4 +59,14 @@ class AppStartTest {
         Prefs(values).putBoolean(AppStart.KEY_MANUAL_FOCUS, true).putInt("focus_tenths", 28).apply()
         assertEquals(LensFocus.Locked(2.8f), lensAtOpen(values))
     }
+
+    @Test
+    fun theNextStartKnowsWhichStepTheLastOneEndedOn() {
+        val values = mutableMapOf<String, Any?>()
+        Prefs(values).putString(AppStart.KEY_LAST_STEP, Step.LASER.name).apply()
+        assertEquals(Step.LASER, values[AppStart.KEY_LAST_STEP]?.let { n -> Step.entries.first { it.name == n } })
+        // a start begins at the board again
+        AppStart.reset(Prefs(values)).apply()
+        assertEquals(Step.BOARD.name, values[AppStart.KEY_LAST_STEP])
+    }
 }

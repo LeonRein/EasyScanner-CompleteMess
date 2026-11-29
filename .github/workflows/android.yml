@@ -60,7 +60,9 @@ jobs:
           key: host
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p scan-algo --all-targets -- -D warnings
-      - run: cargo test --locked -p scan-algo
+      - run: cargo clippy --locked -p scan-algo --all-targets --features recording -- -D warnings
+      # with the debug build's recording writer (docs/workflow.md, P12)
+      - run: cargo test --locked -p scan-algo --features recording
 
   # The engine (JNI crate) and its end-to-end tests against a host build of
   # OpenCV: the e2e tests render ChArUco frames and push them through the
@@ -136,9 +138,13 @@ jobs:
           # its generated bindings must not outlive a version bump
           key: engine-host-opencv-${{ env.OPENCV_VERSION }}
 
+      # both builds of the core (docs/workflow.md, P12): release without the
+      # development recordings, debug with them
       - run: cargo clippy --locked -p easyscanner-core --all-targets -- -D warnings
+      - run: cargo clippy --locked -p easyscanner-core --all-targets --features recording -- -D warnings
       # the test profile is optimised already; --release would build it all twice
       - run: cargo test --locked -p easyscanner-core
+      - run: cargo test --locked -p easyscanner-core --features recording
 
   apk:
     name: APK (arm64-v8a)

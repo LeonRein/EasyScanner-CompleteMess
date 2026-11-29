@@ -6,23 +6,13 @@ import com.rawmechatronics.easyscanner.FrameResult.Photo
 /**
  * The debug overlay's text: every number the core reports for a frame, in
  * short lines that fit over a phone-wide preview. Shown only with
- * Settings › Debug overlay; the guided panel never needs these numbers.
+ * Settings › Debug overlay, in the debug build only (docs/workflow.md,
+ * P12); the guided panel never needs these numbers.
  * Pure formatting, no Android calls.
  */
 object DebugHud {
 
-    /** What the overlay shows besides the frame itself. */
-    data class Context(
-        val fps: Double,
-        /** The resolution governor's state, or null at a fixed resolution. */
-        val resolution: String?,
-        /** Where the intrinsics came from (the core's "intrinsics" message). */
-        val intrinsics: String,
-        /** The core's latest messages, one per line. */
-        val messages: List<String>,
-    )
-
-    fun text(r: FrameResult, c: Context): String {
+    fun text(r: FrameResult, c: HudContext): String {
         fun f(slot: Int) = r[slot]
         fun has(slot: Int) = !f(slot).isNaN()
         return buildString {

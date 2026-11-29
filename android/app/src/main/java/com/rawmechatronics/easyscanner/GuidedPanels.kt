@@ -13,7 +13,10 @@ import java.text.DecimalFormat
 data class LensState(
     /** The lens position of the last frame (diopters), null before the first. */
     val diopters: Float?,
-    /** Autofocus settled there, or the lens is held. */
+    /**
+     * On autofocus: it settled there. Held: the lens reports stationary at
+     * the held value (`T-2-settled`), so it counts as locked.
+     */
     val settled: Boolean,
     /** The camera's request holds the lens at a value (Settings › manual focus, or the Focus step). */
     val locked: Boolean,
@@ -56,6 +59,8 @@ data class GuidedScreen(
     val calibStopped: String?,
     /** The board shape's fits disagree and it is being measured again. */
     val shapeRechecking: Boolean = false,
+    /** The last process ended while a step after the board was on screen (`L-process-killed`). */
+    val restarted: Boolean = false,
     val result: SavedResult,
 )
 
@@ -70,8 +75,8 @@ interface GuidedActions {
     fun lockFocus(diopters: Float)
     fun keepFocusLock()
 
-    /** Back to autofocus; [confirm] when the calibrations of this session are lost by it. */
-    fun unlockFocus(confirm: Boolean)
+    /** Back to autofocus; asks first when measurements of this session are lost by it. */
+    fun unlockFocus()
     fun calibration(cmd: Cmd)
     fun measureShapeAgain()
     fun togglePlane()
@@ -137,6 +142,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             lockedBlind -> Notice(ctx.getString(R.string.board_focus_locked), Notice.Level.WARNING)
             // found, but too little of it to trust: say why the button waits
             tooLittle -> Notice(ctx.getString(R.string.board_too_little), Notice.Level.INFO)
+            // why the flow starts over, until the board is confirmed
+            s.restarted -> Notice(ctx.getString(R.string.restarted_note), Notice.Level.INFO)
             else -> null
         }
         return PanelContent(
@@ -170,11 +177,12 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         }
         // the lens state is the step's essential line: its own line, never squeezed beside a bar
         val state = when {
+            lens.locked && !lens.settled -> ctx.getString(R.string.focus_locking)
             lens.locked -> text.focusLocked(s.focusLock?.heightMm)
             lens.diopters != null && lens.settled -> ctx.getString(R.string.focus_settled)
             else -> ctx.getString(R.string.focus_moving)
         }
-        val unlock = PanelAction(ctx.getString(R.string.act_focus_auto)) { actions.unlockFocus(confirm = s.readiness.calibrated) }
+        val unlock = PanelAction(ctx.getString(R.string.act_focus_auto)) { actions.unlockFocus() }
         return PanelContent(
             title = title,
             instruction = ctx.getString(

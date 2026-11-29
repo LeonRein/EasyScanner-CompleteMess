@@ -8,11 +8,6 @@
             android:title="Expert mode"
             android:summary="The four tool modes (View, Camera, Laser, Scan) instead of the guided steps"
             android:defaultValue="false" />
-        <SwitchPreferenceCompat
-            android:key="debug_overlay"
-            android:title="Debug overlay"
-            android:summary="Show the frame rate, pose, calibration and laser numbers over the camera picture (also: long press the board status)"
-            android:defaultValue="false" />
     </PreferenceCategory>
 
     <PreferenceCategory android:title="Performance">
@@ -55,10 +50,26 @@
             android:max="100"
             app:min="0"
             app:showSeekBarValue="true" />
+        <ListPreference
+            android:key="short_exposure_mode"
+            android:title="Exposure in the laser and scan steps"
+            android:entries="@array/short_exposure_labels"
+            android:entryValues="@array/short_exposure_values"
+            android:defaultValue="capped"
+            app:useSimpleSummaryProvider="true" />
+        <SeekBarPreference
+            android:key="short_exposure_us"
+            android:title="Laser and scan exposure time (µs)"
+            android:summary="Short keeps the laser line sharp and bright against the board; the ISO rises instead"
+            android:defaultValue="4000"
+            android:max="8000"
+            app:min="1000"
+            app:seekBarIncrement="250"
+            app:showSeekBarValue="true" />
         <SwitchPreferenceCompat
             android:key="manual_exposure"
-            android:title="Manual exposure"
-            android:summary="Short exposure makes the laser stand out"
+            android:title="Manual exposure (expert mode)"
+            android:summary="Fixed exposure time and ISO in the expert tools; the guided steps set their own exposure"
             android:defaultValue="false" />
         <SeekBarPreference
             android:key="exposure_us"
@@ -218,18 +229,10 @@
             android:key="roi_tracking"
             android:title="Track the board (search near its last position)"
             android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_grid" android:title="Draw the board grid" android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_axes" android:title="Draw the axes" android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_corners" android:title="Draw detected corners" android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_volume" android:title="Draw the working volume" android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_cloud" android:title="Draw the scan cloud" android:defaultValue="true" />
-    </PreferenceCategory>
-
-    <PreferenceCategory android:title="Diagnostics">
-        <SwitchPreferenceCompat
-            android:key="record_sessions"
-            android:title="Save raw scan data"
-            android:summary="Keeps what the camera and gyro saw in recording.jsonl next to the scan, so the scan can be re-run and tuned later. About 20–40 MB per minute of scanning."
-            android:defaultValue="true" />
+        <SwitchPreferenceCompat android:key="draw_grid" android:title="Draw the board grid (expert mode)" android:defaultValue="true" />
+        <SwitchPreferenceCompat android:key="draw_axes" android:title="Draw the axes (expert mode)" android:defaultValue="true" />
+        <SwitchPreferenceCompat android:key="draw_corners" android:title="Draw detected corners (expert mode)" android:defaultValue="true" />
+        <SwitchPreferenceCompat android:key="draw_volume" android:title="Draw the working volume (expert mode)" android:defaultValue="true" />
+        <SwitchPreferenceCompat android:key="draw_cloud" android:title="Draw the scan cloud (expert mode)" android:defaultValue="true" />
     </PreferenceCategory>
 </PreferenceScreen>
