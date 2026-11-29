@@ -265,7 +265,10 @@ impl LiveCalibrator {
             _ => self.stillest = None,
         }
         if phase == Phase::Capture {
-            let view = self.stillest.take().map_or_else(|| ViewCorners { corners: f.sharp_corners.to_vec(), ids: f.sharp_ids.to_vec() }, |(_, v)| v);
+            let view = self
+                .stillest
+                .take()
+                .map_or_else(|| ViewCorners { corners: f.sharp_corners.to_vec(), ids: f.sharp_ids.to_vec() }, |(_, v)| v);
             self.wh = Some(f.wh);
             self.views.push(view);
             self.guide.captured();
