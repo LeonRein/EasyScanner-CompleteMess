@@ -79,6 +79,7 @@ const AWAITING_DEVIATIONS: &[(usize, &str)] = &[
     (17, JOURNEY),
     (18, SCAN_SIZE),
     (33, CORE_TODO),
+    (34, CORE_TODO),
 ];
 
 /// Every rule id of `doc`: the `T-…`, `I-…`, `L-…` ids in backticks and
