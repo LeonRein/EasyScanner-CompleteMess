@@ -414,9 +414,16 @@ Each step lists, in order:
     dropped, and the notice says *The camera changed its picture size; the
     poses start again*. Settings that change the size (size cap, frame rate)
     take effect only where the size is ALLOWED, and say so when changed.
-  - `T-3-too-few-corners`: checked twice. Early: after the first three
-    views, when their median of sharp corners is below 15. Late: when the
-    focal estimate above exceeds the remaining rounds. Either way the step
+  - `T-3-too-few-corners`: checked twice, against the same budget (the views
+    the plan can still collect, rounds included). Late: when the focal
+    estimate above exceeds that budget. Early: after the first three views,
+    from their sharp-corner counts alone: σ(f) of the full plan is predicted
+    to shrink as 1/√(sharp corners in all views), with the constant measured
+    on the bench, and the step stops early only when even the whole budget
+    would miss the focal gate. A count threshold alone is not used: the
+    default board at its usual distance (A2, 45 mm squares, about 20 cm,
+    about 11 sharp corners per view) reaches the gate and must not get this
+    stop. Either way the step
     stops before the pass gets long, keeps the views, and says *At this
     distance the squares are too big for enough sharp corners. Print a board
     with squares of at most X mm, or focus farther away.* X = d · W / (7 · f),
