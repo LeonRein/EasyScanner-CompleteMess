@@ -248,7 +248,7 @@ abstract class PanelLayoutTest(
         screen(Step.DONE, ready, frame(*board)).copy(
             result = SavedResult(
                 "Saved to Download/EasyScanner/2026-11-28_1912",
-                "scan.ply, laser.ply, 18 photos, session.json (21 files)",
+                "Point cloud and 18 photos (21 files)",
                 Uri.parse("content://scan.ply"),
             ),
         ),

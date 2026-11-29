@@ -74,19 +74,6 @@ class StatusText(private val ctx: Context) {
     fun motionNotice(state: MotionCorrection.State): Notice? =
         if (state == MotionCorrection.State.GYRO_CALIBRATING) Notice(ctx.getString(R.string.motion_turn_phone), Notice.Level.INFO) else null
 
-    /** How well the stripe on the board agrees with the saved laser plane while scanning. */
-    fun planeCheck(r: FrameResult, scanOn: Boolean): String? =
-        r[H.PLANE_CHECK_MM].takeIf { scanOn && !it.isNaN() }?.let { ctx.getString(R.string.plane_check, "%.1f".format(it)) }
-
-    fun surface(r: FrameResult): String? = when (r[H.SURFACE_STATE].toInt()) {
-        FrameResult.Surface.UNMEASURED -> ctx.getString(R.string.surface_flat)
-        FrameResult.Surface.MEASURING ->
-            ctx.getString(R.string.surface_measuring, r[H.SURFACE_VIEWS].toInt(), r[H.SURFACE_VIEWS_MIN].toInt())
-        FrameResult.Surface.VERIFIED, FrameResult.Surface.REPLACED ->
-            r[H.SURFACE_PV_MM].takeUnless { it.isNaN() }?.let { ctx.getString(R.string.surface_verified, it) }
-        else -> null
-    }
-
     /** The board was laid down anew and re-measured: say why the numbers changed. */
     fun surfaceNotice(r: FrameResult): Notice? =
         if (r[H.SURFACE_STATE].toInt() == FrameResult.Surface.REPLACED) Notice(ctx.getString(R.string.surface_replaced), Notice.Level.INFO) else null

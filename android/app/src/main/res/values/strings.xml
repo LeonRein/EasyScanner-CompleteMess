@@ -33,7 +33,7 @@
     <string name="hint_view">Point the phone at the ChArUco board: the overlay shows the pose and its error.</string>
     <string name="hint_camera">Calibrate the camera at the distance the focus is locked at. Start shows one pose at a time: bring the blue square into the circle and the tilt ball into its ring, then hold still until the view is taken. It saves on its own.</string>
     <string name="hint_laser">Laser plugged in, board empty: Start, then hold the line still on the board at several heights and tilts.</string>
-    <string name="hint_scan">Start, then sweep the laser over the object. Export writes a PLY to Download/EasyScanner.</string>
+    <string name="hint_scan">Sweep the laser over the object. Export writes a PLY to Download/EasyScanner.</string>
     <string name="help_expert_view">The viewfinder: the overlay shows the board pose and its fit. Long-press the board status for the debug overlay with every number.</string>
     <string name="help_expert_camera">Start shows the calibration\'s poses one at a time; Pause keeps the views taken. When every pose is taken or skipped, the calibration is computed. If it is not good enough yet, a few steeper poses follow by themselves.\n\nCapture adds the current view by hand. Forget K deletes the saved calibration.</string>
     <string name="help_expert_laser">Start collects laser lines on the board; Pause keeps them. The plane is fitted and saved on its own once the lines are varied enough. Force fit saves it with the lines so far.</string>
@@ -91,13 +91,13 @@
     <string name="check_no_gyro">No gyro</string>
     <string name="shape_measuring">Measuring the board shape…</string>
     <string name="laser_saved">✓ Laser calibrated</string>
-    <string name="instr_scan_place">Place the object on the board without moving the board, then press Start.</string>
+    <string name="instr_scan_place">Place the object on the board without moving the board, then tap Start.</string>
     <string name="stall_no_board_at">Board not found: hold the phone about %1$s from the board, where the focus is sharp</string>
     <string name="board_focus_locked">The locked focus may blur the board here. Open the Focus step and switch to autofocus.</string>
     <string name="act_open_focus">Open the Focus step</string>
-    <string name="instr_focus_fixed">This camera has no adjustable focus: nothing to lock.</string>
+    <string name="instr_focus_fixed">This camera has a fixed focus. Tap Next.</string>
     <string name="laser_moved_notice">The laser line left its calibration during the scan. Calibrate the laser again: that ends and saves the scan.</string>
-    <string name="scan_laser_moved_notice">The laser line left its calibration. If the laser moved, calibrate it again: that ends and saves this scan.</string>
+    <string name="scan_laser_moved_notice">The laser line left its calibration. Calibrating it again ends and saves this scan.</string>
     <string name="act_calibrate_laser">Calibrate the laser again</string>
     <string name="scan_stopped_setup_discarded">The scan ended: the board, camera, focus or a calibration changed. Its points were measured with the old setup and were discarded; start a new scan.</string>
     <string name="scan_stopped_setup_changed">The scan ended: the board, camera, focus or a calibration changed. Its points were saved with the session; start a new scan.</string>
@@ -107,9 +107,6 @@
     <string name="instr_board">Point the phone at the printed board. The drawn grid must lie on the printed squares.</string>
     <string name="help_board">The app has to know which board you printed: its size, squares and markers are printed on the sheet. When the board is in view, the grid drawn over the picture must lie exactly on the printed squares. If it does not, or the app reports a wrong board, pick the board you printed.\n\nThe board does not have to lie perfectly flat: while you move the phone, the app measures its shape and corrects for it.</string>
     <string name="board_detail">Board: %1$s</string>
-    <string name="surface_flat">Board shape: taken as flat until measured</string>
-    <string name="surface_measuring">Board shape: measuring, %1$d of %2$d views</string>
-    <string name="surface_verified">Board shape: measured, %1$.1f mm off flat</string>
     <string name="surface_replaced">The board was moved, so its shape was measured again.</string>
     <string name="board_mismatch">Markers seen, but they do not fit this board: pick the board you printed.</string>
     <string name="board_larger">Markers of a larger board are in view. Pick the board you printed.</string>
@@ -175,14 +172,18 @@
     <string name="act_measuring">Measuring…</string>
     <string name="act_measure_again">Re-measure board</string>
     <string name="title_laser">Calibrate the laser</string>
-    <string name="instr_laser">Plug in the laser and keep the board empty. Press Start, then hold the line still on the board.</string>
-    <string name="help_laser">This finds where the laser line lies relative to the camera. Plug the laser into the phone\'s USB-C port and clear the board. Press Start, then hold the line still on the board for a moment at a time, changing the phone\'s height and tilt between holds, at about the distance the focus is locked at. It saves on its own once the plane is pinned down; \"Force fit\" saves early with the lines so far.</string>
+    <string name="instr_laser">Plug in the laser and keep the board empty. Tap Start, then hold the line still on the board.</string>
+    <string name="help_laser">This finds where the laser line lies relative to the camera. Plug the laser into the phone\'s USB-C port and clear the board. Tap Start, then hold the line still on the board for a moment at a time, changing the phone\'s height and tilt between holds, at about the distance the focus is locked at. It saves on its own once the plane is pinned down; \"Save now\" saves early with the lines so far.</string>
+    <plurals name="laser_lines">
+        <item quantity="one">%d line</item>
+        <item quantity="other">%d lines</item>
+    </plurals>
     <string name="laser_progress">%1$d of %2$d lines</string>
 
     <string name="title_scan">Scan the object</string>
     <string name="instr_scan">Sweep the laser over the object and walk slowly around it, with part of the board in view.</string>
     <string name="instr_scan_photos">Hold still now and then for a photo.</string>
-    <string name="help_scan">Press Start, then sweep the laser line over the object while you walk slowly around it; the board must stay in the picture. Pause stops collecting points, Finish saves the scan to Download/EasyScanner.\n\nWith photos on, the app takes a sharp photo whenever you hold still for a moment; together with the points they make a session for photogrammetry.</string>
+    <string name="help_scan">Tap Start, then sweep the laser line over the object while you walk slowly around it; the board must stay in the picture. Pause stops collecting points, Finish saves the scan to Download/EasyScanner.\n\nWith photos on, the app takes a sharp photo whenever you hold still for a moment; together with the points they make a session for photogrammetry.</string>
     <string name="scan_points">%1$s points</string>
     <string name="scan_photos_state">%1$s · %2$s</string>
     <string name="photo_waiting">ready</string>
@@ -191,7 +192,7 @@
     <string name="photo_hold_steady">photo due: hold steady</string>
     <string name="scan_stopped_full">The scan stopped: the point cloud is full. Finish the scan to save it.</string>
     <string name="scan_stopped_board_moved">The scan stopped: the board was moved, so the points so far belong to its old position. They were saved with the scan; start a new scan.</string>
-    <string name="instr_scan_full">The point cloud is full. Press Finish to save this scan.</string>
+    <string name="instr_scan_full">The point cloud is full. Tap Finish to save this scan.</string>
     <string name="scan_stopped_not_saved">The scan stopped: the board, camera, focus or a calibration changed, and its points could not be saved. They are still here: free up storage on the phone, then finish the scan.</string>
     <string name="scan_not_saved_notice">The scan could not be saved: %1$s. Its points are still here. Free up storage on the phone, then finish the scan.</string>
     <string name="act_finishing">Saving…</string>
@@ -202,7 +203,6 @@
     <string name="motion_gyro_only">Gyro in use. This camera reports no row timing, so the rolling shutter is not corrected: move slowly.</string>
     <string name="motion_board_only">No gyro for this camera: the rolling shutter is corrected from the board alone.</string>
     <string name="motion_none">No gyro and no rolling-shutter correction for this camera: move slowly.</string>
-    <string name="plane_check">Laser line on the board: %1$s mm off its calibration</string>
     <string name="act_resume">Resume</string>
     <string name="act_finish">Finish</string>
     <string name="act_discard">Discard scan</string>
@@ -222,6 +222,10 @@
     <string name="title_done">Scan finished</string>
     <string name="done_saving">Saving to Download/EasyScanner…</string>
     <string name="done_saved">Saved to %1$s</string>
+    <string name="done_cloud">Point cloud</string>
+    <string name="done_cloud_and">Point cloud and %1$s</string>
+    <string name="done_data">Session data</string>
+    <string name="instr_scan_laser_moved">Paused: did the laser move in its holder? If so, calibrate it again; if not, resume.</string>
     <string name="done_contents">%1$s (%2$d files)</string>
     <string name="help_done">scan.ply is the point cloud in millimetres, Z up, over the board. The folder as a whole is a session for photogrammetry software.\n\nOn a computer: connect the phone over USB and open Download/EasyScanner.</string>
     <plurals name="photos">
@@ -272,12 +276,12 @@
     <string name="board_seen">✓ Board in view</string>
     <string name="board_not_seen">○ No board in view</string>
     <string name="board_custom">%1$d × %2$d squares, %3$s mm</string>
-    <string name="instr_focus_done">The focus is locked for this session. Go on, or tap Autofocus to pick another distance.</string>
+    <string name="instr_focus_done">The focus is locked for this session. Tap Autofocus to pick another distance.</string>
     <string name="instr_laser_done">The laser is calibrated for this session. Go on, or calibrate it again if it moved in its holder.</string>
     <string name="instr_laser_running">Hold the line still on the board, then change the phone\'s height and tilt and hold again.</string>
     <string name="laser_need_tilt">Hold the phone higher and lower, and tilted more, between holds.</string>
     <string name="laser_not_flat">The lines do not lie on one plane. Keep the board empty and vary the tilt, or tap Save now.</string>
     <string name="check_laser">Laser</string>
     <string name="check_motion">Motion</string>
-    <string name="instr_scan_paused">Paused. Resume to scan on, or Finish to save the scan.</string>
+    <string name="instr_scan_paused">Paused. Tap Resume to scan on, or Finish to save the scan.</string>
 </resources>

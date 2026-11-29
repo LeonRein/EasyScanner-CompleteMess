@@ -1134,17 +1134,17 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
     }.start()
 
-    /** What a copied session holds: "scan.ply, laser.ply, 12 photos, … (17 files)". */
+    /** What a copied session holds, in the user's words: "Point cloud and 12 photos (17 files)". */
     private fun contentsText(c: SessionExport.Copied): String {
-        val parts = listOfNotNull(
-            SessionExport.SCAN_PLY.takeIf { it in c.names },
-            "laser.ply".takeIf { it in c.names },
-            if (c.photos > 0) resources.getQuantityString(R.plurals.photos, c.photos, c.photos) else null,
-            "scan.json".takeIf { it in c.names },
-            "session.json".takeIf { it in c.names },
-            "recording.jsonl".takeIf { it in c.names },
-        )
-        return getString(R.string.done_contents, parts.joinToString(", "), c.files)
+        val cloud = SessionExport.SCAN_PLY in c.names || "laser.ply" in c.names
+        val photos = if (c.photos > 0) resources.getQuantityString(R.plurals.photos, c.photos, c.photos) else null
+        val what = when {
+            cloud && photos != null -> getString(R.string.done_cloud_and, photos)
+            cloud -> getString(R.string.done_cloud)
+            photos != null -> photos.replaceFirstChar { it.uppercase() }
+            else -> getString(R.string.done_data)
+        }
+        return getString(R.string.done_contents, what, c.files)
     }
 
     /** The core closed the session mid-scan; its files go to Download now, with a note. */

@@ -131,22 +131,24 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val lockedBlind = !seen && s.lens.locked
         val openFocus = PanelAction(ctx.getString(R.string.act_open_focus)) { actions.openStep(Step.FOCUS) }
         val otherBoard = PanelAction(ctx.getString(R.string.act_board_change)) { actions.chooseBoard() }
+        val notice = when {
+            mismatch -> Notice(ctx.getString(R.string.board_mismatch), Notice.Level.WARNING)
+            larger -> Notice(ctx.getString(R.string.board_larger), Notice.Level.WARNING)
+            lockedBlind -> Notice(ctx.getString(R.string.board_focus_locked), Notice.Level.WARNING)
+            // found, but too little of it to trust: say why the button waits
+            tooLittle -> Notice(ctx.getString(R.string.board_too_little), Notice.Level.INFO)
+            else -> null
+        }
         return PanelContent(
             title = ctx.getString(R.string.title_board),
             instruction = ctx.getString(R.string.instr_board),
             help = ctx.getString(R.string.help_board),
-            status = listOf(
+            // a notice says what is wrong with the board in view: the seen/not seen line would only repeat it
+            status = listOfNotNull(
                 ctx.getString(R.string.board_detail, boardName(s.settings.board)),
-                ctx.getString(if (seen) R.string.board_seen else R.string.board_not_seen),
+                ctx.getString(if (seen) R.string.board_seen else R.string.board_not_seen).takeIf { notice == null },
             ).joinToString("\n"),
-            notice = when {
-                mismatch -> Notice(ctx.getString(R.string.board_mismatch), Notice.Level.WARNING)
-                larger -> Notice(ctx.getString(R.string.board_larger), Notice.Level.WARNING)
-                lockedBlind -> Notice(ctx.getString(R.string.board_focus_locked), Notice.Level.WARNING)
-                // found, but too little of it to trust: say why the button waits
-                tooLittle -> Notice(ctx.getString(R.string.board_too_little), Notice.Level.INFO)
-                else -> null
-            },
+            notice = notice,
             primary = PanelAction(
                 ctx.getString(R.string.act_board_ok),
                 // never confirm a board the markers say is another one
@@ -277,14 +279,16 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 help = ctx.getString(R.string.help_laser),
                 status = ctx.getString(R.string.laser_saved),
                 primary = next(),
-                overflow = listOf(again),
+                secondary = again,
             )
         }
         return PanelContent(
             title = ctx.getString(R.string.title_laser),
             instruction = ctx.getString(if (started) R.string.instr_laser_running else R.string.instr_laser),
             help = ctx.getString(R.string.help_laser),
-            progress = countProgress(lines, s.f(H.PLANE_TARGET), R.string.laser_progress),
+            // past the target the fit decides, not the count: "12 lines", no longer "12 of 12"
+            progress = countProgress(lines, s.f(H.PLANE_TARGET), R.string.laser_progress)
+                ?.let { p -> if (lines >= s.f(H.PLANE_TARGET)) p.copy(label = ctx.resources.getQuantityString(R.plurals.laser_lines, lines.toInt(), lines.toInt())) else p },
             // what to change, once a fit over the lines so far was not saved
             notice = planeAdvice(s.f(H.PLANE_ADVICE).toInt())?.let { Notice(it, Notice.Level.INFO) }
                 ?: Notice(ctx.getString(R.string.laser_moved_notice), Notice.Level.WARNING).takeIf { laserMoved && !started },
@@ -332,6 +336,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val instruction = when {
             !s.sessionOpen -> ctx.getString(R.string.instr_scan_place)
             full -> ctx.getString(R.string.instr_scan_full)
+            laserMoved -> ctx.getString(R.string.instr_scan_laser_moved)
             !s.scanOn -> ctx.getString(R.string.instr_scan_paused)
             else -> ctx.getString(R.string.instr_scan)
         }
@@ -366,12 +371,10 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 // the photo tip goes with the photos' own line
                 if (photos && s.scanOn) ctx.getString(R.string.instr_scan_photos) else null,
             ).joinToString("\n"),
-            // the numbers behind the checks, for whoever wants them
-            detail = listOfNotNull(r?.let { text.planeCheck(it, s.scanOn) }, r?.let { text.surface(it) }, text.motion(s.motion))
-                .joinToString("\n").ifEmpty { null },
             notice = when {
                 saveError != null -> Notice(ctx.getString(R.string.scan_not_saved_notice, saveError), Notice.Level.WARNING)
-                full -> Notice(ctx.getString(R.string.scan_stopped_full), Notice.Level.WARNING)
+                // the instruction says it already
+                full -> null
                 laserMoved -> Notice(ctx.getString(R.string.scan_laser_moved_notice), Notice.Level.WARNING)
                 // the core ended the last scan: say why until the next one starts
                 !s.sessionOpen && s.endedReason != null -> Notice(s.endedReason, Notice.Level.WARNING)
@@ -383,6 +386,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 else -> resume
             },
             secondary = when {
+                // the laser may not have moved after all: scanning on is the user's call
+                laserMoved && !mustFinish -> resume
                 // nothing to finish before a session is open
                 !mustFinish -> finish.takeIf { s.sessionOpen }
                 // a scan that could not be written can still go on while there is room in memory
@@ -390,8 +395,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 else -> null
             },
             overflow = listOfNotNull(
-                // the laser may not have moved after all: scanning on is the user's call
-                resume.takeIf { laserMoved && !mustFinish },
+                finish.takeIf { laserMoved && !mustFinish },
                 if (photos) PanelAction(ctx.getString(R.string.act_photo_now), enabled = !s.finishing) { actions.snapPhoto() } else null,
                 if (s.sessionOpen) PanelAction(ctx.getString(R.string.act_discard), enabled = !s.finishing) { actions.discardScan() } else null,
             ),
