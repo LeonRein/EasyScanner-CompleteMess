@@ -38,7 +38,7 @@ pub fn slots() -> BTreeMap<String, usize> {
         CALIB_SHARP_CORNERS, CALIB_HOLD, CALIB_RANGE_HINT, CALIB_AIM_X, CALIB_AIM_Y, CALIB_RING_PX,
         CALIB_BALL_X, CALIB_BALL_Y, CALIB_BALL_TARGET_X, CALIB_BALL_TARGET_Y, CALIB_BALL_RING, CALIB_TILT_DEG,
         CALIB_TILT_TOWARD_DEG, CALIB_RANGE_MM, CALIB_RETRY_REASON, STEP, RAN, PLACE_CHECK,
-        PLACE_VIEWS,
+        PLACE_VIEWS, CALIB_MAX_SQUARE_MM, CALIB_MORE_POSES, K_SCAN_ERROR_MM,
     )
     .into_iter()
     .map(|(n, i)| (n.to_string(), i))
@@ -110,7 +110,7 @@ pub fn labels() -> BTreeMap<String, BTreeMap<String, String>> {
 }
 
 /// The calibration's rejection codes (`calib::solve::Rejection::code`).
-fn calib_rejections() -> [(&'static str, i32); 8] {
+fn calib_rejections() -> [(&'static str, i32); 10] {
     [
         ("TOO_FEW_VIEWS", 1),
         ("HIGH_RMS", 2),
@@ -120,6 +120,8 @@ fn calib_rejections() -> [(&'static str, i32); 8] {
         ("SHAPE_UNCERTAIN", 6),
         ("SIZE_CHANGED", 7),
         ("GYRO_UNFITTED", 8),
+        ("BOARD_MOVED", 9),
+        ("TOO_FEW_CORNERS", 10),
     ]
 }
 
