@@ -443,7 +443,8 @@ mod tests {
         let plane = SavedPlane { n: [0.0, 0.8, -0.6], d: -120.0, k: Some(k) };
         save_plane(&dir, "0", &plane, 0.4, 900).unwrap();
         let back = load_plane(&dir, "0").unwrap();
-        assert!(back.fits(&k) && back.fits(&k.for_frame(1440, 1080)));
+        assert!(back.fits(&k));
+        assert!(!back.fits(&k.for_frame(1440, 1080)), "a plane holds only at the size it was fitted at");
         assert!(!back.fits(&Intrinsics { cx: 0.0, ..k }), "a re-calibrated camera makes the plane stale");
         assert!(load_plane(&dir, "1").is_none());
         // the desktop prototype's file has no model: present, but not usable
@@ -493,7 +494,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let board = BoardSpec::default();
         let surface = BoardSurface::for_board(board.width_mm(), board.height_mm(), 2).with_coeffs(vec![-1.0, 0.2, -0.8]).unwrap();
-        let measured = MeasuredSurface { surface, rms_px: 0.21, flat_rms_px: 0.5, height_sigma_mm: 0.04 };
+        let measured = MeasuredSurface { surface, rms_px: 0.21, flat_rms_px: 0.5, height_sigma_mm: 0.04, covered_mm: None };
         save_surface(&dir, &board, &measured).unwrap();
         assert_eq!(load_surface(&dir, &board), Some(measured));
         assert!(load_surface(&dir, &BoardSpec { square_mm: 30.0, ..board }).is_none(), "another board");

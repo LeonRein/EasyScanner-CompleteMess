@@ -452,11 +452,12 @@ Each step lists, in order:
   - `T-4-need-tilt`: the fit is too uncertain → notice to vary height and
     tilt.
   - `T-4-pause`: *Pause*, or leaving the step, pauses. The lines are kept.
-  - `T-4-dark`: the short exposure (section 9) can make a dim board too dark
-    to detect. When the board was found on the last AUTO frames and is not
-    found under SHORT for 1 s, the exposure is raised step-wise up to the
-    8 ms cap, and the hint reads *More light, please*. It stays until the board
-    is found again. This does not invalidate anything. The same rule holds in
+  - `T-4-dark`: the held short exposure (SHORT, section 9) can make a dim
+    board too dark to detect. When the board is not found under it for 1 s,
+    the cap is doubled (4 → 8 ms at most), the camera meters once more, and
+    the new exposure is held again. The hint reads *More light, please* while
+    the board is not found; it stays at the 8 ms cap until the board is found
+    again. This does not invalidate anything. The same rule holds in
     SCAN (`T-5-dark`), where a running scan keeps going and frames without the
     board keep no points (`T-5-board-lost`).
   - `T-4-board-lost`: frames without the board take no line. A hold in
@@ -527,8 +528,10 @@ Each step lists, in order:
   - `T-5-pose-points`: an object hides the markers around it. At scan
     distance a small object in the middle of a 45 mm board leaves only 8–9
     ChArUco corners. The pose in LASER and SCAN, and the poses the gyro fit
-    trusts there, therefore use the ChArUco corners and the four corners of
-    every fully detected marker. The scan gate asks for at least 12 such
+    trusts there, are solved from the ChArUco corners first. Only when these
+    alone fail the gate below are the four corners of every fully detected
+    marker added. Marker corners are about 0.4 px less precise, so they are
+    never mixed into a pose the ChArUco corners already pin down. The scan gate asks for at least 12
     points from at least 3 markers, spread over at least a third of the
     picture's width or height, and a reprojection RMS within its limit. P11
     still holds for the corners used: a partly hidden marker contributes
@@ -617,7 +620,13 @@ Each step lists, in order:
 - `T-nav-redo`: a done step opened again stays on screen until it completes
   again, or until a step before it breaks.
 - `T-nav-leave-stops`: leaving a step pauses what it runs (calibration
-  collection, plane collection, scan). The scan session stays open.
+  collection, plane collection, scan). The core does this itself on every
+  `Cmd.STEP` that names another step: it clears `CALIB_STATE` COLLECTING,
+  `PLANE_ACTIVE` and `SCAN_ON`, keeps the views, lines and the open session
+  with its points, and checkpoints the session. On return the step shows its
+  paused state, and only *Resume* (or *Start*) continues; nothing resumes by
+  itself. The app may send the matching stop command first, but the flow
+  does not depend on it.
 - `T-nav-step-sent`: every step change sends `Cmd.STEP`. A frame that reports
   another step makes the app send it again.
 
@@ -695,7 +704,8 @@ Keywords:
 - **DRAWN / HIDDEN:** for layers.
 - **LOCKED / ALLOWED:** the frame size may or may not change; the focus.
 - **CONTINUOUS:** the AF mode.
-- **AUTO / AUTO ≤ x / SHORT:** the exposure (see the note below).
+- **AUTO / AUTO ≤ x / SHORT:** the exposure (see the note below). SHORT is
+  metered on entry and then held.
 
 A cell may add a condition after " — ". The core's table (`workflow.rs`)
 implements the core rows. The app implements the rows marked *(app)*. The
@@ -769,9 +779,16 @@ Notes on the matrix:
   - AUTO is the camera's auto exposure. AUTO ≤ 8 ms caps the exposure time
     at 8 ms and lets the ISO rise instead: corners blur less under hand
     motion (fact 8).
-  - SHORT is a fixed short exposure for the laser steps, so the stripe is
-    sharp and bright against a dark board. The value (2–5 ms) is Leon's open
-    decision. Until then it is AUTO ≤ 4 ms.
+  - SHORT (Leon's decision, 2026-11-29) is a metered, then held, short
+    exposure for the laser steps. On entry to LASER and on entry to SCAN the
+    camera meters once with auto exposure capped at 4 ms. Exposure time and
+    ISO are then held for the whole step, across its sub-states (LASER idle
+    and collecting; SCAN place, running and paused). They do not follow the
+    scene, so the laser line's brightness does not drift when the line or a
+    dark object comes into view. The next step meters again. Only
+    `T-4-dark` / `T-5-dark` meter again within a step. There is no exposure
+    setting.
+  - In CALIBRATE the exposure follows the scene, capped at 8 ms.
   - An exposure change never invalidates anything (section 6): it changes
     neither K, nor the plane, nor the shape.
 - **`recording` and `calib_recording`** (*Record sessions*) exist only in the
@@ -904,3 +921,6 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
 23. `h::LASER_STATE` reports NONE (searching) where the laser detector is OFF.
     It must report OFF there, so the status never claims a search that does
     not run (P5).
+24. A step change stops collection, but the active flags stay set
+    (`PLANE_ACTIVE`, `SCAN_ON`), so collection resumes on return without
+    *Resume* (`T-nav-leave-stops`).

@@ -11,6 +11,7 @@ mod engine;
 mod frame_out;
 mod session_calib;
 mod surface;
+mod workflow;
 
 // the simulated phone and person: the end-to-end tests' frames, and with
 // the `sim` feature the app's user-journey harness (e2e_tests/sim_jni.rs)

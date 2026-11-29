@@ -158,7 +158,11 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val CALIB_RANGE_MM = 91
         /** Why the targets added since were needed: the last rejection's [Calib] reason, 0 when none. */
         const val CALIB_RETRY_REASON = 92
-        const val LEN = 93
+        /** The guided step the core runs for ([Step] ordinal + 1; 0 is expert mode). */
+        const val STEP = 93
+        /** The components that ran this frame (`frame_out::ran` bits). */
+        const val RAN = 94
+        const val LEN = 95
     }
 
     /** States in [H.GYRO_STATE], mirroring `scan_algo::fusion::GyroState`. */
@@ -167,9 +171,12 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val CALIBRATING = 1
         const val PLATFORM_MOUNT = 2
         const val FITTED_MOUNT = 3
+        /** Not fitted after every round of the calibration's poses: not usable this session. */
+        const val UNUSABLE = 4
 
         fun label(code: Int) = when (code) {
             ABSENT -> "off"
+            UNUSABLE -> "not usable"
             CALIBRATING -> "calibrating (turn the phone)"
             PLATFORM_MOUNT -> "calibrated (platform mount)"
             FITTED_MOUNT -> "calibrated (fitted mount)"
@@ -187,6 +194,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val VERIFIED = 2
         /** The board was laid down anew and its shape re-measured. */
         const val REPLACED = 3
+        /** The calibration's shape, not pinned down by its views: in use, refined by later views. */
+        const val APPROXIMATE = 4
     }
 
     /** Values of [H.LASER_STATE], mirroring `frame_out::laser_state`. */
@@ -208,7 +217,7 @@ class FrameResult(capacity: Int = 32 * 1024) {
         fun label(code: Int) = when (code) {
             KEPT -> "kept"
             POSE_RMS -> "pose fit poor"
-            FEW_CORNERS -> "too few corners"
+            FEW_CORNERS -> "too little of the board"
             AMBIGUOUS -> "pose ambiguous"
             MOVING -> "moving too fast"
             SETTLING -> "settling"
@@ -224,6 +233,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val PHOTO_DUE = 8
         /** A saved calibration became the session's (expert "Use saved"). */
         const val CALIBRATION_ADOPTED = 16
+        /** The camera calibration's solve was accepted (with [CALIBRATION_ADOPTED], whether or not the file was written). */
+        const val CALIBRATION_SOLVED = 64
         /** A calibration view was taken. */
         const val CALIB_CAPTURED = 32
     }
@@ -326,6 +337,11 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val REJECT_IMPLAUSIBLE = 3
         const val REJECT_FOCAL_UNCERTAIN = 4
         const val REJECT_SOLVER_FAILED = 5
+        const val REJECT_SHAPE_UNCERTAIN = 6
+        /** The camera changed its picture size while views were held: they were dropped. */
+        const val REJECT_SIZE_CHANGED = 7
+        /** The gyro is not fitted yet: more tilted poses follow. */
+        const val REJECT_GYRO_UNFITTED = 8
     }
 }
 

@@ -16,6 +16,7 @@
 //! screen flicker between "fits" and "does not fit".
 
 pub mod align;
+pub mod next_view;
 pub mod plan;
 
 pub use align::{Alignment, align, ball, target_pose};
@@ -177,6 +178,12 @@ pub struct Guide {
 }
 
 impl Guide {
+    /// Only the plan's square-on targets: the board's shape measured anew
+    /// through a camera held fixed needs no tilt.
+    pub fn keep_square_on(&mut self) {
+        self.targets.retain(|(t, _)| t.tilt.is_square_on());
+    }
+
     pub fn new(spec: BoardSpec, cfg: GuideCfg, plan_cfg: PlanCfg) -> Self {
         let targets = plan::plan(&spec, &plan_cfg).into_iter().map(|t| (t, TargetState::Open)).collect();
         Guide {
@@ -205,6 +212,11 @@ impl Guide {
     /// The patch's half side (mm).
     pub fn patch_half_mm(&self) -> f64 {
         f64::from(plan::patch_half_squares(&self.spec)) * f64::from(self.spec.square_mm)
+    }
+
+    /// The plan the targets come from.
+    pub fn plan_cfg(&self) -> &PlanCfg {
+        &self.plan_cfg
     }
 
     pub fn targets(&self) -> impl ExactSizeIterator<Item = &(Target, TargetState)> {
@@ -347,6 +359,17 @@ impl Guide {
         let more = plan::extra(&self.spec, &self.plan_cfg, self.extra_rounds);
         let n = more.len();
         self.targets.extend(more.into_iter().map(|t| (t, TargetState::Open)));
+        self.reset_fit();
+        n
+    }
+
+    /// The targets a solve found would help most ([`next_view`]), after a
+    /// solve that did not pin the camera or the board's shape down.
+    /// Returns how many.
+    pub fn add_planned(&mut self, targets: Vec<Target>) -> usize {
+        self.extra_rounds += 1;
+        let n = targets.len();
+        self.targets.extend(targets.into_iter().map(|t| (t, TargetState::Open)));
         self.reset_fit();
         n
     }

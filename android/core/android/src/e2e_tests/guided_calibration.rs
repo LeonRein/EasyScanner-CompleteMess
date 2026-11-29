@@ -10,6 +10,7 @@ use std::time::Duration;
 use scan_algo::calib_guide::{Target, Tilt, target_pose};
 use scan_algo::config;
 use scan_algo::geom::{Intrinsics, V3, add, cross, determinant, norm, scale, sub};
+use scan_algo::surface_monitor::SurfaceState;
 
 use super::camera::{A2, Lens, Light, PhoneCamera, phone_k, printed_a2};
 use super::hand::{Hand, Person, Screen};
@@ -33,10 +34,28 @@ struct Run {
     holds_broken: usize,
     /// Frames the board was out of view.
     no_board: usize,
+    /// The board's shape was measured with the calibration: nothing more
+    /// to do for it once the camera is saved.
+    shape_measured: bool,
+}
+
+/// What the calibration measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    /// The camera and the board's shape together.
+    Full,
+    /// The board's shape only, through the camera calibrated before (the
+    /// board was moved, the lens was not).
+    ShapeOnly,
 }
 
 /// Run the calibration with `person` until it saves or `limit_s` pass.
 fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64, limit_s: f64) -> (Run, PathBuf, Engine) {
+    calibrate_pass(name, Pass::Full, person, cam, start_range_mm, limit_s)
+}
+
+/// Run `pass` with `person` until it ends or `limit_s` pass.
+fn calibrate_pass(name: &str, pass: Pass, person: Person, cam: &PhoneCamera, start_range_mm: f64, limit_s: f64) -> (Run, PathBuf, Engine) {
     let dir = PathBuf::from(format!("./e2e_guided_{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -49,8 +68,20 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
         r#","board":{{"squares_x":{},"squares_y":{},"square_mm":{},"marker_mm":{},"dict":{}}},"sessions_root":{:?}"#,
         A2.squares_x, A2.squares_y, A2.square_mm, A2.marker_mm, A2.dict, sessions
     );
+    if pass == Pass::ShapeOnly {
+        // the camera calibrated before, exactly
+        super::save_truth_intrinsics(&dir, k, None);
+    }
     configure(&mut e, guess, &extra);
-    e.command(cmd::CALIB_START, "");
+    if pass == Pass::ShapeOnly {
+        assert!(e.command(cmd::ADOPT_SAVED, "").contains("in use"), "{}", e.messages());
+    }
+    // the guided flow: the app runs the core for the Calibrate step
+    e.command(cmd::STEP, "calibrate");
+    match pass {
+        Pass::Full => e.command(cmd::CALIB_START, ""),
+        Pass::ShapeOnly => e.command(cmd::CALIB_REMEASURE, ""),
+    };
 
     // the person starts over the middle of the board, roughly square-on
     let start = target_pose(
@@ -124,8 +155,14 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
         }
         was_holding = holding;
         last_target = s.target;
-        if events & ev::INTRINSICS_SAVED != 0 {
+        let shape_verified = out[h::SURFACE_STATE] as i32 == SurfaceState::Verified as i32;
+        let ended = match pass {
+            Pass::Full => events & ev::INTRINSICS_SAVED != 0,
+            Pass::ShapeOnly => shape_verified,
+        };
+        if ended {
             run.saved_after_s = Some(t);
+            run.shape_measured = shape_verified;
             break;
         }
         if out[h::CALIB_STATE] == 2.0 {
@@ -136,6 +173,24 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
         hand.advance(t, dt);
         t += dt;
         frame += 1;
+    }
+    if let (Some(saved), Some(dir)) = (run.saved_after_s, &screens) {
+        // the picture right after: the board's outline and grid are drawn
+        // again, through the new K, also where the board runs far outside
+        // the picture
+        let mut t = saved;
+        for _ in 0..(0.5 * FPS) as usize {
+            hand.advance(t, dt);
+            t += dt;
+            frame += 1;
+            let yuv = cam.shoot(|tau| hand.pose_at(t, tau), t, frame);
+            let out = step_clocked(&mut e, &yuv, cam.clock(t0 + (t * 1e9) as i64));
+            hand.see(t, Screen::read(&out));
+            if (t - saved) >= 0.45 {
+                save_screen(dir, &format!("{name}-saved"), &yuv, &out);
+                break;
+            }
+        }
     }
     eprintln!("{name}: {run:?}\n{}", e.messages());
     (run, dir, e)
@@ -239,12 +294,14 @@ fn check_k(dir: &std::path::Path, truth: &Intrinsics) -> config::IntrinsicsFile 
 fn a_careful_person_calibrates_at_20_cm_by_following_the_screen() {
     let k = phone_k();
     let cam = PhoneCamera::new(A2, k, Lens::PHONE_20CM, 0.016, Light::ROOM, printed_a2());
-    let (run, dir, _e) = calibrate("careful", Person::CAREFUL, &cam, 215.0, 240.0);
+    let (run, dir, e) = calibrate("careful", Person::CAREFUL, &cam, 215.0, 240.0);
     let saved = run.saved_after_s.unwrap_or_else(|| panic!("no calibration after 240 s: {run:?}"));
     // the screen never changed its instruction under the person's hand
     assert_eq!(run.target_jumps, 0);
     // every target was reached: no skip needed, and the hold seldom broke
     assert!(run.captures.len() >= 13, "{run:?}");
+    // the board's shape came with the camera: no separate step for it
+    assert!(run.shape_measured, "{run:?}\n{}", e.messages());
     assert!(run.holds_broken <= 6, "{run:?}");
     // two minutes, as a calibration wizard takes (pose_calib: ~1.5 min)
     assert!(saved < 150.0, "{saved:.0} s");
@@ -258,6 +315,27 @@ fn a_careful_person_calibrates_at_20_cm_by_following_the_screen() {
     let rec = std::fs::read_dir(dir.join("sessions")).unwrap().map(|d| d.unwrap().path()).find(|p| p.is_dir()).expect("a record");
     let lines = std::fs::read_to_string(rec.join(crate::calib::record::FILE_NAME)).unwrap();
     assert!(lines.contains("\"captured\"") && lines.contains("\"outcome\""));
+}
+
+#[test]
+fn a_moved_board_is_measured_again_without_the_camera() {
+    // the camera was calibrated at this focus before; the board was moved:
+    // only its shape is measured again, from a few square-on views
+    let k = phone_k();
+    let cam = PhoneCamera::new(A2, k, Lens::PHONE_20CM, 0.016, Light::ROOM, printed_a2());
+    let (run, dir, e) = calibrate_pass("remeasure", Pass::ShapeOnly, Person::CAREFUL, &cam, 215.0, 120.0);
+    let done = run.saved_after_s.unwrap_or_else(|| panic!("no shape after 120 s: {run:?}\n{}", e.messages()));
+    assert_eq!(run.target_jumps, 0);
+    // the square-on poses and a few next best ones: fewer than a full calibration
+    assert!((5..13).contains(&run.captures.len()), "{run:?}");
+    assert!(done < 60.0, "{done:.0} s");
+    // the camera stayed as it was
+    let f = config::load_intrinsics(&dir, "test").unwrap();
+    assert_eq!((f.fx, f.cx), (k.fx, k.cx));
+    let measured = config::load_surface(&dir, &A2).expect("the shape was measured");
+    let err = measured.surface.max_difference(&printed_a2(), A2.width_mm(), A2.height_mm());
+    eprintln!("shape off by {err:.2} mm (sigma {:.2})", measured.height_sigma_mm);
+    assert!(err < 0.8, "shape off by {err:.2} mm");
 }
 
 #[test]
