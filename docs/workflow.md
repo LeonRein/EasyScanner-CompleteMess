@@ -956,14 +956,14 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
 24. *(fixed)* A step change stops collection, but the active flags stay set
     (`PLANE_ACTIVE`, `SCAN_ON`), so collection resumes on return without
     *Resume* (`T-nav-leave-stops`).
-25. Notices have no precedence: a higher notice waits out the 2.5 s of a
+25. *(fixed)* Notices have no precedence: a higher notice waits out the 2.5 s of a
     lower one (4.3 Screen, P9).
-26. A rejected solve puts its reason only into the instruction, never into
+26. *(fixed)* A rejected solve puts its reason only into the instruction, never into
     the notice slot (4.3 Screen, `T-3-solve-rejected`).
-27. The board shape is shown only as *✓ Board shape*; the result in words
+27. *(fixed)* The board shape is shown only as *✓ Board shape*; the result in words
     (*measured, bends up to x mm* / *approximate*) is missing in CALIBRATE,
     LASER and SCAN (4.3 Screen, P5).
-28. The pose checks and the drawn rings read different states (the square
+28. *(fixed)* The pose checks and the drawn rings read different states (the square
     tick is AIM, the ring AIM and RANGE; while holding, the tilt ring follows
     the raw TILT bit). Both must read one shared function (4.3 Screen).
 29. The shape monitor needs 12 ChArUco corners per view, so beside a centred
