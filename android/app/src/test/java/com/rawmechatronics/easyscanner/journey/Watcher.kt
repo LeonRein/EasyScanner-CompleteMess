@@ -42,6 +42,8 @@ class Watcher {
     private var lastCount: Pair<Int, Int>? = null
     private var lastProgress: Int? = null
     private var noticeSince: Pair<String, Double>? = null
+    /** The notice that went away last, and when: the same one back at once is a blink. */
+    private var noticeGone: Pair<String, Double>? = null
     private val instructionChanges = ArrayDeque<Double>()
     /** The last few instructions with when they appeared, to find A → B → A. */
     private val recentInstructions = ArrayDeque<Pair<String, Double>>()
@@ -82,6 +84,11 @@ class Watcher {
             if (ns != null && s.t - ns.second < MIN_READ_S) {
                 report(s.t, "notice-flicker", false, "Notice \"${ns.first}\" was shown for only ${fmt(s.t - ns.second)} s")?.let(out::add)
             }
+            val gone = noticeGone
+            if (s.notice != null && gone != null && gone.first == s.notice && s.t - gone.second < MIN_READ_S) {
+                report(s.t, "notice-blink", false, "Notice \"${s.notice}\" went away and came back after ${fmt(s.t - gone.second)} s")?.let(out::add)
+            }
+            if (ns != null) noticeGone = ns.first to s.t
             noticeSince = s.notice?.let { it to s.t }
         }
 
