@@ -116,7 +116,7 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
             );
         }
         if events & ev::CALIB_CAPTURED != 0 {
-            eprintln!("{name} {t:5.1} s: took target {:?}", last_target);
+            eprintln!("{name} {t:5.1} s: took target {:?} at {:.0} px/s", last_target, out[h::VIEW_SPEED]);
             run.captures.push(t);
         } else if s.target != last_target && last_target.is_some() && s.target.is_some() {
             run.target_jumps += 1;

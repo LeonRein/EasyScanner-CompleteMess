@@ -73,9 +73,18 @@ pub struct Frame<'a> {
     /// The detected corners whose sharpness could be measured (not those
     /// too near the frame's edge), sharp or not.
     pub measured_corners: usize,
-    /// The corners move slowly enough in the image for a view.
-    pub still: bool,
+    /// How fast the corners move in the image (px/s at
+    /// [`ImageMotion::REF_WIDTH`](scan_algo::image_motion::ImageMotion::REF_WIDTH));
+    /// `None` until two frames saw the board.
+    pub image_speed: Option<f64>,
 }
+
+/// The fastest image motion (px/s at the reference width) a view is taken
+/// at. Stricter than a scan frame's gate: the rolling shutter shears a
+/// moving picture (at 20 ms readout, 1 px top to bottom per 50 px/s at the
+/// analysis width) and a long exposure smears it, and both would go into K
+/// rather than average out over 13 views. 75 px/s is 50 px/s at 1280 px.
+pub const MAX_IMAGE_SPEED_PX_S: f64 = 75.0;
 
 /// What a frame did.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,6 +105,9 @@ pub struct LiveCalibrator {
     job: Option<JoinHandle<Outcome>>,
     rejection: Option<Rejection>,
     last_rms: Option<f64>,
+    /// The stillest frame of the hold so far, with its speed: the view
+    /// taken when the hold is full.
+    stillest: Option<(f64, ViewCorners)>,
 }
 
 impl LiveCalibrator {
@@ -110,6 +122,7 @@ impl LiveCalibrator {
             job: None,
             rejection: None,
             last_rms: None,
+            stillest: None,
         }
     }
 
@@ -203,6 +216,7 @@ impl LiveCalibrator {
 
     fn clear_views(&mut self) {
         self.views.clear();
+        self.stillest = None;
         self.wh = None;
         self.guide = new_guide(self.spec);
         self.rejection = None;
@@ -212,6 +226,7 @@ impl LiveCalibrator {
     pub fn skip(&mut self) {
         if self.state == CalibState::Collecting {
             self.guide.skip();
+            self.stillest = None;
         }
     }
 
@@ -231,12 +246,28 @@ impl LiveCalibrator {
         // is taken where the focus is (a tilted view is sharp in a strip only)
         let first_square_on = self.guide.range_mm().is_none() && self.guide.current().is_some_and(|t| t.tilt.is_square_on());
         let sharp = sharp_count >= self.min_corners && (!first_square_on || 5 * sharp_count >= 4 * f.measured_corners);
-        let obs = f.pose.map(|(pose, k)| Observation { pose, k, still: f.still, sharp });
+        let speed = f.image_speed.filter(|v| v.is_finite());
+        let still = speed.is_some_and(|v| v <= MAX_IMAGE_SPEED_PX_S);
+        let obs = f.pose.map(|(pose, k)| Observation { pose, k, still, sharp });
         let phase = self.guide.step(f.ts_ns, obs);
+        match phase {
+            Phase::Holding { .. } | Phase::Capture => {
+                // the hold ran only on still frames with enough sharp corners;
+                // of those, the one that moved least is the view: a hand's
+                // tremor passes through slower and faster moments
+                if let Some(v) = speed.filter(|_| still && sharp)
+                    && self.stillest.as_ref().is_none_or(|(best, _)| v < *best)
+                {
+                    self.stillest = Some((v, ViewCorners { corners: f.sharp_corners.to_vec(), ids: f.sharp_ids.to_vec() }));
+                }
+            }
+            // a hold that broke starts its search for the stillest frame anew
+            _ => self.stillest = None,
+        }
         if phase == Phase::Capture {
-            // the hold ran only on frames with enough sharp corners
+            let view = self.stillest.take().map_or_else(|| ViewCorners { corners: f.sharp_corners.to_vec(), ids: f.sharp_ids.to_vec() }, |(_, v)| v);
             self.wh = Some(f.wh);
-            self.views.push(ViewCorners { corners: f.sharp_corners.to_vec(), ids: f.sharp_ids.to_vec() });
+            self.views.push(view);
             self.guide.captured();
         }
         Step::Guided(phase)

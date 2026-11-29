@@ -678,9 +678,8 @@ impl Engine {
         }
 
         // ── camera calibration: one target pose at a time, taken when held ──
-        // (still: blur and the rolling shutter's shear would go into K)
-        // held still: the picture neither smeared nor sheared by the rolling shutter
-        let still = self.cfg.view_gate.check_still(image_speed).is_ok();
+        // (still, by the calibration's own stricter limit: blur and the
+        // rolling shutter's shear would go into K)
         self.calib_step = None;
         if self.calib.collecting() {
             let frame = CalibFrame {
@@ -690,7 +689,7 @@ impl Engine {
                 sharp_corners: &self.sharp_corners,
                 sharp_ids: &self.sharp_ids,
                 measured_corners: self.corner_sigma.iter().filter(|s| s.is_some()).count(),
-                still,
+                image_speed,
             };
             let step = self.calib.step(&frame);
             self.calib_step = Some(step);
@@ -748,7 +747,7 @@ impl Engine {
         // from a sweep share one error the jackknife cannot see
         if self.plane_active
             && plane_pose_ok
-            && still
+            && self.cfg.view_gate.check_still(image_speed).is_ok()
             && let Some(s) = &board_stripe
         {
             let before = self.plane_cal.n_lines();
