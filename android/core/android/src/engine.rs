@@ -43,7 +43,7 @@ use scan_algo::volume::Volume;
 use serde::Deserialize;
 
 use crate::board::{BoardTracker, PoseResult, corner_bbox, distance};
-use crate::calib::{CalibState, Calibration, Frame as CalibFrame, LiveCalibrator, Outcome, Start, Step};
+use crate::calib::{CalibState, Calibration, Frame as CalibFrame, LiveCalibrator, Outcome, Rejection, Start, Step};
 use crate::frame_out::{FrameOut, calib_fit, calib_phase, calib_target, ev, h, laser_state, layer, photo_state, plane_advice, scan_stop};
 use crate::session_calib::{SessionCalibration, SessionPlane};
 use crate::size_benchmark::{Detectors, SizeBenchmark};
@@ -529,7 +529,8 @@ impl Engine {
         let Some(file) = self.k_file.clone() else {
             return "no saved camera calibration for this camera".to_string();
         };
-        let calibration = SessionCalibration::new(self.next_calibration, file.intrinsics(), &self.cfg.camera.id, file.focus_diopters);
+        let calibration = SessionCalibration::new(self.next_calibration, file.intrinsics(), &self.cfg.camera.id, file.focus_diopters)
+            .with_scan_error(file.scan_error_mm.unwrap_or(f64::NAN));
         if !calibration.holds_for(&self.cfg.camera.id, focus) {
             return "the saved camera calibration was taken at another focus".to_string();
         }
@@ -785,6 +786,7 @@ impl Engine {
                 self.surface.offer(t_s, || p.surface_view());
             }
         }
+        self.surface.set_scanned(self.cloud.xy_box());
         if let Some(settled) = self.surface.step(&self.dir, t_s, &k) {
             self.surface_settled(settled);
         }
@@ -871,8 +873,12 @@ impl Engine {
             && self.cfg.view_gate.check_still(image_speed).is_ok()
             && let Some(s) = &board_stripe
         {
-            let before = self.plane_cal.n_lines();
+            let (before, repeating) = (self.plane_cal.n_lines(), self.plane_cal.repeating());
             let n_lines = self.plane_cal.add(&s.cam_pts, t_s);
+            if self.plane_cal.repeating() && !repeating {
+                self.events |= ev::MESSAGES;
+                self.msgs.plane = format!("{n_lines} lines — this height and tilt is taken: change both before the next hold");
+            }
             // only a new line changes the status: a fit's verdict stays
             // readable until the next line is in
             if n_lines != before {
@@ -1082,7 +1088,8 @@ impl Engine {
         match self.calib.poll() {
             Some(Outcome::Solved(c)) if c.k_fixed => self.shape_remeasured(c.surface),
             Some(Outcome::Solved(c)) => {
-                let Calibration { k, rms, sigma, dropped, surface, .. } = *c;
+                let approximate = c.approximate();
+                let Calibration { k, rms, sigma, dropped, surface, scan_error_mm, .. } = *c;
                 let file = IntrinsicsFile {
                     fx: k.fx,
                     fy: k.fy,
@@ -1096,11 +1103,14 @@ impl Engine {
                     focus_diopters: self.cfg.camera.focus_diopters,
                     rms_px: Some(rms),
                     sigma_px: Some(sigma),
+                    scan_error_mm: Some(scan_error_mm).filter(|e| e.is_finite()),
                 };
                 let saved = config::save_intrinsics(&self.dir, &file);
                 // this session's calibration, whether or not the file could be written
-                self.session_k =
-                    Some(SessionCalibration::new(self.next_calibration, k, &self.cfg.camera.id, self.cfg.camera.focus_diopters));
+                self.session_k = Some(
+                    SessionCalibration::new(self.next_calibration, k, &self.cfg.camera.id, self.cfg.camera.focus_diopters)
+                        .with_scan_error(scan_error_mm),
+                );
                 self.next_calibration += 1;
                 self.k_base = k;
                 self.camera_model_changed("camera re-calibrated");
@@ -1121,7 +1131,17 @@ impl Engine {
                         // calibration that the next settings change reloads away
                         self.events |= ev::INTRINSICS_SAVED;
                         let outliers = if dropped > 0 { format!(", {dropped} poor views dropped") } else { String::new() };
-                        format!("saved | fx {:.0} ±{:.1} cx {:.0} ±{:.1} rms {rms:.2}px{outliers}{record}", k.fx, sigma[0], k.cx, sigma[2])
+                        let approximate = if approximate {
+                            format!(
+                                " | approximate: more poses could not pin the focal length down, scans err by up to {scan_error_mm:.2} mm more"
+                            )
+                        } else {
+                            String::new()
+                        };
+                        format!(
+                            "saved | fx {:.0} ±{:.1} cx {:.0} ±{:.1} rms {rms:.2}px{outliers}{approximate}{record}",
+                            k.fx, sigma[0], k.cx, sigma[2]
+                        )
                     }
                     Err(e) => format!("solved (rms {rms:.2}px) and in use, but not kept for later: {e}{record}"),
                 };
@@ -1281,11 +1301,16 @@ impl Engine {
     }
 
     /// What the user should change while the laser plane calibration runs
-    /// (`h::PLANE_ADVICE`): only a fit that was tried over the lines so far
-    /// and not saved has advice.
+    /// (`h::PLANE_ADVICE`): a hold that repeats a line taken already, or a
+    /// fit that was tried over the lines so far and not saved.
     fn plane_advice(&self) -> f64 {
         let n_lines = self.plane_cal.n_lines();
-        if !self.plane_active || n_lines == 0 || n_lines != self.plane_solved_at {
+        if !self.plane_active || n_lines == 0 {
+            plane_advice::NONE
+        } else if self.plane_cal.repeating() {
+            // the phone is held as before: no line comes of it (T-4-need-tilt)
+            plane_advice::NEED_TILT
+        } else if n_lines != self.plane_solved_at {
             plane_advice::NONE
         } else if self.plane_fit_scattered() {
             plane_advice::NOT_FLAT
@@ -1431,6 +1456,14 @@ impl Engine {
         o.set(h::CALIB_REJECTION, if self.calib.exhausted() { rejection } else { 0.0 });
         o.set(h::CALIB_RETRY_REASON, rejection);
         o.set(h::CALIB_EXHAUSTED, self.calib.exhausted() as u8 as f64);
+        let max_square_mm = match self.calib.rejection() {
+            Some(Rejection::TooFewCorners { max_square_mm, .. }) => *max_square_mm,
+            _ => f64::NAN,
+        };
+        o.set(h::CALIB_MAX_SQUARE_MM, max_square_mm);
+        o.set(h::CALIB_MORE_POSES, self.calib.more_poses().map_or(f64::NAN, |n| n as f64));
+        let k_scan_error = self.session_k.as_ref().filter(|_| k_ok).map_or(f64::NAN, SessionCalibration::scan_error_mm);
+        o.set(h::K_SCAN_ERROR_MM, k_scan_error);
         o.set(h::CALIB_SHARP_CORNERS, self.sharp_corners.len() as f64);
         guidance_header(o, &self.calib, self.calib_step);
         o.set(h::VIEW_SPEED, self.view_speed.unwrap_or(f64::NAN));
@@ -2343,6 +2376,7 @@ fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>)
         Phase::Holding { progress, still, sharp } => {
             let bits = calib_fit::AIM | calib_fit::RANGE | calib_fit::TILT;
             let bits = bits | if still { calib_fit::STILL } else { 0 } | if sharp { calib_fit::SHARP } else { 0 };
+            let bits = bits | if calib.few_corners() { 0 } else { calib_fit::CORNERS };
             (calib_phase::HOLDING, bits, progress, RangeHint::Fine)
         }
         // taken: the guide has moved on to the next target, and nothing of

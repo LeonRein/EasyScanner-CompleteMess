@@ -1115,6 +1115,7 @@ fn save_truth_intrinsics(dir: &std::path::Path, k: Intrinsics, focus: Option<f64
         focus_diopters: focus,
         rms_px: Some(0.1),
         sigma_px: None,
+        scan_error_mm: None,
     };
     config::save_intrinsics(dir, &file).unwrap();
 }

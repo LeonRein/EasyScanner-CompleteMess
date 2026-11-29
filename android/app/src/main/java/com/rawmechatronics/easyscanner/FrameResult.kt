@@ -166,7 +166,13 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val PLACE_CHECK = 95
         /** Views that check has taken, of [Place.VIEWS]. */
         const val PLACE_VIEWS = 96
-        const val LEN = 97
+        /** The largest board square (mm) that gives enough sharp corners at the calibration's distance, while it stopped for too few ([Calib.REJECT_TOO_FEW_CORNERS]); NaN otherwise. */
+        const val CALIB_MAX_SQUARE_MM = 97
+        /** About how many more poses the last rejected solve still needs, counting down as poses are taken; NaN before a rejected solve and once one is saved. */
+        const val CALIB_MORE_POSES = 98
+        /** What the focal uncertainty of the calibration in use may add to a scan (mm RMS); above [Calib.MAX_FOCAL_SCAN_ERROR_MM] it is approximate and the accuracy reduced. NaN when not known. */
+        const val K_SCAN_ERROR_MM = 99
+        const val LEN = 100
     }
 
     /** States in [H.PLACE_CHECK], mirroring `scan_algo::placement_check::PlacementState`. */
@@ -280,6 +286,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val TILT = 4
         const val STILL = 8
         const val SHARP = 16
+        /** Enough corners are in view to judge their sharpness: without it a missing [SHARP] means too few corners, not blur. */
+        const val CORNERS = 32
     }
 
     /** Target states in the [Layer.CALIB_PLAN] layer, mirroring `frame_out::calib_target`. */
@@ -360,6 +368,10 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val REJECT_GYRO_UNFITTED = 8
         /** The board's shape from the earlier and the later views disagree: it moved or bent, the poses start again. */
         const val REJECT_BOARD_MOVED = 9
+        /** Too few sharp corners per view at this distance: the pass is paused with its views kept; [H.CALIB_MAX_SQUARE_MM] names the square size that would do. Start continues anyway. */
+        const val REJECT_TOO_FEW_CORNERS = 10
+        /** Above this [H.K_SCAN_ERROR_MM] (mm) a saved calibration is approximate: show that the scan's accuracy is reduced. */
+        const val MAX_FOCAL_SCAN_ERROR_MM = 0.05
     }
 }
 

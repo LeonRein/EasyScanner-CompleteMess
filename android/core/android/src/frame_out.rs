@@ -163,7 +163,21 @@ pub mod h {
     pub const PLACE_CHECK: usize = 95;
     /// Views that check has taken, of `placement_check::VIEWS`.
     pub const PLACE_VIEWS: usize = 96;
-    pub const LEN: usize = 97;
+    /// The largest board square (mm) that gives enough sharp corners at the
+    /// calibration's distance, while it stopped for too few
+    /// (`calib::Rejection::TooFewCorners`, `T-3-too-few-corners`); NaN
+    /// otherwise.
+    pub const CALIB_MAX_SQUARE_MM: usize = 97;
+    /// About how many more poses the last rejected solve still needs,
+    /// counting down as poses are taken (`n·(σ/goal)² − n`); NaN before a
+    /// rejected solve and once one is saved.
+    pub const CALIB_MORE_POSES: usize = 98;
+    /// What the focal uncertainty of the calibration in use may add to a
+    /// scan (mm RMS); above `calib::MAX_FOCAL_SCAN_ERROR_MM` (0.05) the
+    /// calibration is approximate and the scan's accuracy reduced, which
+    /// the app says. NaN without a calibration or when not known.
+    pub const K_SCAN_ERROR_MM: usize = 99;
+    pub const LEN: usize = 100;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -203,6 +217,10 @@ pub mod calib_fit {
     pub const STILL: u32 = 8;
     /// Enough of its corners are sharp.
     pub const SHARP: u32 = 16;
+    /// Enough corners are in view to judge their sharpness: without it a
+    /// missing [`SHARP`] means a board too coarse for the picture (or too
+    /// little of it in view), not a blurred one.
+    pub const CORNERS: u32 = 32;
 }
 
 /// The state of a target in the `layer::CALIB_PLAN` layer.
@@ -244,7 +262,8 @@ pub mod scan_stop {
 pub mod plane_advice {
     /// Collecting, or nothing tried yet.
     pub const NONE: f64 = 0.0;
-    /// The last fit was too uncertain: the lines need more height and tilt between them.
+    /// The last fit was too uncertain, or the phone is held as at an earlier
+    /// hold: the lines need more height and tilt between them.
     pub const NEED_TILT: f64 = 1.0;
     /// The lines do not lie on one plane: something other than the empty board is in the stripe.
     pub const NOT_FLAT: f64 = 2.0;

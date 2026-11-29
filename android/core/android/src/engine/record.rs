@@ -73,7 +73,7 @@ impl Engine {
             corners: corners.map(|((p, id), s)| (id, p.x, p.y, s.unwrap_or(f32::NAN))).collect(),
             pose: pose.map(PoseLine::from),
             image_speed: self.image_speed,
-            verdict: step_verdict(step),
+            verdict: step_verdict(step, self.calib.few_corners()),
             image,
         };
         let written = if rec.image_due(ts_ns) { rec.image(ts_ns, gray, stride, wh).map(Some) } else { Ok(None) }
@@ -190,14 +190,16 @@ fn recording_header(cfg: &Config) -> Header {
     }
 }
 
-/// What a calibration frame did, for the calibration's record.
-fn step_verdict(step: Step) -> &'static str {
+/// What a calibration frame did, for the calibration's record;
+/// `few_corners`: too few corners were in view to judge their sharpness.
+fn step_verdict(step: Step, few_corners: bool) -> &'static str {
     match step {
         Step::Idle => "not_collecting",
         Step::Guided(Phase::Finished) => "finished",
         Step::Guided(Phase::NoBoard) => "no_pose",
         Step::Guided(Phase::Aligning { .. }) => "aligning",
         Step::Guided(Phase::Holding { still: false, .. }) => "holding_moving",
+        Step::Guided(Phase::Holding { sharp: false, .. }) if few_corners => "holding_few_corners",
         Step::Guided(Phase::Holding { sharp: false, .. }) => "holding_blurred",
         Step::Guided(Phase::Holding { .. }) => "holding",
         Step::Guided(Phase::Capture) => "captured",

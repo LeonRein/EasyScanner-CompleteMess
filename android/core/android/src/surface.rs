@@ -8,7 +8,7 @@ use scan_algo::board_surface::{BoardSurface, SurfaceFit, SurfaceView};
 use scan_algo::config::{self, BoardSpec, SurfaceCfg};
 use scan_algo::geom::Intrinsics;
 use scan_algo::placement_check::{PlacementCheck, PlacementFrame, PlacementState};
-use scan_algo::surface_monitor::{MeasuredSurface, SurfaceMonitor, SurfaceState, Verdict};
+use scan_algo::surface_monitor::{FitOutcome, MeasuredSurface, SurfaceMonitor, SurfaceState, Verdict};
 
 /// The plane z = 0, for a disabled shape model.
 static FLAT: BoardSurface = BoardSurface::flat();
@@ -17,7 +17,7 @@ pub struct SurfaceTracker {
     cfg: SurfaceCfg,
     board: BoardSpec,
     monitor: SurfaceMonitor,
-    job: Option<JoinHandle<Option<SurfaceFit>>>,
+    job: Option<JoinHandle<FitOutcome>>,
     placement: PlacementCheck,
 }
 
@@ -130,7 +130,7 @@ impl SurfaceTracker {
         }
         let mut out = None;
         if self.job.as_ref().is_some_and(JoinHandle::is_finished) {
-            let result = self.job.take().and_then(|j| j.join().ok()).flatten();
+            let result = self.job.take().and_then(|j| j.join().ok()).unwrap_or_default();
             out = Some(self.settle(dir, result));
         }
         if self.job.is_none()
@@ -140,6 +140,12 @@ impl SurfaceTracker {
             self.job = Some(std::thread::spawn(move || job.run(&k)));
         }
         out
+    }
+
+    /// The part of the board under the scanned points (see
+    /// [`SurfaceMonitor::set_scanned`]).
+    pub fn set_scanned(&mut self, region: Option<[[f64; 2]; 2]>) {
+        self.monitor.set_scanned(region);
     }
 
     /// Check the shape anew: the scan's `place` was entered
@@ -175,7 +181,7 @@ impl SurfaceTracker {
         Some(self.saved(dir, verdict))
     }
 
-    fn settle(&mut self, dir: &Path, result: Option<SurfaceFit>) -> Settled {
+    fn settle(&mut self, dir: &Path, result: FitOutcome) -> Settled {
         let verdict = self.monitor.accept(result);
         self.saved(dir, verdict)
     }
