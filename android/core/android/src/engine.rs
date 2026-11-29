@@ -785,6 +785,7 @@ impl Engine {
                 self.surface.offer(t_s, || p.surface_view());
             }
         }
+        self.surface.set_scanned(self.cloud.xy_box());
         if let Some(settled) = self.surface.step(&self.dir, t_s, &k) {
             self.surface_settled(settled);
         }
@@ -1548,6 +1549,12 @@ impl Engine {
     #[cfg(test)]
     pub(crate) fn board_shape(&self) -> &BoardSurface {
         self.surface.surface()
+    }
+
+    /// The gyro calibration in use, for tests.
+    #[cfg(test)]
+    pub(crate) fn gyro_fit(&self) -> Option<&scan_algo::imu::GyroFit> {
+        self.fusion.gyro_fit()
     }
 
     /// The scan's cloud, for tests that need points without rendering an

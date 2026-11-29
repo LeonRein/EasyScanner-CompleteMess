@@ -114,12 +114,55 @@ pub struct FitJob {
     start: BoardSurface,
     width_mm: f64,
     height_mm: f64,
+    /// A check of the recent views: the shape in use, to see whether it
+    /// explains their corners.
+    check: Option<MeasuredSurface>,
 }
 
 impl FitJob {
-    pub fn run(&self, k: &Intrinsics) -> Option<SurfaceFit> {
-        fit(k, &self.start, &self.views, self.width_mm, self.height_mm)
+    pub fn run(&self, k: &Intrinsics) -> FitOutcome {
+        let explained = self.check.as_ref().filter(|m| SurfaceMonitor::explains(k, m, &self.views)).and_then(|_| corner_box(&self.views));
+        FitOutcome { fit: fit(k, &self.start, &self.views, self.width_mm, self.height_mm), explained }
     }
+}
+
+/// What a [`FitJob`] found, for [`SurfaceMonitor::accept`].
+#[derive(Clone, Debug, Default)]
+pub struct FitOutcome {
+    /// The fit; `None` when it failed.
+    pub fit: Option<SurfaceFit>,
+    /// A check whose corners the shape in use explains: the part of the
+    /// board they cover (mm, low and high corner).
+    pub explained: Option<[[f64; 2]; 2]>,
+}
+
+impl From<Option<SurfaceFit>> for FitOutcome {
+    fn from(fit: Option<SurfaceFit>) -> Self {
+        FitOutcome { fit, explained: None }
+    }
+}
+
+/// The box (mm, low and high corner) the corners of `views` span.
+fn corner_box<'a>(views: impl IntoIterator<Item = &'a SurfaceView>) -> Option<[[f64; 2]; 2]> {
+    let corners = views.into_iter().flat_map(|v| &v.xy);
+    let (lo, hi) = corners.fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| {
+        ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])])
+    });
+    (lo[0] <= hi[0] && lo[1] <= hi[1]).then_some([lo, hi])
+}
+
+/// Whether the `boxes` together cover `target` (all mm, low and high
+/// corner), judged on a grid of [`SurfaceMonitor::COVER_CELL_MM`] cells.
+fn covers(boxes: &[[[f64; 2]; 2]], target: [[f64; 2]; 2]) -> bool {
+    let [lo, hi] = target;
+    let cells = |span: f64| ((span / SurfaceMonitor::COVER_CELL_MM).ceil() as usize).max(1);
+    let (nx, ny) = (cells(hi[0] - lo[0]), cells(hi[1] - lo[1]));
+    (0..nx).all(|i| {
+        (0..ny).all(|j| {
+            let p = [lo[0] + (i as f64 + 0.5) / nx as f64 * (hi[0] - lo[0]), lo[1] + (j as f64 + 0.5) / ny as f64 * (hi[1] - lo[1])];
+            boxes.iter().any(|[l, h]| (l[0]..=h[0]).contains(&p[0]) && (l[1]..=h[1]).contains(&p[1]))
+        })
+    })
 }
 
 /// See the [module documentation](self).
@@ -143,6 +186,11 @@ pub struct SurfaceMonitor {
     /// The last job was a check of the recent views: the next one, when
     /// both are due, measures from the long-term set.
     last_was_check: bool,
+    /// The parts of the board where checks found a stand-in unchanged.
+    confirmed: std::collections::VecDeque<[[f64; 2]; 2]>,
+    /// The part of the board under the scanned points (see
+    /// [`Self::set_scanned`]).
+    scanned: Option<[[f64; 2]; 2]>,
 }
 
 impl SurfaceMonitor {
@@ -178,8 +226,15 @@ impl SurfaceMonitor {
     pub const POOL_MIN_VIEWS: usize = 3;
     /// … with this many corners together…
     pub const POOL_MIN_CORNERS: usize = 24;
-    /// … covering this share of the board's width and of its height.
+    /// … covering this share of the board along one axis; across it any
+    /// extent will do (a scan beside an object sees a strip of the board).
     pub const POOL_MIN_EXTENT: f64 = 1.0 / 3.0;
+    /// Grid cell (mm) on which checks' confirmations are matched against
+    /// the scanned region: a fraction of a board square.
+    pub const COVER_CELL_MM: f64 = 5.0;
+    /// Confirmations kept for a stand-in; the oldest go first. At one check
+    /// every [`Self::REFIT_S`] that is several minutes of scanning.
+    pub const MAX_CONFIRMATIONS: usize = 256;
 
     /// For a `width`×`height` mm board, with height terms up to `degree`
     /// (clamped to [`MIN_DEGREE`]..=[`MAX_DEGREE`]).
@@ -197,6 +252,8 @@ impl SurfaceMonitor {
             last_job_s: None,
             recent: std::collections::VecDeque::new(),
             last_was_check: false,
+            confirmed: std::collections::VecDeque::new(),
+            scanned: None,
         }
     }
 
@@ -213,6 +270,7 @@ impl SurfaceMonitor {
         self.state = SurfaceState::Measuring;
         self.suspect = None;
         self.stand_in = false;
+        self.confirmed.clear();
     }
 
     /// Use the shape a camera calibration measured, through the K now in
@@ -246,6 +304,7 @@ impl SurfaceMonitor {
         if self.current.is_some() {
             self.stand_in = true;
             self.suspect = None;
+            self.confirmed.clear();
             self.state = SurfaceState::Measuring;
         }
     }
@@ -294,14 +353,21 @@ impl SurfaceMonitor {
     /// The recent views say enough to check the shape in use: enough of
     /// them, with enough corners, over enough of the board.
     fn pool_ready(&self) -> bool {
-        let corners = self.recent.iter().flat_map(|(_, v)| &v.xy);
-        let (lo, hi) = corners.clone().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| {
-            ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])])
+        let corners: usize = self.recent.iter().map(|(_, v)| v.xy.len()).sum();
+        let along = corner_box(self.recent.iter().map(|(_, v)| v)).is_some_and(|[lo, hi]| {
+            hi[0] - lo[0] >= Self::POOL_MIN_EXTENT * self.width_mm || hi[1] - lo[1] >= Self::POOL_MIN_EXTENT * self.height_mm
         });
-        self.recent.len() >= Self::POOL_MIN_VIEWS
-            && corners.count() >= Self::POOL_MIN_CORNERS
-            && hi[0] - lo[0] >= Self::POOL_MIN_EXTENT * self.width_mm
-            && hi[1] - lo[1] >= Self::POOL_MIN_EXTENT * self.height_mm
+        self.recent.len() >= Self::POOL_MIN_VIEWS && corners >= Self::POOL_MIN_CORNERS && along
+    }
+
+    /// The part of the board (mm, low and high corner) under the points
+    /// scanned so far, `None` without any: a stand-in shape counts as
+    /// verified once checks found it unchanged over all of it.
+    pub fn set_scanned(&mut self, region: Option<[[f64; 2]; 2]>) {
+        self.scanned = region.map(|[lo, hi]| {
+            let clamp = |p: [f64; 2]| [p[0].clamp(0.0, self.width_mm), p[1].clamp(0.0, self.height_mm)];
+            [clamp(lo), clamp(hi)]
+        });
     }
 
     /// A fit, at most every [`Self::REFIT_S`]: of the views collected once
@@ -324,10 +390,11 @@ impl SurfaceMonitor {
         self.last_was_check = is_check;
         let views = if is_check { self.recent.iter().map(|(_, v)| v.clone()).collect() } else { self.views.views() };
         self.last_job_s = Some(t_s);
-        Some(FitJob { views, start: self.start(), width_mm: self.width_mm, height_mm: self.height_mm })
+        let check = if is_check { self.current.clone() } else { None };
+        Some(FitJob { views, start: self.start(), width_mm: self.width_mm, height_mm: self.height_mm, check })
     }
 
-    /// Weigh a finished fit (`None` when it failed) against the shape in use.
+    /// Weigh a finished job's outcome against the shape in use.
     ///
     /// A fit must pin the shape down ([`Self::MAX_SIGMA_MM`]) to measure,
     /// confirm or refine it. To show that the board changed it need not: a
@@ -335,9 +402,15 @@ impl SurfaceMonitor {
     /// uncertainty, which that tolerance already counts. Beside an object
     /// at scan distance the views see only part of the board, and their
     /// fits stay at 0.3–0.5 mm; a board laid down anew differs by mm.
-    pub fn accept(&mut self, result: Option<SurfaceFit>) -> Verdict {
-        let Some(new) = result.filter(|f| f.height_sigma_mm.is_finite()) else {
-            return Verdict::Undetermined;
+    ///
+    /// Short of a change, a check whose corners the shape in use explains
+    /// ([`FitOutcome::explained`]) confirms it where those corners lie,
+    /// tight fit or not; a stand-in is verified once such confirmations
+    /// cover the scanned region ([`Self::set_scanned`]).
+    pub fn accept(&mut self, outcome: impl Into<FitOutcome>) -> Verdict {
+        let FitOutcome { fit, explained } = outcome.into();
+        let Some(new) = fit.filter(|f| f.height_sigma_mm.is_finite()) else {
+            return explained.map_or(Verdict::Undetermined, |region| self.explained(region, f64::NAN));
         };
         if new.rms_px.is_nan() || new.rms_px > Self::MAX_RMS_PX {
             self.views.clear();
@@ -358,8 +431,8 @@ impl SurfaceMonitor {
         let difference_mm = self.difference(old, &new);
         if difference_mm <= self.tolerance(old, &new) {
             if !determined || self.stand_in {
-                // too loose a fit to verify anything
-                return Verdict::Undetermined;
+                // too loose a fit to verify anything by itself
+                return explained.map_or(Verdict::Undetermined, |region| self.explained(region, difference_mm));
             }
             self.suspect = None;
             self.state = SurfaceState::Verified;
@@ -385,6 +458,27 @@ impl SurfaceMonitor {
         self.current = Some(new);
         self.state = SurfaceState::Replaced;
         Verdict::Replaced { difference_mm }
+    }
+
+    /// A check found the shape in use unchanged over `region`. It never
+    /// refines the shape. A stand-in counts as verified only once such
+    /// regions cover the scanned one; until then nothing is decided.
+    fn explained(&mut self, region: [[f64; 2]; 2], difference_mm: f64) -> Verdict {
+        if self.current.is_none() {
+            return Verdict::Undetermined;
+        }
+        if self.stand_in {
+            if self.confirmed.len() == Self::MAX_CONFIRMATIONS {
+                self.confirmed.pop_front();
+            }
+            self.confirmed.push_back(region);
+            if !self.scanned.is_some_and(|s| covers(self.confirmed.make_contiguous(), s)) {
+                return Verdict::Undetermined;
+            }
+        }
+        self.suspect = None;
+        self.state = SurfaceState::Verified;
+        Verdict::Confirmed { difference_mm, refined: false }
     }
 
     /// Judge the shape in use from a few views taken on purpose, right
@@ -624,7 +718,7 @@ mod tests {
                 }
             }
             let fit = m.job(t).expect("enough views").run(&k());
-            let sigma = fit.as_ref().map_or(f64::NAN, |f| f.height_sigma_mm);
+            let sigma = fit.fit.as_ref().map_or(f64::NAN, |f| f.height_sigma_mm);
             assert!(sigma > SurfaceMonitor::MAX_SIGMA_MM, "the test needs loose fits: σ {sigma:.2} mm");
             fit
         };
@@ -667,6 +761,47 @@ mod tests {
         assert!(verdicts.iter().any(|v| matches!(v, Verdict::Suspect { .. })), "{verdicts:?}");
         assert!(matches!(verdicts.last(), Some(Verdict::Replaced { .. })), "{verdicts:?}");
         assert!(m.surface().max_difference(&flat, W, H) < 0.5, "{verdicts:?}");
+    }
+
+    #[test]
+    fn a_stand_in_is_verified_by_checks_that_cover_the_scanned_region() {
+        // views from far and steep: every fit stays loose, so only the
+        // residual check can find the stand-in unchanged
+        let mut rng = Rng::new(23);
+        let mut m = SurfaceMonitor::new(W, H, 3);
+        let shape = warped();
+        m.stand_in(MeasuredSurface { surface: shape.clone(), rms_px: 0.6, flat_rms_px: 1.0, height_sigma_mm: 0.1, covered_mm: None });
+        let mut run = |m: &mut SurfaceMonitor, t0: f64, rng: &mut Rng| {
+            let mut verdicts = Vec::new();
+            let mut t = t0;
+            for i in 0..40 {
+                let az = 60.0 * (i % 6) as f64 + 30.0 * (i / 6 % 2) as f64;
+                m.offer(t, observe(&shape, &view_pose(70.0 + 10.0 * (i % 2) as f64, az, 700.0), 0.6, rng));
+                if let Some(job) = m.job(t) {
+                    let outcome = job.run(&k());
+                    if let Some(f) = &outcome.fit {
+                        assert!(f.height_sigma_mm > SurfaceMonitor::MAX_SIGMA_MM, "the test needs loose fits: {f:?}");
+                    }
+                    verdicts.push(m.accept(outcome));
+                }
+                t += 0.1;
+            }
+            verdicts
+        };
+        // nothing scanned yet: nothing to verify
+        let verdicts = run(&mut m, 0.0, &mut rng);
+        assert!(verdicts.iter().all(|v| *v == Verdict::Undetermined), "{verdicts:?}");
+        assert_eq!(m.state(), SurfaceState::Measuring);
+        // points beyond anything the checks saw: still open
+        m.set_scanned(Some([[-50.0, -50.0], [W + 50.0, 1.0]]));
+        let verdicts = run(&mut m, 10.0, &mut rng);
+        assert!(verdicts.iter().all(|v| *v == Verdict::Undetermined), "{verdicts:?}");
+        // points over the board's middle, which the checks covered
+        m.set_scanned(Some([[0.4 * W, 0.4 * H], [0.6 * W, 0.6 * H]]));
+        let verdicts = run(&mut m, 20.0, &mut rng);
+        assert!(verdicts.iter().any(|v| matches!(v, Verdict::Confirmed { refined: false, .. })), "{verdicts:?}");
+        assert_eq!(m.state(), SurfaceState::Verified);
+        assert_eq!(m.surface(), &shape, "a loose fit never refines");
     }
 
     #[test]
