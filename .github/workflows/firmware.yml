@@ -11,6 +11,8 @@ on:
     branches: [main]
     paths: ["firmware/**", "protocol/**", ".github/workflows/firmware.yml"]
   pull_request:
+    # a draft runs nothing; marking it ready runs it
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ["firmware/**", "protocol/**", ".github/workflows/firmware.yml"]
   workflow_dispatch:
 
@@ -27,6 +29,7 @@ env:
 jobs:
   protocol:
     name: laser-link protocol (host tests)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,6 +48,7 @@ jobs:
 
   laser-switch:
     name: laser-switch firmware (ESP32-S3)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     defaults:
       run:

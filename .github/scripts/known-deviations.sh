@@ -9,6 +9,8 @@
 #   fails, so its mark is removed and the test joins the normal suite;
 # - a build failure fails the script.
 #
+# Otherwise it only reports: a known deviation is no failure of the build.
+#
 # Run from android/core, with the host OpenCV set up.
 set -uo pipefail
 

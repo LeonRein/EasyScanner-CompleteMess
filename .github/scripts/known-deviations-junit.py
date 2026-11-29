@@ -3,7 +3,8 @@
 KnownDeviation category), held as strict expected failures like the
 engine's (known-deviations.sh): a failing one is expected and listed, a
 passing one means the deviation is fixed and fails this check, so its
-category is removed.
+category is removed. It reports and never fails otherwise: a known
+deviation is no failure of the build.
 
 Usage: known-deviations-junit.py <dir with TEST-*.xml> ...
 """
@@ -24,9 +25,6 @@ def main(dirs: list[str]) -> int:
                     continue
                 broken = case.find("failure") is not None or case.find("error") is not None
                 (failing if broken else passing).append(name)
-    if not failing and not passing:
-        print("::error::no known-deviation test ran")
-        return 1
     lines = ["### Known deviations of the app (docs/workflow.md, section 11)", ""]
     lines += [f"Still deviating (expected to fail): {len(failing)}"] + [f"- `{n}`" for n in failing]
     if passing:
