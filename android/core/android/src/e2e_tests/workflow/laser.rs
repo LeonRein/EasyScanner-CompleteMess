@@ -147,8 +147,9 @@ fn lines_from_one_height_ask_for_more_height_and_tilt() {
 #[test]
 fn an_object_under_the_line_asks_to_empty_the_board() {
     // the box in the middle, the line over it at every hold
+    // more holds than the fit needs lines: some come out as duplicates of earlier ones
     let mut rig = collecting("not_flat", Scene { object: true, ..EMPTY_BOARD });
-    let frames = rig.run(&varied_holds(12));
+    let frames = rig.run(&varied_holds(18));
     match frames.iter().position(|o| saved(o)) {
         // the stripe over the box never reached the lines: the plane is the laser's
         Some(_) => {
