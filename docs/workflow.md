@@ -803,8 +803,8 @@ Notes on the matrix:
 
 | Tier | When | What | Budget |
 |---|---|---|---|
-| Fast | every push to a PR | formatting and lint; Rust unit tests; JVM unit tests (`Wizard`, `SessionProgress`, focus and panel logic); the matrix test; the rule tests of the core that run on synthetic headers, without rendered frames; the debug APK build | ≤ 10 min wall clock |
-| Changed area | every push to a PR, filtered by path | the realistic e2e tests of a component (calibration, plane, scan, shape) when its core files or the e2e harness change; the panel screenshots when layouts, strings, `GuidedPanels` or `OverlayView` change; the firmware jobs when `firmware/` changes | ≤ 20 min more |
+| Fast | every push to a PR | formatting and lint; Rust unit tests; JVM unit tests (`Wizard`, `SessionProgress`, focus and panel logic); the matrix against the core's step table (no frames); the rule tests of the core that run on synthetic headers, without rendered frames; the debug APK build | ≤ 10 min wall clock |
+| Changed area | every push to a PR, filtered by path | the matrix's rendered-frame column runs, when the core or the e2e harness changes; the realistic e2e tests of a component (calibration, plane, scan, shape) when its core files or the e2e harness change; the panel screenshots when layouts, strings, `GuidedPanels` or `OverlayView` change; the firmware jobs when `firmware/` changes | ≤ 20 min more |
 | Full | merge to `main`, nightly, and before every APK handed to Leon | everything above, every e2e test regardless of path, screenshots at both sizes, the release-variant test (`P12`), and the long realistic runs (tremor, defocus, many seeds) | no limit |
 
 A test is placed in the cheapest tier that still catches the bug it is
@@ -852,11 +852,13 @@ never to *Fast*. An APK for Leon is built only from a commit that passed
 ## 11. Where the code differs today
 
 This list is for the implementation. Each item is a bug against this
-document, and each gets a test named after the rule it breaks.
+document, and each gets a test named after the rule it breaks. Items keep
+their numbers, because tests cite them as §11.N. A fixed item starts with
+*(fixed)* and stays in the list.
 
-1. The core has no notion of the step. Board detection, corner sharpness,
+1. *(fixed)* The core has no notion of the step. Board detection, corner sharpness,
    gyro, shape views and the laser detector run in every step (P8, section 9).
-2. The laser detector runs whenever the calibration does not collect or
+2. *(fixed)* The laser detector runs whenever the calibration does not collect or
    solve: in BOARD, FOCUS, CALIBRATE.idle and after the solve. The layers
    follow the calibration state, not the step.
 3. After a rejected solve the set goes back to collecting, also when the
@@ -882,7 +884,8 @@ document, and each gets a test named after the rule it breaks.
 10. A camera error does not checkpoint an open scan (`L-camera-error`).
 11. Laser detection switched off in expert mode stays off in the guided flow
     (`T-expert-isolated`). The `draw.*` settings act on the guided flow.
-12. The cloud of a finished scan stays drawn on SAVED.
+12. The cloud of a finished scan stays drawn on SAVED. Its test needs a
+    scanned cloud, so it can pass only once 22 is fixed.
 13. There is no exposure control per step (section 9, `exposure`).
 14. No step waits for the lens to report stationary (`T-2-settled`).
 15. *Start* in SCAN does not wait for the shape after the object is placed
