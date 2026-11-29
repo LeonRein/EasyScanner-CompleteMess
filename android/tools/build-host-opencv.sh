@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# A host build of OpenCV for the engine's e2e tests and the user journey:
-# the modules the core links (core, imgproc, calib3d, features2d, flann,
-# objdetect), at the version CI uses. Distribution packages are too old for
-# the ChArUco detector (Ubuntu 24.04 ships 4.6; it needs 4.7+).
+# A host build of OpenCV for the engine's e2e tests and the user journey,
+# where the system has none recent enough (4.7+ for the ChArUco detector;
+# Ubuntu 24.04 ships 4.6, Arch's `opencv` package is fine and needs none of
+# this): the modules the core links (core, imgproc, calib3d, features2d,
+# flann, objdetect), at the version CI uses.
 #
-#   android/tools/build-host-opencv.sh [prefix]     (default ~/.local/opencv-4.12.0)
+#   android/tools/build-host-opencv.sh <prefix>
 #
 # Needs git, cmake, ninja and a C++ compiler; ~10 minutes on 4 cores.
 # Then: OPENCV_PREFIX=<prefix> android/tools/user-journey.sh
 set -euo pipefail
 
 version=4.12.0
-prefix="${1:-$HOME/.local/opencv-$version}"
+prefix="${1:?give the install prefix, e.g. /opt/opencv-$version}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 

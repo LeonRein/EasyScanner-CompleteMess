@@ -343,13 +343,15 @@ camera renders the frames, and a simulated person moves the phone by what
 the screen shows and taps its buttons (`app/src/test/.../journey`). It
 reports what a user would notice: board overlay off the board, counters
 running backwards, flickering text, a step that gets nowhere, the laser
-detector while calibrating. No device or emulator is needed. With the host
-OpenCV above, on any checked-out branch:
+detector while calibrating. No device or emulator is needed. With a host
+OpenCV 4.7+ (the system's, found through pkg-config, e.g. Arch's `opencv`;
+or one built by `tools/build-host-opencv.sh <prefix>` and passed as
+`OPENCV_PREFIX=<prefix>`, where the system's is older, as on Ubuntu), on any
+checked-out branch:
 
 ```
-android/tools/build-host-opencv.sh ~/.local/opencv-4.12.0       # once: host OpenCV 4.12 (~10 min)
-OPENCV_PREFIX=~/.local/opencv-4.12.0 android/tools/user-journey.sh   # both journeys, ~20 min each
-OPENCV_PREFIX=~/.local/opencv-4.12.0 android/tools/user-journey.sh --only careful --strict
+android/tools/user-journey.sh                          # both journeys, ~20 min each
+android/tools/user-journey.sh --only careful --strict  # fail on a blocking finding
 ```
 
 Results land in `app/build/journey/<journey>/`: `report.md` (findings and

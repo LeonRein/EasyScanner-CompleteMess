@@ -8,8 +8,10 @@
 #
 # Needs: a JDK 17, the Android SDK (platform android-36, build-tools 36.1.0;
 # ANDROID_HOME or android/local.properties), Rust, libclang, and a host
-# OpenCV 4.7+ with objdetect (README -> Toolchain -> host OpenCV), given by
-#   OPENCV_PREFIX=<install prefix>   (lib/ and include/opencv4/ below it)
+# OpenCV 4.7+ with objdetect: the system's (found through pkg-config, e.g.
+# Arch's `opencv` package), or a build of its own given by
+#   OPENCV_PREFIX=<install prefix>   (lib/ and include/opencv4/ below it;
+#                                     tools/build-host-opencv.sh makes one)
 # ffmpeg is optional (videos).
 #
 # Results: android/app/build/journey/<journey>/{report.md, findings.json,
@@ -31,17 +33,28 @@ while [ $# -gt 0 ]; do
         *) echo "--only takes careful or shaky" >&2; exit 2 ;;
       esac
       ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
 done
 
-: "${OPENCV_PREFIX:?set OPENCV_PREFIX to a host OpenCV 4.7+ install (README -> Toolchain)}"
-export OPENCV_LINK_LIBS=opencv_core,opencv_imgproc,opencv_calib3d,opencv_features2d,opencv_flann,opencv_objdetect
-export OPENCV_LINK_PATHS="$OPENCV_PREFIX/lib"
-export OPENCV_INCLUDE_PATHS="$OPENCV_PREFIX/include/opencv4"
-export LD_LIBRARY_PATH="$OPENCV_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if [ -n "${OPENCV_PREFIX:-}" ]; then
+  export OPENCV_LINK_LIBS=opencv_core,opencv_imgproc,opencv_calib3d,opencv_features2d,opencv_flann,opencv_objdetect
+  export OPENCV_LINK_PATHS="$OPENCV_PREFIX/lib"
+  export OPENCV_INCLUDE_PATHS="$OPENCV_PREFIX/include/opencv4"
+  export LD_LIBRARY_PATH="$OPENCV_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+else
+  # the system's OpenCV, which the opencv crate finds through pkg-config
+  version="$(pkg-config --modversion opencv4 2> /dev/null)" || {
+    echo "no OpenCV found: install the system's (pkg-config opencv4) or set OPENCV_PREFIX" >&2
+    exit 1
+  }
+  if [ "$(printf '%s\n4.7.0\n' "$version" | sort -V | head -n 1)" != 4.7.0 ]; then
+    echo "OpenCV $version is too old for the ChArUco detector (4.7+): set OPENCV_PREFIX to a newer build" >&2
+    exit 1
+  fi
+fi
 
 echo "== core with the simulation, for the host"
 (cd "$android/core" && cargo build --locked -p easyscanner-core --features sim --release)
