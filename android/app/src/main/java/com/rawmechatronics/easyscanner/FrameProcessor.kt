@@ -54,6 +54,8 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
     @Volatile var gyro: GyroStream? = null
     /** Rolling-shutter skew and exposure of the frames (null = unknown). */
     @Volatile var timing: RowTimingSource? = null
+    /** Gets each frame's mean brightness while it wants it (the exposure control). */
+    @Volatile var luma: LumaSink? = null
     private val gyroBatch = GyroStream.Batch()
     private var handle = 0L
     private var loggedW = 0
@@ -114,6 +116,11 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
         }
     }
 
+    /** Run [block] on the core's thread with the engine handle; nothing while the core is down. */
+    fun withCore(block: (handle: Long) -> Unit) {
+        handler.post { if (handle != 0L) block(handle) }
+    }
+
     override fun onImageAvailable(reader: ImageReader) {
         val img = try {
             reader.acquireLatestImage()
@@ -153,6 +160,7 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
                     NativeLib.nativePushGyro(handle, gyroBatch.timestampsNs, gyroBatch.rates, gyroBatch.count)
                 }
             }
+            luma?.takeIf { it.wantsLuma }?.onFrameLuma(f.timestampNs, meanLuma(f.y, f.yStride, f.width, f.height))
             val rows = timing?.rowTiming(f.timestampNs) ?: RowTiming.UNKNOWN
             val out = results.writeBuffer()
             val t0 = System.nanoTime()
@@ -185,6 +193,20 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
         }
     }
 
+    /** The mean of a sparse grid of the luma plane: enough to follow the brightness, at no cost. */
+    private fun meanLuma(y: ByteBuffer, rowStride: Int, width: Int, height: Int): Float {
+        var sum = 0L
+        var n = 0
+        for (row in LUMA_STEP / 2 until height step LUMA_STEP) {
+            val base = row * rowStride
+            for (col in LUMA_STEP / 2 until width step LUMA_STEP) {
+                sum += y.get(base + col).toInt() and 0xff
+                n++
+            }
+        }
+        return if (n == 0) 0f else sum.toFloat() / n
+    }
+
     private fun pullMessages() {
         val json = try {
             NativeLib.nativeMessages(handle)
@@ -206,6 +228,9 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
 
     companion object {
         private const val TAG = "EasyScanner"
+
+        /** Pixels between the luma samples, in both directions. */
+        private const val LUMA_STEP = 16
 
         /** What a command answers while the native core is not running. */
         const val CORE_DOWN = "the scanner core is not running"

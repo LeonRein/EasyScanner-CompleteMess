@@ -15,6 +15,10 @@
 //!     kept or every posed one
 //! scan_bench eval-ply scan.ply [--radius R]
 //!     sphere fit of a scanned reference ball (radius error if R is given)
+//! scan_bench eval-steps scan.ply [--heights H1,H2,…]
+//!     the printed step block (cad/models/reference_steps.py): each top's
+//!     rise above the lowest against its reference; --heights gives the
+//!     tops' heights as measured with a caliper (default: as designed)
 //! scan_bench config [--realistic]
 //!     print a scenario config to edit for --config
 //! ```
@@ -28,6 +32,7 @@ use std::process::ExitCode;
 use scan_algo::bench::metrics::{self, Report, Stats};
 use scan_algo::bench::reconstruct::{self, FrameSelection, PoseFrom, ReplayCfg};
 use scan_algo::bench::sim::StripeModel;
+use scan_algo::bench::steps::{StepBlock, fit_steps};
 use scan_algo::bench::truth::Truth;
 use scan_algo::bench::{self, BenchCfg};
 use scan_algo::cloud::PointCloud;
@@ -143,7 +148,7 @@ fn save_ply(points: &[[f64; 3]], path: &str) -> std::io::Result<()> {
 fn main() -> ExitCode {
     let mut all: Vec<String> = std::env::args().skip(1).collect();
     if all.is_empty() {
-        eprintln!("usage: scan_bench sweep|run|eval|eval-ply|config … (see the source header)");
+        eprintln!("usage: scan_bench sweep|run|eval|eval-ply|eval-steps|config … (see the source header)");
         return ExitCode::from(2);
     }
     let cmd = all.remove(0);
@@ -220,6 +225,39 @@ fn main() -> ExitCode {
             }
             println!("residual RMS  {:.3} mm", fit.rms);
             println!("centre        [{:.2}, {:.2}, {:.2}] mm", fit.center[0], fit.center[1], fit.center[2]);
+            Ok(())
+        }
+        "eval-steps" => {
+            let block = match a.value("--heights") {
+                Some(list) => StepBlock {
+                    heights_mm: list
+                        .split(',')
+                        .map(|h| h.trim().parse::<f64>().map_err(|e| format!("--heights: {h}: {e}")))
+                        .collect::<Result<_, _>>()?,
+                },
+                None => StepBlock::nominal(),
+            };
+            let p = a.rest.first().ok_or("eval-steps needs a PLY file")?.clone();
+            let pts = metrics::read_ply(Path::new(&p)).map_err(|e| format!("{p}: {e}"))?;
+            let fit = fit_steps(&pts, &block).ok_or("the block's tops were not found (is it the step block, standing on the board?)")?;
+            println!("points {} ({} on no top)", pts.len(), fit.unassigned);
+            println!(
+                "{:>8} {:>10} {:>10} {:>9} {:>7} {:>9} {:>8}",
+                "top (mm)", "rise ref", "rise scan", "error", "points", "flat RMS", "tilt °"
+            );
+            for t in &fit.tops {
+                println!(
+                    "{:>8.2} {:>10.3} {:>10.3} {:>+9.3} {:>7} {:>9.3} {:>8.3}",
+                    t.reference_mm,
+                    t.reference_rise_mm,
+                    t.rise_mm,
+                    t.error_mm(),
+                    t.n,
+                    t.rms_mm,
+                    t.tilt_deg
+                );
+            }
+            println!("max |error| {:.3} mm", fit.max_error_mm());
             Ok(())
         }
         "config" => {

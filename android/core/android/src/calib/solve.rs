@@ -16,7 +16,7 @@ use opencv::calib3d;
 use opencv::core::{self, Mat, Point2f, Point3f, Size, TermCriteria, Vector};
 use opencv::prelude::*;
 use scan_algo::board_surface::{self, BoardSurface, CameraFit, MIN_DEGREE, SurfaceFit, SurfaceView};
-use scan_algo::calib_guide::next_view::{self, Goal, Viewing};
+use scan_algo::calib_guide::next_view::{self, Goal, NextPoses, Optimism, Viewing, Want};
 use scan_algo::calib_guide::{PlanCfg, Target};
 use scan_algo::config::{BoardSpec, intrinsics_plausible};
 use scan_algo::geom::{Intrinsics, Pose};
@@ -68,18 +68,19 @@ pub enum Rejection {
     Implausible { rms: f64, k: Intrinsics },
     /// The views fit, but do not pin the focal length down; `next` are the
     /// poses that would help most.
-    FocalUncertain { rms: f64, sigma: f64, f: f64, next: Vec<Target> },
+    FocalUncertain { rms: f64, sigma: f64, f: f64, next: NextPoses },
     /// OpenCV failed, or the solver thread died.
     SolverFailed(String),
     /// K is good, but the views do not pin the board's shape down: the
     /// worst height sigma (mm), where on the board it is (mm), and the
     /// poses that would help most.
-    ShapeUncertain { rms: f64, sigma_mm: f64, at_mm: [f64; 2], next: Vec<Target> },
+    ShapeUncertain { rms: f64, sigma_mm: f64, at_mm: [f64; 2], next: NextPoses },
     /// The camera delivered another frame size while views were held (it
     /// refused the locked size after a resume): the views were dropped.
     SizeChanged,
-    /// The phone's gyro is not fitted yet: more tilted poses follow.
-    GyroUnfitted,
+    /// K and the shape pass, but the phone's gyro is not fitted yet: the
+    /// tilted poses that would help most follow.
+    GyroUnfitted { rms: f64, next: NextPoses },
 }
 
 impl Rejection {
@@ -93,7 +94,7 @@ impl Rejection {
             Rejection::SolverFailed(_) => 5,
             Rejection::ShapeUncertain { .. } => 6,
             Rejection::SizeChanged => 7,
-            Rejection::GyroUnfitted => 8,
+            Rejection::GyroUnfitted { .. } => 8,
         }
     }
 
@@ -103,8 +104,9 @@ impl Rejection {
             Rejection::HighRms { rms, .. }
             | Rejection::Implausible { rms, .. }
             | Rejection::FocalUncertain { rms, .. }
-            | Rejection::ShapeUncertain { rms, .. } => Some(*rms),
-            Rejection::TooFewViews { .. } | Rejection::SolverFailed(_) | Rejection::SizeChanged | Rejection::GyroUnfitted => None,
+            | Rejection::ShapeUncertain { rms, .. }
+            | Rejection::GyroUnfitted { rms, .. } => Some(*rms),
+            Rejection::TooFewViews { .. } | Rejection::SolverFailed(_) | Rejection::SizeChanged => None,
         }
     }
 }
@@ -119,7 +121,7 @@ impl std::fmt::Display for Rejection {
             }
             Rejection::FocalUncertain { sigma, f: focal, .. } => write!(f, "focal length uncertain (±{sigma:.1} px of {focal:.0})"),
             Rejection::SolverFailed(e) => write!(f, "solver failed: {e}"),
-            Rejection::GyroUnfitted => write!(f, "the gyro is not calibrated yet — it needs the phone turned more"),
+            Rejection::GyroUnfitted { .. } => write!(f, "the gyro is not calibrated yet — it needs the phone turned more"),
             Rejection::SizeChanged => write!(f, "the camera changed its picture size — the poses start again"),
             Rejection::ShapeUncertain { sigma_mm, at_mm, .. } => {
                 write!(f, "board shape uncertain (±{sigma_mm:.2} mm at {:.0}, {:.0} mm)", at_mm[0], at_mm[1])
@@ -148,6 +150,8 @@ pub struct Planning {
     pub cfg: PlanCfg,
     /// The poses already taken, not to be asked for again.
     pub taken: Vec<Target>,
+    /// How far short of their predictions the rounds so far fell.
+    pub optimism: Optimism,
 }
 
 /// What a solve needs from the views, and whether it measures the shape.
@@ -165,12 +169,15 @@ pub struct Limits {
     /// Hold the camera at this calibration and measure only the board's
     /// shape (`T-3-remeasure`).
     pub fixed_k: Option<Intrinsics>,
+    /// The phone's gyro is not fitted yet: a solve in its other gates is
+    /// rejected for tilted poses (the fit needs the phone turned).
+    pub gyro_required: bool,
 }
 
 /// Solve K from `views`, behind the RMS, plausibility and focal
 /// uncertainty gates.
 pub fn solve(spec: BoardSpec, views: &[ViewCorners], (w, h): (u32, u32), seed: Intrinsics, limits: Limits) -> opencv::Result<Outcome> {
-    let Limits { min_corners, min_views, surface_degree, surface_required, planning, fixed_k } = limits;
+    let Limits { min_corners, min_views, surface_degree, surface_required, planning, fixed_k, gyro_required } = limits;
     let board = make_board(&spec)?;
     let mut obj_all: Vector<Vector<Point3f>> = Vector::new();
     let mut img_all: Vector<Vector<Point2f>> = Vector::new();
@@ -237,23 +244,26 @@ pub fn solve(spec: BoardSpec, views: &[ViewCorners], (w, h): (u32, u32), seed: I
         return Ok(Outcome::Rejected(Rejection::Implausible { rms, k: out }));
     }
     // what is not known well enough yet, and the poses that help most
-    let next = || match (&joint, &planning, solved.poses.last()) {
+    let next = |want: fn(Optimism) -> Want| match (&joint, &planning, solved.poses.last()) {
         (Some(j), Some(plan), Some(last)) => {
             let viewing = Viewing { range_mm: plan.range_mm, spin_deg: Viewing::spin_of(last), area_mm: covered(&obj_all) };
-            next_view::next_targets(j, &spec, &plan.cfg, &viewing, &GOAL, &plan.taken, NEXT_POSES)
+            next_view::next_targets(j, &spec, &plan.cfg, &viewing, &GOAL, &plan.taken, want(plan.optimism), NEXT_POSES)
         }
-        _ => Vec::new(),
+        _ => NextPoses::default(),
     };
     if !(sigma[0] <= MAX_FOCAL_SIGMA_REL * out.fx && sigma[1] <= MAX_FOCAL_SIGMA_REL * out.fy) {
-        return Ok(Outcome::Rejected(Rejection::FocalUncertain { rms, sigma: sigma[0].max(sigma[1]), f: out.fx, next: next() }));
+        return Ok(Outcome::Rejected(Rejection::FocalUncertain { rms, sigma: sigma[0].max(sigma[1]), f: out.fx, next: next(Want::Goal) }));
     }
     if surface_required {
         let (sigma_mm, at_mm) = surface
             .as_ref()
             .map_or((f64::INFINITY, [0.5 * spec.width_mm(), 0.5 * spec.height_mm()]), |f| (f.height_sigma_mm, f.least_certain_mm));
         if !determined(sigma_mm) {
-            return Ok(Outcome::Rejected(Rejection::ShapeUncertain { rms, sigma_mm, at_mm, next: next() }));
+            return Ok(Outcome::Rejected(Rejection::ShapeUncertain { rms, sigma_mm, at_mm, next: next(Want::Goal) }));
         }
+    }
+    if gyro_required {
+        return Ok(Outcome::Rejected(Rejection::GyroUnfitted { rms, next: next(|_| Want::Turns) }));
     }
     Ok(Outcome::Solved(Box::new(Calibration { k: out, rms, sigma, dropped, surface, k_fixed: false })))
 }
@@ -289,9 +299,9 @@ fn remeasure(
         let next = match (planning, solved.poses.last()) {
             (Some(plan), Some(last)) => {
                 let viewing = Viewing { range_mm: plan.range_mm, spin_deg: Viewing::spin_of(last), area_mm: covered(obj) };
-                next_view::next_targets(&fit, spec, &plan.cfg, &viewing, &GOAL, &plan.taken, NEXT_POSES)
+                next_view::next_targets(&fit, spec, &plan.cfg, &viewing, &GOAL, &plan.taken, Want::Goal(plan.optimism), NEXT_POSES)
             }
-            _ => Vec::new(),
+            _ => NextPoses::default(),
         };
         let (sigma_mm, at_mm) = (fit.surface.height_sigma_mm, fit.surface.least_certain_mm);
         return Ok(Outcome::Rejected(Rejection::ShapeUncertain { rms, sigma_mm, at_mm, next }));

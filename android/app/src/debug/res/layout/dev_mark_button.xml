@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The field tape's Mark problem button (debug builds only): tap to mark,
+     long-press to save the tapes. It sits in the row over the picture's top
+     right, away from the panel's essential lines (docs/workflow.md, P6). -->
+<com.google.android.material.button.MaterialButton xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    style="@style/Widget.EasyScanner.PreviewIconButton"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:contentDescription="@string/dev_mark_problem"
+    app:icon="@drawable/ic_dev_flag"
+    app:iconTint="@color/dev_mark" />

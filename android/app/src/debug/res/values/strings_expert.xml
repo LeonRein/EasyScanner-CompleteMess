@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Expert mode's texts: the debug build only (docs/workflow.md, P12). -->
+<resources>
+    <string name="act_adopt_saved">Use the saved calibration</string>
+    <string name="act_capture">Capture</string>
+    <string name="act_clear">Clear</string>
+    <string name="act_export">Export PLY</string>
+    <string name="act_forget_k">Forget K</string>
+    <string name="act_forget_plane">Forget plane</string>
+    <string name="act_forget_surface">Forget board shape</string>
+    <string name="act_laser_turn_off">Turn laser detection off</string>
+    <string name="act_laser_turn_on">Turn laser detection on</string>
+    <string name="act_photos_start">Start photos</string>
+    <string name="act_photos_stop">Stop photos</string>
+    <string name="confirm_clear">The points scanned so far are deleted.</string>
+    <string name="confirm_forget_k">The saved camera calibration is deleted; the camera falls back to its own estimate.</string>
+    <string name="confirm_forget_plane">The saved laser calibration is deleted, with the lines collected toward a new one.</string>
+    <string name="confirm_forget_surface">The measured board shape is deleted and measured again from the next views.</string>
+    <string name="help_expert_camera">Start shows the calibration\'s poses one at a time; Pause keeps the views taken. When every pose is taken or skipped, the calibration is computed. If it is not good enough yet, a few steeper poses follow by themselves.\n\nCapture adds the current view by hand. Forget K deletes the saved calibration.</string>
+    <string name="help_expert_laser">Start collects laser lines on the board; Pause keeps them. The plane is fitted and saved on its own once the lines are varied enough. Force fit saves it with the lines so far.</string>
+    <string name="help_expert_scan">Export writes a Z-up PLY over the board (mm) to Download/EasyScanner and offers to share it.\n\nStart photos (in the overflow menu) takes posed full-resolution keyframes into a photogrammetry session; stopping it adds laser.ply.</string>
+    <string name="help_expert_view">The viewfinder: the overlay shows the board pose and its fit. Long-press the board status for the debug overlay with every number.</string>
+    <string name="hint_camera">Calibrate the camera at the distance the focus is locked at. Start shows one pose at a time: bring the blue square into the circle and the tilt ball into its ring, then hold still until the view is taken. It saves on its own.</string>
+    <string name="hint_laser">Laser plugged in, board empty: Start, then hold the line still on the board at several heights and tilts.</string>
+    <string name="hint_scan">Sweep the laser over the object. Export writes a PLY to Download/EasyScanner.</string>
+    <string name="hint_view">Point the phone at the ChArUco board: the overlay shows the pose and its error.</string>
+    <string name="mode_camera">Camera</string>
+    <string name="mode_laser">Laser</string>
+    <string name="mode_scan">Scan</string>
+    <string name="mode_view">View</string>
+</resources>

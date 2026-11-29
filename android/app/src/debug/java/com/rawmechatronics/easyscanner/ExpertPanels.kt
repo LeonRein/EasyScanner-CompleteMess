@@ -3,36 +3,6 @@ package com.rawmechatronics.easyscanner
 import android.content.Context
 import com.rawmechatronics.easyscanner.FrameResult.H
 
-/** Expert mode's tools: the desktop prototype's four modes. */
-enum class ExpertMode { VIEW, CAMERA, LASER, SCAN }
-
-/** Everything an expert tab's panel shows at one moment. */
-data class ExpertScreen(
-    val mode: ExpertMode,
-    val frame: FrameResult?,
-    /** The motion correction's line and the core's latest messages. */
-    val details: List<String>,
-    val laserEnabled: Boolean,
-    val planeActive: Boolean,
-    val scanOn: Boolean,
-    /** A photo session is open. */
-    val photosOpen: Boolean,
-)
-
-/** What the expert tabs' buttons do; implemented by the scanner screen. */
-interface ExpertActions {
-    fun toggleLaserDetection()
-    fun command(cmd: Cmd)
-    fun forcePlane()
-    fun toggleScan()
-    fun exportPly()
-    fun togglePhotos()
-
-    /** Run [run] after the user confirmed [question] under the title [label]. */
-    fun confirm(label: Int, question: Int, run: () -> Unit)
-    fun showHelp(text: String)
-}
-
 /** The bottom panel of expert mode's tabs, as [PanelContent]. Pure presentation. */
 class ExpertPanels(private val ctx: Context, private val actions: ExpertActions) {
 
@@ -50,7 +20,7 @@ class ExpertPanels(private val ctx: Context, private val actions: ExpertActions)
         fun destructive(label: Int, question: Int, run: () -> Unit) =
             PanelAction(ctx.getString(label)) { actions.confirm(label, question, run) }
         return when (s.mode) {
-            ExpertMode.VIEW -> PanelContent(
+            Tool.VIEW -> PanelContent(
                 instruction = ctx.getString(R.string.hint_view),
                 detail = details,
                 primary = PanelAction(
@@ -59,7 +29,7 @@ class ExpertPanels(private val ctx: Context, private val actions: ExpertActions)
                 ) { actions.toggleLaserDetection() },
                 overflow = listOf(help(R.string.help_expert_view)),
             )
-            ExpertMode.CAMERA -> {
+            Tool.CAMERA -> {
                 val c = r?.let { CalibrationStatus.of(it) }
                 PanelContent(
                     instruction = c?.let { calib.instruction(it) } ?: ctx.getString(R.string.hint_camera),
@@ -83,7 +53,7 @@ class ExpertPanels(private val ctx: Context, private val actions: ExpertActions)
                     ),
                 )
             }
-            ExpertMode.LASER -> {
+            Tool.LASER -> {
                 val lines = r?.get(H.PLANE_LINES) ?: 0f
                 PanelContent(
                     instruction = ctx.getString(R.string.hint_laser),
@@ -103,7 +73,7 @@ class ExpertPanels(private val ctx: Context, private val actions: ExpertActions)
                     ),
                 )
             }
-            ExpertMode.SCAN -> PanelContent(
+            Tool.SCAN -> PanelContent(
                 instruction = ctx.getString(R.string.hint_scan),
                 detail = details,
                 primary = startPause(s.scanOn, idle = if ((r?.get(H.CLOUD_POINTS) ?: 0f) > 0f) R.string.act_resume else R.string.act_start) {

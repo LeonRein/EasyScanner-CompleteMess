@@ -7,6 +7,7 @@ import com.rawmechatronics.easyscanner.AppSettings
 import com.rawmechatronics.easyscanner.CameraFrame
 import com.rawmechatronics.easyscanner.CameraInfo
 import com.rawmechatronics.easyscanner.CameraSource
+import com.rawmechatronics.easyscanner.ExposurePlan
 import com.rawmechatronics.easyscanner.FrameResult
 import com.rawmechatronics.easyscanner.IntrinsicsGuess
 import com.rawmechatronics.easyscanner.RowTiming
@@ -62,6 +63,19 @@ internal class SimCamera(private val callbacks: CameraSource.Callbacks, scenario
     override val focusSettled get() = focusDiopters != null
     @Volatile override var heldDiopters: Float? = null
         private set
+    // the simulated lens is where it is asked to be at once
+    override val lensSettled = true
+
+    // the simulated exposure is the scenario's: no metering, nothing to follow
+    override val wantsLuma = false
+
+    override fun onFrameLuma(timestampNs: Long, luma: Float) {}
+
+    override fun setExposurePlan(plan: ExposurePlan) {}
+
+    override fun meterExposureAgain() {}
+
+    override fun raiseForDarkBoard(done: (Boolean) -> Unit) = done(false)
 
     private var timing = RowTiming.UNKNOWN
 

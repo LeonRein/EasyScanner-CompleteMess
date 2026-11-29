@@ -3,41 +3,15 @@
     <string name="app_name">Easy Scanner</string>
     <string name="settings">Settings</string>
 
-    <string name="mode_view">View</string>
-    <string name="mode_camera">Camera</string>
-    <string name="mode_laser">Laser</string>
-    <string name="mode_scan">Scan</string>
 
     <string name="act_start">Start</string>
     <string name="act_pause">Pause</string>
-    <string name="act_capture">Capture</string>
-    <string name="act_forget_k">Forget K</string>
     <string name="act_force">Save now</string>
-    <string name="act_forget_plane">Forget plane</string>
-    <string name="act_forget_surface">Forget board shape</string>
-    <string name="act_export">Export PLY</string>
-    <string name="act_clear">Clear</string>
-    <string name="confirm_forget_k">The saved camera calibration is deleted; the camera falls back to its own estimate.</string>
-    <string name="confirm_forget_plane">The saved laser calibration is deleted, with the lines collected toward a new one.</string>
-    <string name="confirm_forget_surface">The measured board shape is deleted and measured again from the next views.</string>
     <string name="confirm_focus_auto">The calibrations hold only at the locked focus. With autofocus or another focus, the camera, board shape and laser are calibrated again, and an open scan ends (its points are saved).</string>
-    <string name="confirm_clear">The points scanned so far are deleted.</string>
-    <string name="act_laser_turn_off">Turn laser detection off</string>
-    <string name="act_laser_turn_on">Turn laser detection on</string>
-    <string name="act_photos_stop">Stop photos</string>
-    <string name="act_photos_start">Start photos</string>
     <string name="act_start_over">Start over</string>
     <string name="act_calibrate_again">Calibrate again</string>
     <string name="act_solving">Computing…</string>
 
-    <string name="hint_view">Point the phone at the ChArUco board: the overlay shows the pose and its error.</string>
-    <string name="hint_camera">Calibrate the camera at the distance the focus is locked at. Start shows one pose at a time: bring the blue square into the circle and the tilt ball into its ring, then hold still until the view is taken. It saves on its own.</string>
-    <string name="hint_laser">Laser plugged in, board empty: Start, then hold the line still on the board at several heights and tilts.</string>
-    <string name="hint_scan">Sweep the laser over the object. Export writes a PLY to Download/EasyScanner.</string>
-    <string name="help_expert_view">The viewfinder: the overlay shows the board pose and its fit. Long-press the board status for the debug overlay with every number.</string>
-    <string name="help_expert_camera">Start shows the calibration\'s poses one at a time; Pause keeps the views taken. When every pose is taken or skipped, the calibration is computed. If it is not good enough yet, a few steeper poses follow by themselves.\n\nCapture adds the current view by hand. Forget K deletes the saved calibration.</string>
-    <string name="help_expert_laser">Start collects laser lines on the board; Pause keeps them. The plane is fitted and saved on its own once the lines are varied enough. Force fit saves it with the lines so far.</string>
-    <string name="help_expert_scan">Export writes a Z-up PLY over the board (mm) to Download/EasyScanner and offers to share it.\n\nStart photos (in the overflow menu) takes posed full-resolution keyframes into a photogrammetry session; stopping it adds laser.ply.</string>
     <string name="share_scan">Share scan</string>
     <string name="scan_saved">Saved to Download/%1$s</string>
     <string name="scan_copy_failed">Could not copy the scan to Downloads; it stays in the app\'s files.</string>
@@ -103,7 +77,6 @@
     <string name="scan_stopped_setup_discarded">The scan ended: the board, camera, focus or a calibration changed. Its points were measured with the old setup and were discarded; start a new scan.</string>
     <string name="scan_stopped_setup_changed">The scan ended: the board, camera, focus or a calibration changed. Its points were saved with the session; start a new scan.</string>
     <string name="camera_failed">The camera stopped (%1$s). It is opened again as soon as it is available.</string>
-    <string name="act_adopt_saved">Use the saved calibration</string>
     <string name="title_board">Check the board</string>
     <string name="instr_board">Point the phone at the printed board. The drawn grid must lie on the printed squares.</string>
     <string name="help_board">The app has to know which board you printed: its size, squares and markers are printed on the sheet. When the board is in view, the grid drawn over the picture must lie exactly on the printed squares. If it does not, or the app reports a wrong board, pick the board you printed.\n\nThe board does not have to lie perfectly flat: while you move the phone, the app measures its shape and corrects for it.</string>
@@ -287,4 +260,35 @@
     <string name="check_laser">Laser</string>
     <string name="check_motion">Motion</string>
     <string name="instr_scan_paused">Paused. Tap Resume to scan on, or Finish to save the scan.</string>
+
+    <!-- what a change of board or focus drops (docs/workflow.md, P10) -->
+    <plurals name="lost_views">
+        <item quantity="one">%d calibration view</item>
+        <item quantity="other">%d calibration views</item>
+    </plurals>
+    <string name="lost_calibration">the camera calibration</string>
+    <plurals name="lost_lines">
+        <item quantity="one">%d laser line</item>
+        <item quantity="other">%d laser lines</item>
+    </plurals>
+    <string name="lost_plane">the laser plane</string>
+    <string name="lost_scan">the open scan (its points are saved)</string>
+    <string name="lost_list_last">%1$s and %2$s</string>
+    <string name="confirm_board_title">Use another board?</string>
+    <string name="confirm_board_body">This drops what was measured with the current board: %1$s.</string>
+    <string name="act_board_switch">Use this board</string>
+    <string name="confirm_focus_lock_title">Lock the focus here?</string>
+    <string name="confirm_focus_lock_body">The measurements hold only at the old focus. This drops %1$s.</string>
+    <string name="confirm_focus_auto_title">Back to autofocus?</string>
+    <string name="confirm_focus_auto_body">The measurements hold only at the locked focus. This drops %1$s.</string>
+    <string name="dropped_board">The board changed in Settings: %1$s dropped.</string>
+    <string name="dropped_focus">The focus changed in Settings: %1$s dropped.</string>
+    <string name="dropped_camera">The camera changed in Settings: %1$s dropped.</string>
+    <string name="focus_locking">Locking…</string>
+    <string name="act_preparing">Preparing…</string>
+    <string name="place_checking">Checking the board %1$d/%2$d – hold the phone over it a moment</string>
+    <string name="place_unchecked">The board under the object could not be checked</string>
+    <string name="stall_more_light">More light, please: the board is too dark to find</string>
+    <string name="copy_wait">Copying… the app closes once the scan is in Download.</string>
+    <string name="restarted_note">The app was restarted. Board, focus and calibration are measured again.</string>
 </resources>

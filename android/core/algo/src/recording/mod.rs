@@ -22,6 +22,7 @@
 //! killed) reads up to its last whole line.
 
 pub mod format;
+#[cfg(feature = "recording")]
 pub mod session;
 
 use std::fs::File;

@@ -65,7 +65,7 @@ fn calibrate_pass(name: &str, pass: Pass, person: Person, cam: &PhoneCamera, sta
     let guess = Intrinsics { fx: k.fx * 1.04, fy: k.fy * 1.04, cx: k.width / 2.0, cy: k.height / 2.0, dist: [0.0; 5], ..k };
     let sessions = dir.join("sessions");
     let extra = format!(
-        r#","board":{{"squares_x":{},"squares_y":{},"square_mm":{},"marker_mm":{},"dict":{}}},"sessions_root":{:?}"#,
+        r#","board":{{"squares_x":{},"squares_y":{},"square_mm":{},"marker_mm":{},"dict":{}}},"sessions_root":{:?},"record_sessions":true"#,
         A2.squares_x, A2.squares_y, A2.square_mm, A2.marker_mm, A2.dict, sessions
     );
     if pass == Pass::ShapeOnly {
@@ -317,10 +317,16 @@ fn a_careful_person_calibrates_at_20_cm_by_following_the_screen() {
     let err = measured.surface.max_difference(&printed_a2(), A2.width_mm(), A2.height_mm());
     eprintln!("shape off by {err:.2} mm (sigma {:.2})", measured.height_sigma_mm);
     assert!(err < 0.8, "shape off by {err:.2} mm");
-    // the calibration was recorded for replays
-    let rec = std::fs::read_dir(dir.join("sessions")).unwrap().map(|d| d.unwrap().path()).find(|p| p.is_dir()).expect("a record");
-    let lines = std::fs::read_to_string(rec.join(crate::calib::record::FILE_NAME)).unwrap();
-    assert!(lines.contains("\"captured\"") && lines.contains("\"outcome\""));
+    // the calibration was recorded for replays, in a debug build only (P12)
+    #[cfg(feature = "recording")]
+    {
+        let rec = std::fs::read_dir(dir.join("sessions")).unwrap().map(|d| d.unwrap().path()).find(|p| p.is_dir()).expect("a record");
+        let lines = std::fs::read_to_string(rec.join(crate::calib::record::FILE_NAME)).unwrap();
+        assert!(lines.contains("\"captured\"") && lines.contains("\"outcome\""));
+    }
+    // a release build writes no record, even when asked to
+    #[cfg(not(feature = "recording"))]
+    assert!(std::fs::read_dir(dir.join("sessions")).map_or(true, |mut d| d.next().is_none()), "a release build recorded the calibration");
 }
 
 #[test]

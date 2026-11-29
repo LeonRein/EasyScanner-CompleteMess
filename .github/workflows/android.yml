@@ -60,7 +60,10 @@ jobs:
           key: host
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p scan-algo --all-targets -- -D warnings
-      - run: cargo test --locked -p scan-algo
+      # with the debug build's recording writer (docs/workflow.md, P12) and
+      # the field tape's reader (docs/field-tape.md)
+      - run: cargo clippy --locked -p scan-algo --all-targets --all-features -- -D warnings
+      - run: cargo test --locked -p scan-algo --all-features
 
   # The engine (JNI crate) and its end-to-end tests against a host build of
   # OpenCV: the e2e tests render ChArUco frames and push them through the
@@ -136,9 +139,14 @@ jobs:
           # its generated bindings must not outlive a version bump
           key: engine-host-opencv-${{ env.OPENCV_VERSION }}
 
+      # both builds of the core (docs/workflow.md, P12): release without the
+      # development aids, debug with them
       - run: cargo clippy --locked -p easyscanner-core --all-targets -- -D warnings
-      # the test profile is optimised already; --release would build it all twice
+      - run: cargo clippy --locked -p easyscanner-core --all-targets --features recording,field-tape -- -D warnings
+      # the test profile is optimised already; --release would build it all twice.
+      # With the field tape: its tests, and the replay of the field corpus.
       - run: cargo test --locked -p easyscanner-core
+      - run: cargo test --locked -p easyscanner-core --features recording,field-tape
 
   apk:
     name: APK (arm64-v8a)
@@ -185,8 +193,10 @@ jobs:
         with:
           cache-provider: basic
 
+      # the release build's Kotlin is compiled too (its Rust core is not built
+      # here): it must compile without the debug build's development aids
       - name: Build APK and run unit tests
-        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest
+        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest compileReleaseKotlin -x copyRustLibsRelease
 
       - name: Check the Rust core is packaged
         run: |

@@ -64,14 +64,49 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     @Volatile private var governor: ResolutionGovernor? = null
 
     /**
-     * The analysis size the core's held calibration views or open photo
-     * session were taken at, on which camera; null while nothing pins it.
-     * A camera reopened after a pause starts there, not at the largest size:
-     * a new size would start the calibration set over.
+     * The analysis size the session's measurements were taken at, on which
+     * camera; null while nothing pins it. A camera reopened after a pause
+     * starts there, not at the largest size: a new size would drop them.
      */
     @Volatile private var pinnedSize: Pair<String, android.util.Size>? = null
+    /** Start in step 3 was tapped: the scan's frame size is chosen first (section 9, `frame_size`). */
+    @Volatile private var scanSizing: ScanSizing? = null
+    /** The serial of the last size benchmark taken in, to tell a new one. */
+    private var benchmarkSerial = 0
+
+    /** The matrix says the frame size must not change now (read on the processing thread). */
+    @Volatile private var frameSizeLocked = false
+
+    /** The app's rows of the step × component matrix. */
+    private val policy = AppStepPolicy()
+    /** The guided step the held exposure was metered for: a new step meters again. */
+    private var exposureStep: Step? = null
+
+    /** What [applyComponents] last handed to the camera and the gyro; null after the camera (re)opens. */
+    private var applied: AppComponents? = null
+
+    /** Whether the stills last handed to the camera were on. */
+    private var stillsOn = false
+
+    /** The open session takes photo keyframes (it was started with them). */
+    private var sessionPhotos = false
+
+    /** The camera cannot add a still stream: the session goes on without photos. */
+    private var stillsUnavailable = false
+
+    /** When the short exposure leaves a dim board undetected (`T-4-dark`). */
+    private val darkBoard = DarkBoardWatch()
+
+    /** The last process ended while a step after the board was on screen (`L-process-killed`). */
+    private var restarted = false
+
+    /** The step last written to the settings, for the next start to know where this one ended. */
+    private var recordedStep: Step? = null
+
+    /** Back was pressed on Saved while the copy runs: leave once it is done (`T-6-back`). */
+    private var leaveAfterCopy = false
     private var settings: AppSettings? = null
-    private var mode = ExpertMode.VIEW
+    private var mode = Tool.VIEW
     private var messages = JSONObject()
     private val fps = FpsMeter()
 
@@ -101,6 +136,14 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         override fun handleOnBackPressed() = confirmLeaveScan()
     }
 
+    /** Back on Saved while the scan is being copied waits for the copy (`T-6-back`). */
+    private val copyGuard = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            leaveAfterCopy = true
+            showNote(getString(R.string.copy_wait), Snackbar.LENGTH_INDEFINITE)
+        }
+    }
+
     /** The open photo session's directory (set on the UI thread, read on the still thread). */
     @Volatile private var photoDir: File? = null
         set(value) {
@@ -128,17 +171,20 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private lateinit var panel: PanelView
     private lateinit var statusText: StatusText
     private lateinit var guidedPanels: GuidedPanels
-    private lateinit var expertPanels: ExpertPanels
+    /** Expert mode's tabs; null in the release build, which has none (P12). */
+    private var expertMode: ExpertMode? = null
     /** The last copy to Download, for the Saved step, and the session it is of. */
     private var copied: SessionExport.Copied? = null
     private var exporting: File? = null
     private var copyNote = ""
+    /** The copy to Download of the last finished scan is running. */
+    private var copying = false
     /** What the copy holds, under [copyNote]. */
     private var copyDetail: String? = null
     /** Unsaved sessions are offered once per process. */
     private var pendingOffered = false
 
-    private val expert get() = settings?.expertMode == true
+    private val expert get() = expertMode != null && settings?.expertMode == true
 
     // on a grant the activity resumes next, and onResume opens the camera
     private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -181,9 +227,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // the last one added goes first: an open scan asks before anything else
         onBackPressedDispatcher.addCallback(this, stepBack)
         onBackPressedDispatcher.addCallback(this, leaveScanGuard)
+        onBackPressedDispatcher.addCallback(this, copyGuard)
         // the confirmation lived in the settings once; it is per app start now
         prefs().edit().remove(LEGACY_BOARD_CONFIRMED).apply()
         // before the settings are first read: the camera opens on autofocus
+        restarted = AppStart.lastStep(prefs())?.let { it != Step.BOARD } == true
         AppStart.begin(prefs())
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mgr = getSystemService(CameraManager::class.java)
@@ -195,12 +243,15 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             onStill = ::onStill,
             onStillFailed = { msg, fatal -> main.post { onStillFailed(msg, fatal) } },
             onDisconnected = { main.post { onCameraLost() } },
+            // the core takes no calibration view while the lens travels (T-3-lens-moving)
+            onLensMoving = { moving -> processor.command(Cmd.LENS, if (moving) "moving" else "stationary") },
         )
         // the phone's camera, unless the application brings its own (the user-journey harness)
         camera = (application as? CameraSourceProvider)?.cameraSource(callbacks) ?: CameraController(mgr, b.texture, callbacks)
         gyro = GyroStream(getSystemService(SensorManager::class.java))
         processor.gyro = gyro
         processor.timing = camera
+        processor.luma = camera
         b.overlay.source = processor.results
         b.overlay.keepBelow = b.topActions
         settings = AppSettings.load(this)
@@ -208,24 +259,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         panel = PanelView(b)
         statusText = StatusText(this)
         guidedPanels = GuidedPanels(this, guidedActions)
-        expertPanels = ExpertPanels(this, expertActions)
+        expertMode = DevAids.expertMode(this, expertActions)?.also { it.attach(b.expertTabs) }
         b.settingsButton.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
         b.libraryButton.setOnClickListener { startActivity(Intent(this, LibraryActivity::class.java)) }
         b.stepLabel.setOnClickListener { showSteps() }
-        b.boardStatus.setOnLongClickListener {
-            toggleDebugOverlay()
-            true
-        }
-        b.modes.check(R.id.modeView)
-        b.modes.addOnButtonCheckedListener { _, id, checked ->
-            if (checked && expert) setMode(
-                when (id) {
-                    R.id.modeCamera -> ExpertMode.CAMERA
-                    R.id.modeLaser -> ExpertMode.LASER
-                    R.id.modeScan -> ExpertMode.SCAN
-                    else -> ExpertMode.VIEW
-                }
-            )
+        // the debug overlay exists in the debug build only (P12)
+        if (DevAids.available) {
+            b.boardStatus.setOnLongClickListener {
+                toggleDebugOverlay()
+                true
+            }
         }
         b.texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) = startCamera()
@@ -234,11 +277,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
         }
         applyInterface()
-        setMode(ExpertMode.VIEW)
+        setMode(Tool.VIEW)
+        DevAids.attach(this, processor, b.topActions)
     }
 
     override fun onResume() {
         super.onResume()
+        DevAids.lifecycle("resume")
         mgr.registerAvailabilityCallback(cameraAvailability, main)
         when {
             ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> {
@@ -253,19 +298,29 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     override fun onPause() {
-        // the scan session stays open and carries on after the resume (unless the
-        // settings change the board or the camera); its cloud goes to disk now,
-        // in case the process does not come back
-        if (photoDir != null) processor.command(Cmd.CHECKPOINT)
+        pauseWork()
         mgr.unregisterAvailabilityCallback(cameraAvailability)
         closeCamera()
-        gyro.stop()
         cameraLost = false
+        DevAids.lifecycle("pause")
         super.onPause()
+    }
+
+    /**
+     * The camera is closing (`L-pause`, `L-camera-lost`, `L-camera-error`):
+     * a running scan pauses and its cloud goes to disk, in case the process
+     * does not come back; the calibration and the plane collection pause
+     * with their views and lines kept. The scan session stays open.
+     */
+    private fun pauseWork() {
+        if (scanOn || photoDir != null) processor.command(Cmd.CHECKPOINT)
+        if (calibActive) processor.command(Cmd.CALIB_STOP)
+        if (planeActive) processor.command(Cmd.PLANE_STOP)
     }
 
     override fun onDestroy() {
         camera.quit()
+        DevAids.detach()
         processor.release()
         super.onDestroy()
     }
@@ -274,8 +329,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun startCamera() {
         if (cameraStarted || !camera.previewReady || !hasCameraPermission()) return
         cameraStarted = true
+        val before = settings
+        val stake = atStake()
         var st = AppSettings.load(this)
         settings = st
+        before?.let { noteDroppedBySettings(it, st, stake) }
         applyInterface()
         // the camera service can refuse even the lookup (camera disabled by a policy, a service error)
         val inf = try {
@@ -296,6 +354,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (info != null && cameraChanged) {
             // a lock belongs to the lens it was set on: another camera starts on autofocus
             AppStart.begin(prefs())
+            recordedStep = null
             st = AppSettings.load(this)
             settings = st
         }
@@ -309,10 +368,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         b.previewFrame.requestLayout()
         b.overlay.sensorOrientation = inf.sensorOrientation
         guidedPanels.sensorOrientation = inf.sensorOrientation
-        expertPanels.sensorOrientation = inf.sensorOrientation
+        expertMode?.sensorOrientation = inf.sensorOrientation
 
         processor.configure(st.nativeConfig(inf))
-        if (inf.gyroClockShared) gyro.start() else gyro.stop()
+        // the gyro, the exposure and the stills follow the step again
+        applied = null
         val sizes = inf.analysisSizes
         // a size the camera refused before is not tried again on every resume
         val largest = sizes.indexOfFirst { it !in refusedSizes }.takeIf { it >= 0 } ?: sizes.lastIndex
@@ -327,6 +387,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // starts over; reset on the thread that feeds it
         if (cameraChanged) processor.handler.post { motion.reset() }
         camera.open(inf, sizes[first], st)
+        applyComponents(processor.results.latest())
         renderPanel()
         offerPending()
     }
@@ -343,6 +404,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         refusedSizes += size
         showNote("camera refused ${size.width}x${size.height}, using ${sizes[next].width}x${sizes[next].height}")
         processor.handler.post { governor?.limitTo(next, System.nanoTime()) }
+        // a size chosen for the scan that the camera refused: the calibration starts at the one it takes
+        if (scanSizing is ScanSizing.Switching) scanSizing = ScanSizing.Switching(FrameSize(sizes[next].width, sizes[next].height))
         camera.setAnalysisSize(sizes[next])
     }
 
@@ -363,9 +426,15 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         fps.tick(r.timestampNs)
         motion.update(r)
         // with or without the governor: a reopened camera starts where the views were taken
-        pinnedSize = info?.takeIf { holdsFrameSize(r) }?.let { it.id to android.util.Size(r[H.FRAME_W].toInt(), r[H.FRAME_H].toInt()) }
+        val locked = frameSizeLocked
+        pinnedSize = info?.takeIf { locked }?.let { it.id to android.util.Size(r[H.FRAME_W].toInt(), r[H.FRAME_H].toInt()) }
+        // the size chosen for the scan has arrived: its first frame starts the calibration
+        (scanSizing as? ScanSizing.Switching)?.takeIf { it.size == FrameSize(r[H.FRAME_W].toInt(), r[H.FRAME_H].toInt()) }?.let {
+            main.post { if (scanSizing == it) startCalibration() }
+        }
         governor?.let { g ->
-            g.frozen = holdsFrameSize(r)
+            // the size being chosen for the scan holds until the calibration locks it
+            g.frozen = locked || scanSizing != null
             val from = g.size
             // frames still in flight from before a switch say nothing about the new size
             if (r[H.FRAME_W].toInt() != from.width || r[H.FRAME_H].toInt() != from.height) return@let
@@ -408,17 +477,102 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     /**
-     * One size per calibration set and per set of board-shape views (a new
-     * size starts them over), and per photo session (its stills share one K).
-     * A scan keeps the governor free: it needs the frame rate, and the
-     * shape is measured again from the views that follow a switch.
+     * The app's own components for the step on screen and its sub-state
+     * (docs/workflow.md, section 9, rows marked *(app)*): the exposure, the
+     * gyro, the frame size lock, the still stream and the calibration
+     * target. Called from every panel update; hands on only what changed.
      */
-    private fun holdsFrameSize(r: FrameResult): Boolean {
-        val photos = r[H.PHOTO_STATE].toInt()
-        // the board-shape views are pixels at one size too: a switch drops them
-        val shapeViews = !r.flag(H.SCAN_ON) &&
-            r[H.SURFACE_STATE].toInt() == FrameResult.Surface.MEASURING && r[H.SURFACE_VIEWS] > 0f
-        return CalibrationStatus.of(r).holdsViews || shapeViews || (photos != Photo.OFF && photos != Photo.NO_PHOTOS)
+    private fun applyComponents(r: FrameResult?) {
+        // a closed camera gets its components when it opens again
+        if (!cameraStarted) return
+        val inf = info ?: return
+        val st = settings ?: return
+        val c = componentsNow(r, st)
+        frameSizeLocked = c.frameSize == FrameSizeRule.LOCKED
+        b.overlay.calibTarget = c.calibTarget
+        val last = applied
+        applied = c
+        val step = wizard.step.takeIf { !expert }
+        if (last?.exposure != c.exposure) {
+            camera.setExposurePlan(c.exposure)
+        } else if (c.exposure is ExposurePlan.Locked && step != exposureStep) {
+            // the laser and scan steps each meter once at their start, then hold
+            camera.meterExposureAgain()
+        }
+        exposureStep = step
+        if (last?.gyroSensor != c.gyroSensor) {
+            if (c.gyroSensor && inf.gyroClockShared) gyro.start() else gyro.stop()
+        }
+        val stills = c.stills && sessionPhotos && !stillsUnavailable && inf.stillSizes.isNotEmpty()
+        if (last == null || stills != stillsOn) {
+            stillsOn = stills
+            camera.setStills(if (stills) inf.stillSizes else emptyList())
+        }
+    }
+
+    /** The matrix column on screen, or expert mode's components, after frame [r]. */
+    private fun componentsNow(r: FrameResult?, st: AppSettings): AppComponents {
+        val calib = r?.let { CalibrationStatus.of(it) }
+        if (expert) return policy.expert(calib?.holdsViews == true, photoDir != null, st.expertExposure)
+        val state = FlowState.of(wizard.step, calib?.state ?: FrameResult.Calib.IDLE, planeActive, photoDir != null, scanOn)
+        return policy.components(state, photosOn = true, holdsMeasurements = holdsMeasurements(r))
+    }
+
+    /**
+     * The session holds something measured at the current frame size:
+     * calibration views, a calibration or a laser plane (section 9,
+     * `frame_size`). An open scan session holds them too.
+     */
+    private fun holdsMeasurements(r: FrameResult?): Boolean {
+        r ?: return photoDir != null
+        return CalibrationStatus.of(r).holdsViews || r.flag(H.K_OK) || r.flag(H.PLANE_OK) || photoDir != null
+    }
+
+    /** What a change of board or focus would drop now (P10). */
+    private fun atStake(): AtStake = AtStake.of(processor.results.latest(), scanOpen = photoDir != null)
+
+    /** "7 calibration views, the camera calibration and the laser plane". */
+    private fun lossText(stake: AtStake): String {
+        val parts = listOfNotNull(
+            stake.calibrationViews.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.lost_views, it, it) },
+            getString(R.string.lost_calibration).takeIf { stake.calibration },
+            stake.laserLines.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.lost_lines, it, it) },
+            getString(R.string.lost_plane).takeIf { stake.laserPlane },
+            getString(R.string.lost_scan).takeIf { stake.openScan },
+        )
+        return if (parts.size <= 1) parts.joinToString() else getString(R.string.lost_list_last, parts.dropLast(1).joinToString(", "), parts.last())
+    }
+
+    /**
+     * Ask before [run] drops what [stake] names (P10); with nothing at
+     * stake it runs at once.
+     */
+    private fun confirmLoss(stake: AtStake, title: Int, body: Int, action: Int, run: () -> Unit) {
+        if (stake.isEmpty) {
+            run()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setMessage(getString(body, lossText(stake)))
+            .setPositiveButton(action) { _, _ -> run() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /**
+     * Settings changed the board, the focus or the camera while the app
+     * was away (section 6): what that dropped is said, never dropped silently.
+     */
+    private fun noteDroppedBySettings(old: AppSettings, new: AppSettings, stake: AtStake) {
+        if (stake.isEmpty) return
+        val why = when {
+            old.board != new.board -> R.string.dropped_board
+            old.cameraId != new.cameraId -> R.string.dropped_camera
+            old.manualFocus != new.manualFocus || new.manualFocus && old.focusDiopters != new.focusDiopters -> R.string.dropped_focus
+            else -> return
+        }
+        showNote(getString(why, lossText(stake)))
     }
 
     /**
@@ -463,7 +617,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         showNote(msg)
         if (fatal) {
             processor.command(Cmd.PHOTOS_OFF, msg) { renderPanel() }
-            camera.setStills(emptyList())
+            stillsUnavailable = true
+            applyComponents(processor.results.latest())
         } else {
             processor.command(Cmd.PHOTO_FAILED, msg) { renderPanel() }
         }
@@ -471,7 +626,68 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     override fun onMessages(json: String) {
         messages = runCatching { JSONObject(json) }.getOrDefault(messages)
+        newBenchmark()?.let { onScanSizeMeasured(it) }
         renderPanel()
+    }
+
+    /**
+     * Before the first calibration view, the size the session will be
+     * locked at is chosen for the scan: the core times the board and laser
+     * detectors at every size (`cmd::BENCHMARK`), the largest that reaches
+     * [ScanSize.TARGET_FPS] is set, and the calibration starts on its first
+     * frame. False when there is nothing to choose: a fixed resolution, or a
+     * size already locked by what the session holds.
+     */
+    private fun chooseScanSize(): Boolean {
+        if (scanSizing != null) return true
+        val sizes = info?.analysisSizes?.filter { it !in refusedSizes }
+        if (governor == null || frameSizeLocked || sizes.isNullOrEmpty()) return false
+        scanSizing = ScanSizing.Measuring
+        processor.command(Cmd.BENCHMARK, sizes.joinToString(",") { "${it.width}x${it.height}" }) { reply ->
+            // refused: start at the size there is
+            if (!reply.startsWith("timing")) startCalibration()
+        }
+        renderWizard()
+        return true
+    }
+
+    /** The core's size benchmark, when a new one came while the size is being chosen. */
+    private fun newBenchmark(): List<SizeTiming>? {
+        val b = messages.optJSONObject("benchmark") ?: return null
+        val serial = b.optInt("serial")
+        if (serial <= benchmarkSerial) return null
+        benchmarkSerial = serial
+        if (scanSizing != ScanSizing.Measuring) return null
+        val sizes = b.optJSONArray("sizes") ?: return emptyList()
+        return (0 until sizes.length()).mapNotNull { i ->
+            sizes.optJSONObject(i)?.let { SizeTiming(FrameSize(it.optInt("width"), it.optInt("height")), it.optDouble("ms")) }
+        }
+    }
+
+    /** Set the size [timings] pick, and start the calibration on its first frame. */
+    private fun onScanSizeMeasured(timings: List<SizeTiming>) {
+        val sizes = info?.analysisSizes
+        val g = governor
+        val pick = sizes?.let { s -> ScanSize.pick(s.map { FrameSize(it.width, it.height) }, timings) }
+        if (sizes == null || g == null || pick == null) {
+            startCalibration()
+            return
+        }
+        val target = sizes[pick]
+        Log.i(TAG, "scan size ${target.width}x${target.height} from $timings")
+        processor.handler.post { governor?.reset(pick, System.nanoTime()) }
+        if (g.size == FrameSize(target.width, target.height)) {
+            startCalibration()
+        } else {
+            scanSizing = ScanSizing.Switching(FrameSize(target.width, target.height))
+            camera.setAnalysisSize(target)
+        }
+    }
+
+    /** The scan's size is set: start the calibration. */
+    private fun startCalibration() {
+        scanSizing = null
+        processor.command(Cmd.CALIB_START) { renderWizard() }
     }
 
     override fun onError(msg: String) {
@@ -484,17 +700,17 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val r = processor.results.latest() ?: return
         val st = settings
         if (st?.debugOverlay == true) {
-            b.hud.text = DebugHud.text(
-                r,
-                DebugHud.Context(
-                    fps = fps.fps,
-                    resolution = governor?.status,
-                    intrinsics = messages.optString("intrinsics", "?"),
-                    messages = coreMessages(),
-                ),
+            val context = HudContext(
+                fps = fps.fps,
+                resolution = governor?.status,
+                intrinsics = messages.optString("intrinsics", "?"),
+                messages = coreMessages(),
             )
+            DevAids.hudText(r, context)?.let { b.hud.text = it }
         }
         panel.renderBoardStatus(boardStatusOf(r))
+        applyComponents(r)
+        watchDarkBoard(r)
         panel.renderCoach(coach.update(st?.let { stallHint(r, it) }, SystemClock.elapsedRealtime()))
 
         // the core closed our session (board, camera or calibration changed, the laser plane re-fitted)
@@ -538,6 +754,21 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         b.overlay.performHapticFeedback(effect)
     }
 
+    /**
+     * The guided laser and scan steps run the short exposure: a board found
+     * before and lost under it for a second gets more exposure, step by
+     * step up to the calibration's cap (`T-4-dark`, `T-5-dark`).
+     */
+    private fun watchDarkBoard(r: FrameResult) {
+        val short = !expert && wizard.step in DARK_WATCHED_STEPS
+        val found = r.flag(H.DETECTED)
+        if (!short) {
+            darkBoard.beforeShort(found)
+        } else if (darkBoard.underShort(found, SystemClock.elapsedRealtime())) {
+            camera.raiseForDarkBoard()
+        }
+    }
+
     /** The core's latest messages, for the debug overlay and expert mode. */
     private fun coreMessages(): List<String> =
         messages.keys().asSequence().mapNotNull { messages.opt(it) as? String }.filter { it.isNotEmpty() }.toList()
@@ -556,33 +787,42 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      * step is idle or progressing.
      */
     private fun stallHint(r: FrameResult, st: AppSettings): String? {
-        val running = when (mode) {
-            // in the guided flow the calibration step's one pass goes on after
-            // the camera solve: the board shape and the gyro still need the board
-            ExpertMode.CAMERA -> calibActive || !expert && wizard.step == Step.CALIBRATE && !readiness.done(Step.CALIBRATE)
-            // in the guided Laser step whether the line is in view matters before Start too: it is the
-            // check that the laser is plugged in; expert mode may have switched detection off on purpose
-            ExpertMode.LASER -> planeActive || !expert
-            ExpertMode.SCAN -> scanOn
-            ExpertMode.VIEW -> false
+        val running = if (expert) {
+            when (mode) {
+                Tool.CAMERA -> calibActive
+                Tool.LASER -> planeActive
+                Tool.SCAN -> scanOn
+                Tool.VIEW -> false
+            }
+        } else {
+            // the guided steps show it where the matrix says (row coach_line): in the
+            // Laser step also before Start, where the line in view is the check that
+            // the laser is plugged in
+            applied?.coachLine == true
         }
         if (!running) return null
+        // the short exposure left a dim board too dark to find (T-4-dark, T-5-dark)
+        if (!expert && darkBoard.dark && !r.flag(H.DETECTED)) return getString(R.string.stall_more_light)
         // while the camera calibration collects, its own panel says when the
         // board is lost, next to the pose it asks for: one message, not two
-        if (mode == ExpertMode.CAMERA && r[H.CALIB_STATE].toInt() == FrameResult.Calib.COLLECTING) return null
+        if (mode == Tool.CAMERA && r[H.CALIB_STATE].toInt() == FrameResult.Calib.COLLECTING) return null
         // with a locked lens, a board out of sight is mostly a board out of
         // focus: the phone left the distance the focus was locked at
         if (!r.flag(H.DETECTED)) {
             return statusText.lockDistance(session.focusLock)?.let { getString(R.string.stall_no_board_at, it) }
                 ?: getString(R.string.stall_no_board)
         }
-        if (mode == ExpertMode.CAMERA) return null
+        if (mode == Tool.CAMERA) return null
+        // the board's shape is checked before Start (T-5-placed): the user holds still for it
+        if (!expert && r[H.PLACE_CHECK].toInt() == FrameResult.Place.CHECKING) {
+            return getString(R.string.place_checking, r[H.PLACE_VIEWS].toInt(), FrameResult.Place.VIEWS)
+        }
         when (r[H.LASER_STATE].toInt()) {
             FrameResult.Laser.OFF -> return getString(R.string.stall_laser_off)
             FrameResult.Laser.NONE -> return getString(R.string.stall_no_laser, laserColorLabel(st.laserColor))
         }
         val gate = r[H.SCAN_GATE]
-        if (mode == ExpertMode.SCAN && !gate.isNaN() && gate.toInt() != FrameResult.Gate.KEPT) {
+        if (mode == Tool.SCAN && !gate.isNaN() && gate.toInt() != FrameResult.Gate.KEPT) {
             return getString(R.string.stall_gate, FrameResult.Gate.label(gate.toInt()))
         }
         return null
@@ -607,16 +847,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      * [keepSession]: leaving Scan only pauses the scan and saves its cloud (the
      * guided flow comes back to the same session); otherwise the session ends.
      */
-    private fun setMode(m: ExpertMode, keepSession: Boolean = false) {
+    private fun setMode(m: Tool, keepSession: Boolean = false) {
         // leaving a mode stops what it was doing
         when (mode) {
-            ExpertMode.CAMERA -> if (m != ExpertMode.CAMERA && calibActive) processor.command(Cmd.CALIB_STOP)
-            ExpertMode.LASER -> if (m != ExpertMode.LASER && planeActive) processor.command(Cmd.PLANE_STOP)
-            ExpertMode.SCAN -> if (m != ExpertMode.SCAN) {
+            Tool.CAMERA -> if (m != Tool.CAMERA && calibActive) processor.command(Cmd.CALIB_STOP)
+            Tool.LASER -> if (m != Tool.LASER && planeActive) processor.command(Cmd.PLANE_STOP)
+            Tool.SCAN -> if (m != Tool.SCAN) {
                 if (scanOn) stopScan()
                 if (!keepSession && photoDir != null) stopPhotos()
             }
-            ExpertMode.VIEW -> {}
+            Tool.VIEW -> {}
         }
         mode = m
         coach.reset()
@@ -625,32 +865,39 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private fun laserEnabled() = prefs().getBoolean("laser_enabled", true)
 
+    /**
+     * Leaving expert mode stops what its tools started (`T-expert-leave`):
+     * the calibration, the plane collection, a scan without a session, and
+     * the photo session. The guided flow then sends its own step.
+     */
+    private fun stopExpertWork() {
+        if (calibActive) processor.command(Cmd.CALIB_STOP)
+        if (planeActive) processor.command(Cmd.PLANE_STOP)
+        if (scanOn && photoDir == null) stopScan()
+        if (photoDir != null) stopPhotos()
+    }
+
     /** Guided steps or the expert mode toggle, and the debug overlay, as the settings say. */
     private fun applyInterface() {
         val e = expert
-        if (shownExpert && !e) wizard.resume(currentReadiness())
-        shownExpert = e
-        b.modes.showIf(e)
-        b.hud.showIf(settings?.debugOverlay == true)
-        if (e) {
-            b.modes.check(
-                when (mode) {
-                    ExpertMode.VIEW -> R.id.modeView
-                    ExpertMode.CAMERA -> R.id.modeCamera
-                    ExpertMode.LASER -> R.id.modeLaser
-                    ExpertMode.SCAN -> R.id.modeScan
-                }
-            )
+        if (shownExpert && !e) {
+            stopExpertWork()
+            wizard.resume(currentReadiness())
         }
+        shownExpert = e
+        b.expertTabs.showIf(e)
+        b.hud.showIf(settings?.debugOverlay == true)
+        if (e) expertMode?.select(mode)
         renderPanel()
     }
 
     /** The bottom panel: the guided step, or the expert mode's tools. */
     private fun renderPanel() {
-        if (expert) {
+        val tabs = expertMode?.takeIf { expert }
+        if (tabs != null) {
             stepBack.isEnabled = false
             syncCoreStep(processor.results.latest(), null)
-            panel.render(expertPanel())
+            panel.render(expertPanel(tabs))
         } else {
             renderWizard()
         }
@@ -666,6 +913,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     // ── expert mode ──────────────────────────────────────────────────────────
 
     private val expertActions = object : ExpertActions {
+        override fun selectTool(tool: Tool) {
+            if (expert) setMode(tool)
+        }
+
         override fun toggleLaserDetection() {
             prefs().edit().putBoolean("laser_enabled", !laserEnabled()).apply()
             applySettingsLive()
@@ -697,7 +948,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         override fun showHelp(text: String) = panel.showHelp(text)
     }
 
-    private fun expertPanel(): PanelContent = expertPanels.content(
+    private fun expertPanel(tabs: ExpertMode): PanelContent = tabs.content(
         ExpertScreen(
             mode = mode,
             frame = processor.results.latest(),
@@ -762,10 +1013,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     private fun modeFor(s: Step) = when (s) {
-        Step.CALIBRATE -> ExpertMode.CAMERA
-        Step.LASER -> ExpertMode.LASER
-        Step.SCAN -> ExpertMode.SCAN
-        Step.BOARD, Step.FOCUS, Step.DONE -> ExpertMode.VIEW
+        Step.CALIBRATE -> Tool.CAMERA
+        Step.LASER -> Tool.LASER
+        Step.SCAN -> Tool.SCAN
+        Step.BOARD, Step.FOCUS, Step.DONE -> Tool.VIEW
     }
 
     private fun openStep(s: Step) {
@@ -822,7 +1073,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val rd = readinessFrom(r)
         val step = wizard.update(rd)
         syncCoreStep(r, step)
+        if (step != recordedStep) {
+            recordedStep = step
+            AppStart.recordStep(prefs(), step)
+        }
+        DevAids.step(step.name)
         stepBack.isEnabled = step != Step.BOARD && step != Step.DONE
+        copyGuard.isEnabled = step == Step.DONE && copying
         if (modeFor(step) != mode) {
             // setMode renders the panel itself, from a newer frame than r
             setMode(modeFor(step), keepSession = true)
@@ -841,7 +1098,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         readiness = rd,
         lens = LensState(
             diopters = camera.focusDiopters,
-            settled = camera.focusSettled,
+            // held: stationary at the held value (T-2-settled); else autofocus settled
+            settled = if (camera.heldDiopters != null) camera.lensSettled else camera.focusSettled,
             // what the camera's request holds, not what the settings ask for
             locked = camera.heldDiopters != null,
             lockable = info?.manualFocus != false,
@@ -858,6 +1116,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         endedReason = endedReason,
         // engine.rs: a calibration the core ended by itself (the setup changed under it)
         calibStopped = messages.optString("calib", "").takeIf { it.startsWith("camera calibration stopped") },
+        choosingSize = scanSizing != null,
+        restarted = restarted,
         result = SavedResult(copyNote, copyDetail, copied?.scanUri),
     )
 
@@ -867,6 +1127,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         override fun confirmBoard() {
             val st = settings ?: return
             session.confirmBoard(st.board.key)
+            restarted = false
             wizard.completed(currentReadiness())
             renderWizard()
         }
@@ -882,18 +1143,19 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             renderWizard()
         }
 
-        override fun unlockFocus(confirm: Boolean) {
-            if (confirm) expertActions.confirm(R.string.act_focus_auto, R.string.confirm_focus_auto) { this@MainActivity.unlockFocus() }
-            else this@MainActivity.unlockFocus()
-        }
+        override fun unlockFocus() = confirmLoss(
+            atStake(), R.string.confirm_focus_auto_title, R.string.confirm_focus_auto_body, R.string.act_focus_auto,
+        ) { this@MainActivity.unlockFocus() }
 
-        override fun calibration(cmd: Cmd) = processor.command(cmd) { renderWizard() }
+        override fun calibration(cmd: Cmd) {
+            if (cmd == Cmd.CALIB_START && chooseScanSize()) return
+            processor.command(cmd) { renderWizard() }
+        }
 
         override fun togglePlane() {
             if (planeActive) {
                 processor.command(Cmd.PLANE_STOP) { renderWizard() }
             } else {
-                ensureLaserOn()
                 processor.command(Cmd.PLANE_START) { msg ->
                     renderWizard()
                     // engine.rs PLANE_START: anything else is a refusal, and says what to do first
@@ -935,9 +1197,14 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             .setTitle(R.string.board_pick)
             .setItems(labels.toTypedArray()) { _, i ->
                 if (i < presets.size) {
-                    AppSettings.saveBoard(this, presets[i].board)
-                    applySettingsLive()
-                    renderWizard()
+                    val board = presets[i].board
+                    // the same board again drops nothing; another one drops what was measured on this one
+                    val stake = if (board == settings?.board) AtStake.NOTHING else atStake()
+                    confirmLoss(stake, R.string.confirm_board_title, R.string.confirm_board_body, R.string.act_board_switch) {
+                        AppSettings.saveBoard(this, board)
+                        applySettingsLive()
+                        renderWizard()
+                    }
                 } else {
                     startActivity(Intent(this, SettingsActivity::class.java))
                 }
@@ -945,11 +1212,24 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             .show()
     }
 
-    /** Lock the lens at [diopters], where autofocus brought it. */
+    /**
+     * Lock the lens at [diopters], where autofocus brought it. A lock at
+     * another value than the one held asks first when anything was measured
+     * at the old one (`T-2-lock-replaces`).
+     */
     private fun lockFocus(diopters: Float) {
         // the Settings slider holds tenths up to 10 D; the lens may stop sooner
         val closest = ((info?.maxDiopters ?: 10f) * 10).toInt().coerceIn(0, 100)
         val tenths = (diopters * 10).roundToInt().coerceIn(0, closest)
+        val st = settings
+        val replaces = st != null && st.manualFocus && (st.focusDiopters * 10).roundToInt() != tenths
+        val stake = if (replaces) atStake() else AtStake.NOTHING
+        confirmLoss(stake, R.string.confirm_focus_lock_title, R.string.confirm_focus_lock_body, R.string.act_focus_lock) {
+            lockFocusAt(tenths)
+        }
+    }
+
+    private fun lockFocusAt(tenths: Int) {
         prefs().edit()
             .putBoolean(AppStart.KEY_MANUAL_FOCUS, true)
             .putInt("focus_tenths", tenths)
@@ -962,12 +1242,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private fun unlockFocus() {
         prefs().edit().putBoolean(AppStart.KEY_MANUAL_FOCUS, false).apply()
-        applySettingsLive()
-    }
-
-    private fun ensureLaserOn() {
-        if (laserEnabled()) return
-        prefs().edit().putBoolean("laser_enabled", true).apply()
         applySettingsLive()
     }
 
@@ -993,7 +1267,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             stopScan()
             return
         }
-        ensureLaserOn()
         if (photoDir != null) {
             processor.command(Cmd.SCAN_START, done = ::noteRefusedScan)
             return
@@ -1062,6 +1335,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      */
     private fun onCameraError(msg: String) {
         if (!cameraStarted) return
+        pauseWork()
         closeCamera()
         cameraLost = true
         cameraNote = showNote(getString(R.string.camera_failed, msg), Snackbar.LENGTH_INDEFINITE)
@@ -1070,6 +1344,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** No more frames: a live hint would stay frozen on the last one. */
     private fun closeCamera() {
         camera.close()
+        // a Start that waited for the scan's size is not carried over a closed camera
+        scanSizing = null
+        // no frames, no gyro: both come back with the step's components on the next open
+        gyro.stop()
+        applied = null
         cameraStarted = false
         coach.reset()
         panel.renderCoach(null)
@@ -1078,6 +1357,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** Another app took the camera: say so, and reopen it once it is free again. */
     private fun onCameraLost() {
         if (!cameraStarted) return
+        pauseWork()
         closeCamera()
         cameraLost = true
         cameraNote = showNote(getString(R.string.camera_lost), Snackbar.LENGTH_INDEFINITE)
@@ -1133,11 +1413,24 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         wizard.newScan(currentReadiness())
     }
 
-    private fun exportSession(dir: File) = Thread {
+    private fun exportSession(dir: File) {
+        copying = true
+        Thread { copyToDownloads(dir) }.start()
+    }
+
+    /** The copy of [exportSession], on its own thread; leaving by Home does not stop it (`T-6-back`). */
+    private fun copyToDownloads(dir: File) {
         val res = runCatching { SessionExport.copyToDownloads(this, dir) }
         runOnUiThread {
             // a later Finish owns the Saved step now
             if (isFinishing || isDestroyed || exporting != dir) return@runOnUiThread
+            copying = false
+            copyGuard.isEnabled = false
+            // Back was pressed while it ran: it leaves now that the scan is in Download, or could not be copied
+            if (leaveAfterCopy) {
+                finish()
+                return@runOnUiThread
+            }
             copied = res.getOrNull()
             copyDetail = res.getOrNull()?.let { contentsText(it) }
             copyNote = res.fold(
@@ -1148,7 +1441,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             // the user may have left the Saved step already (New scan): the result must still be seen
             if (expert || wizard.step != Step.DONE) showNote(copyNote) else renderWizard()
         }
-    }.start()
+    }
 
     /** What a copied session holds, in the user's words: "Point cloud and 12 photos (17 files)". */
     private fun contentsText(c: SessionExport.Copied): String {
@@ -1274,7 +1567,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         ScanLibrary.inUse = dir
         endedReason = null
         val serial = ++photoSerial
-        if (photos) camera.setStills(inf.stillSizes)
+        sessionPhotos = photos
+        stillsUnavailable = false
         val arg = JSONObject().put("dir", dir.absolutePath).put("session_id", dir.name)
             .put("started_utc", utc).put("serial", serial).put("photos", photos).put("fresh", fresh)
         processor.command(Cmd.PHOTOS_START, arg.toString()) { msg ->
@@ -1314,7 +1608,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun endPhotos() {
         photoDir = null
         ScanLibrary.inUse = null
-        camera.setStills(emptyList())
+        sessionPhotos = false
+        applyComponents(processor.results.latest())
         renderPanel()
     }
 
@@ -1341,5 +1636,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         const val SNACKBAR_LINES = 4
         /** Where the board confirmation was kept before it became per app start. */
         const val LEGACY_BOARD_CONFIRMED = "board_confirmed"
+        /** The steps that run the short exposure (section 9, `exposure`). */
+        val DARK_WATCHED_STEPS = setOf(Step.LASER, Step.SCAN)
     }
+}
+
+/** Where choosing the scan's frame size stands (`MainActivity.chooseScanSize`). */
+private sealed interface ScanSizing {
+    /** The core times the detectors. */
+    data object Measuring : ScanSizing
+
+    /** The camera switches to [size]; its first frame starts the calibration. */
+    data class Switching(val size: FrameSize) : ScanSizing
 }

@@ -31,7 +31,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::board_surface::{BoardSurface, MAX_DEGREE, MIN_DEGREE, SurfaceFit, SurfaceView, SurfaceViews, fit};
+use crate::board_surface::{BoardSurface, MAX_DEGREE, MIN_DEGREE, SurfaceFit, SurfaceView, SurfaceViews, fit, refine_pose};
 use crate::geom::Intrinsics;
 
 /// How the board's shape is known, for the app's status line.
@@ -154,6 +154,12 @@ impl SurfaceMonitor {
     /// Two shapes closer than this (mm) are the same placement, whatever
     /// their uncertainty.
     pub const MIN_CHANGE_MM: f64 = 0.25;
+    /// A shape explains views whose corners it reprojects within this
+    /// factor of its own fit's RMS ([`Self::recheck`])…
+    pub const RECHECK_RMS_FACTOR: f64 = 1.5;
+    /// … or within this much above it (px): a sharp fit's RMS is small,
+    /// and a few new corners vary more than that.
+    pub const RECHECK_RMS_SLACK_PX: f64 = 0.15;
 
     /// For a `width`×`height` mm board, with height terms up to `degree`
     /// (clamped to [`MIN_DEGREE`]..=[`MAX_DEGREE`]).
@@ -264,11 +270,7 @@ impl SurfaceMonitor {
             return None;
         }
         self.last_job_s = Some(t_s);
-        let start = match &self.current {
-            Some(m) if m.surface.degree() == self.degree => m.surface.clone(),
-            _ => BoardSurface::for_board(self.width_mm, self.height_mm, self.degree),
-        };
-        Some(FitJob { views: self.views.views(), start, width_mm: self.width_mm, height_mm: self.height_mm })
+        Some(FitJob { views: self.views.views(), start: self.start(), width_mm: self.width_mm, height_mm: self.height_mm })
     }
 
     /// Weigh a finished fit (`None` when it failed) against the shape in use.
@@ -314,6 +316,78 @@ impl SurfaceMonitor {
         self.current = Some(new);
         self.state = SurfaceState::Replaced;
         Verdict::Replaced { difference_mm }
+    }
+
+    /// Judge the shape in use from a few views taken on purpose, right
+    /// after an object was placed on the board (docs/workflow.md,
+    /// `T-5-placed`): its weight may press a curled print flat.
+    ///
+    /// A fit of `views` that pins the shape down confirms the shape or
+    /// replaces it at once: the user held still over the board for these
+    /// views, so no second fit is waited for as in [`Self::accept`]. Without
+    /// such a fit (a few views from close directions often leave the shape
+    /// open) the shape is confirmed when it explains the views' corners
+    /// about as well as it explained its own. Otherwise the views decide
+    /// nothing: [`Verdict::Undetermined`].
+    pub fn recheck(&mut self, k: &Intrinsics, views: &[SurfaceView]) -> Verdict {
+        let new = fit(k, &self.start(), views, self.width_mm, self.height_mm)
+            .filter(|f| f.height_sigma_mm <= Self::MAX_SIGMA_MM && f.rms_px <= Self::MAX_RMS_PX)
+            .map(MeasuredSurface::from);
+        let Some(old) = self.current.as_ref().filter(|_| !self.stand_in) else {
+            let Some(new) = new else { return Verdict::Undetermined };
+            self.measured_anew(new, SurfaceState::Verified);
+            return Verdict::First;
+        };
+        let Some(new) = new else {
+            return if Self::explains(k, old, views) {
+                self.state = SurfaceState::Verified;
+                Verdict::Confirmed { difference_mm: f64::NAN, refined: false }
+            } else {
+                Verdict::Undetermined
+            };
+        };
+        let difference_mm = self.difference(old, &new);
+        if difference_mm <= self.tolerance(old, &new) {
+            self.suspect = None;
+            self.state = SurfaceState::Verified;
+            return Verdict::Confirmed { difference_mm, refined: false };
+        }
+        self.measured_anew(new, SurfaceState::Replaced);
+        Verdict::Replaced { difference_mm }
+    }
+
+    /// Whether `measured` explains the corners of `views`: their median
+    /// reprojection RMS, each pose refined on it, is within
+    /// [`Self::RECHECK_RMS_FACTOR`] of its own fit's, or
+    /// [`Self::RECHECK_RMS_SLACK_PX`] above it.
+    fn explains(k: &Intrinsics, measured: &MeasuredSurface, views: &[SurfaceView]) -> bool {
+        let mut rms: Vec<f64> =
+            views.iter().filter_map(|v| refine_pose(k, &measured.surface, &v.xy, &v.px, v.pose)).map(|(_, r)| r).collect();
+        if rms.len() < views.len() || rms.is_empty() {
+            return false;
+        }
+        rms.sort_by(f64::total_cmp);
+        let limit = (Self::RECHECK_RMS_FACTOR * measured.rms_px).max(measured.rms_px + Self::RECHECK_RMS_SLACK_PX);
+        rms[rms.len() / 2] <= limit
+    }
+
+    /// Where a fit starts: the shape in use when it has the degree asked
+    /// for, else a flat board of that degree.
+    fn start(&self) -> BoardSurface {
+        match &self.current {
+            Some(m) if m.surface.degree() == self.degree => m.surface.clone(),
+            _ => BoardSurface::for_board(self.width_mm, self.height_mm, self.degree),
+        }
+    }
+
+    /// `measured` becomes the shape; the views collected so far show the
+    /// board as it lay before.
+    fn measured_anew(&mut self, measured: MeasuredSurface, state: SurfaceState) {
+        self.current = Some(measured);
+        self.stand_in = false;
+        self.suspect = None;
+        self.state = state;
+        self.forget_views();
     }
 
     /// Largest height difference of two shapes (mm) where both were

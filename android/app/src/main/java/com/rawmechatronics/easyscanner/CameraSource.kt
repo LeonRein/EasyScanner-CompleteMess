@@ -8,7 +8,7 @@ import android.util.Size
  * is [CameraController] (Camera2); the user-journey harness puts a simulated
  * camera in its place (see [CameraSourceProvider]).
  */
-interface CameraSource : RowTimingSource {
+interface CameraSource : RowTimingSource, LumaSink {
 
     /** Where the camera's frames and troubles go; called on the threads each says. */
     class Callbacks(
@@ -29,6 +29,8 @@ interface CameraSource : RowTimingSource {
          * camera thread). It is closed; opening it again is up to the caller.
          */
         val onDisconnected: () -> Unit,
+        /** Whether the lens is still on its way to the held value changed (camera thread); see [lensSettled]. */
+        val onLensMoving: (Boolean) -> Unit = {},
     )
 
     /** The preview has somewhere to go: the camera may be opened. */
@@ -46,6 +48,13 @@ interface CameraSource : RowTimingSource {
      * the settings say.
      */
     val heldDiopters: Float?
+
+    /**
+     * The lens is held and reports itself stationary at the held value
+     * (docs/workflow.md, `T-2-settled`): only then does it count as locked.
+     * True while it runs on autofocus.
+     */
+    val lensSettled: Boolean
 
     /** The back cameras' ids, best first; may throw `CameraAccessException`. */
     fun backCameraIds(): List<String>
@@ -67,6 +76,18 @@ interface CameraSource : RowTimingSource {
 
     /** New focus / exposure / fps settings on the running camera. */
     fun applySettings(s: AppSettings)
+
+    /** Expose by [plan] from now on (the step's row of the matrix). */
+    fun setExposurePlan(plan: ExposurePlan)
+
+    /** A new step under the same held plan: meter once more, then hold again. */
+    fun meterExposureAgain()
+
+    /**
+     * The board is not found under the short exposure (`T-4-dark`): raise
+     * the exposure one step. [done] gets false when it is at its limit already.
+     */
+    fun raiseForDarkBoard(done: (Boolean) -> Unit = {})
 
     fun close()
 

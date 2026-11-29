@@ -29,6 +29,7 @@ pub mod laser;
 pub mod linalg;
 pub mod overlay;
 pub mod photo_session;
+pub mod placement_check;
 pub mod plane;
 pub mod plane_check;
 pub mod pnp;
@@ -36,4 +37,6 @@ pub mod recording;
 pub mod rolling;
 pub mod stripe;
 pub mod surface_monitor;
+#[cfg(feature = "tape")]
+pub mod tape;
 pub mod volume;

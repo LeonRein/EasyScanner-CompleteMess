@@ -55,6 +55,9 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
      */
     var keepBelow: View? = null
 
+    /** Whether the calibration's target is drawn (matrix row `overlay_calib_target`). */
+    var calibTarget = true
+
     /** A calibration view was just taken at [nowMs] (uptime): flash and tick. */
     fun captured(nowMs: Long) {
         calib.captured(nowMs)
@@ -93,6 +96,6 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         canvas.restore()
         // in view pixels: the ring and the level keep their size on any screen
         calib.clearTop = keepBelow?.takeIf { it.isVisible }?.let { it.bottom - top.toFloat() } ?: 0f
-        calib.draw(canvas, r, status, m, s, SystemClock.uptimeMillis())
+        if (calibTarget) calib.draw(canvas, r, status, m, s, SystemClock.uptimeMillis())
     }
 }

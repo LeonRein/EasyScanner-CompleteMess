@@ -21,7 +21,7 @@ use scan_algo::calib_guide::{Phase, RangeHint, TargetState};
 use scan_algo::cloud::PointCloud;
 use scan_algo::cloud_filter::{self, CleanStats};
 use scan_algo::config::{self, BoardSpec, Config, IntrinsicsFile, SavedPlane};
-use scan_algo::corner_sharpness::{MAX_SHARP_SIGMA_PX, edge_sigma, is_sharp};
+use scan_algo::corner_sharpness::{edge_sigma, is_sharp};
 use scan_algo::focus::laplacian_variance;
 use scan_algo::fusion::{GyroState, PoseFusion};
 use scan_algo::gate::{self, FrameQuality, GateStats, Reject};
@@ -32,10 +32,10 @@ use scan_algo::keyframe::{Due, Hold, Miss, PoseTrack, TrackedPose, Trigger};
 use scan_algo::laser::{LaserDetector, LaserParams, Roi, YuvFrame};
 use scan_algo::overlay;
 use scan_algo::photo_session::{Cylinder, PhotoSession, SessionInfo};
+use scan_algo::placement_check::PlacementFrame;
 use scan_algo::plane::{PlaneCalibrator, PlaneFit};
 use scan_algo::plane_check::{PlaneCheck, PlaneVerdict};
-use scan_algo::recording::session::SessionRecorder;
-use scan_algo::recording::{CornerRec, FrameRec, Header, PlaneRec, PoseObs, ScanOutcome, Setup};
+use scan_algo::recording::ScanOutcome;
 use scan_algo::rolling::RowClock;
 use scan_algo::stripe::{self, BoardStripe};
 use scan_algo::surface_monitor::Verdict;
@@ -43,12 +43,20 @@ use scan_algo::volume::Volume;
 use serde::Deserialize;
 
 use crate::board::{BoardTracker, PoseResult, corner_bbox, distance};
-use crate::calib::record::{CalibRecorder, FrameLine, PoseLine};
 use crate::calib::{CalibState, Calibration, Frame as CalibFrame, LiveCalibrator, Outcome, Start, Step};
 use crate::frame_out::{FrameOut, calib_fit, calib_phase, calib_target, ev, h, laser_state, layer, photo_state, plane_advice, scan_stop};
 use crate::session_calib::{SessionCalibration, SessionPlane};
+use crate::size_benchmark::{Detectors, SizeBenchmark};
 use crate::surface::{Settled, SurfaceTracker};
 use crate::workflow::{Column, Flags, Row, Step as FlowStep};
+
+// The development recordings exist only in the debug build (docs/workflow.md,
+// P12): without the `recording` feature the engine's record calls are no-ops
+// and no writer is compiled in.
+#[cfg(not(feature = "recording"))]
+mod no_record;
+#[cfg(feature = "recording")]
+mod record;
 
 /// Commands from the app (`NativeCore.Cmd`).
 pub mod cmd {
@@ -96,6 +104,10 @@ pub mod cmd {
     /// measure the board's shape again through the session's calibration,
     /// held fixed (`T-3-remeasure`)
     pub const CALIB_REMEASURE: i32 = 26;
+    /// time the scan's detectors on the next frame at each size of the
+    /// arg (`"1920x1440,1600x1200"`, largest first); the result comes in
+    /// the messages, key `benchmark` (`size_benchmark`)
+    pub const BENCHMARK: i32 = 27;
 }
 
 /// The Z-up cloud a session keeps next to orbiter-native's `laser.ply`.
@@ -231,14 +243,16 @@ pub struct Engine {
     track: PoseTrack,
     /// How fast the board's corners move in the image, and this frame's speed.
     image_motion: ImageMotion,
-    /// The running camera calibration's record, when sessions are recorded.
-    calib_rec: Option<CalibRecorder>,
     /// Each detected corner's edge width (px), in the tracker's order.
     corner_sigma: Vec<Option<f32>>,
     /// The detected corners sharp enough to calibrate with, and their ids.
     sharp_corners: Vector<Point2f>,
     sharp_ids: Vector<i32>,
     image_speed: Option<f64>,
+    /// How fast the picture moves (`h::VIEW_SPEED`): the corners' speed,
+    /// or without corners in view the gyro's, so a board lost to motion
+    /// blur reads as moving, not as gone.
+    view_speed: Option<f64>,
     /// What the calibration did with this frame, while it collects.
     calib_step: Option<Step>,
     /// Gyro samples, the gyro calibration and the recent motion.
@@ -253,10 +267,16 @@ pub struct Engine {
     stripe_seen: VecDeque<i64>,
     /// The guided step on screen, which decides what runs and is drawn.
     step: FlowStep,
-    /// What ran this frame ([`Row::bit`]s, `h::RAN`).
+    /// What ran this frame and since the last one, as a command's
+    /// checkpoint ([`Row::bit`]s, `h::RAN`).
     ran: u32,
     /// The lens reports moving (`cmd::LENS`).
     lens_moving: bool,
+    /// The frame size benchmark for the scan (`cmd::BENCHMARK`).
+    size_benchmark: SizeBenchmark,
+    /// The last frame ran in the scan's `place`: entering it starts the
+    /// shape check after placing (`T-5-placed`).
+    in_place: bool,
     /// The calibration was accepted with the gyro still not fitted after
     /// every round of poses: it is not usable this session.
     gyro_fit_missed: bool,
@@ -265,8 +285,10 @@ pub struct Engine {
     gyro_views: VecDeque<(f64, SurfaceView)>,
     /// The scan gate's verdicts on posed frames since the scan started.
     gate_stats: GateStats,
-    /// The open session's raw recording, when sessions are recorded.
-    recorder: Option<SessionRecorder>,
+    /// The development recordings of the calibration and the open session
+    /// (docs/workflow.md, P12): only in a build with the `recording` feature.
+    #[cfg(feature = "recording")]
+    record: record::DevRecord,
     /// When a running scan next writes its cloud into the open session.
     checkpoint_due: Instant,
     /// Why the open session's cloud could not be written last time (a full
@@ -324,11 +346,11 @@ impl Engine {
             pts_out: Vec::new(),
             track: PoseTrack::new(TRACK_FRAMES),
             image_motion: ImageMotion::default(),
-            calib_rec: None,
             corner_sigma: Vec::new(),
             sharp_corners: Vector::new(),
             sharp_ids: Vector::new(),
             image_speed: None,
+            view_speed: None,
             calib_step: None,
             fusion: PoseFusion::new(cfg.fusion),
             trigger: Trigger::default(),
@@ -341,10 +363,13 @@ impl Engine {
             step: FlowStep::default(),
             ran: 0,
             lens_moving: false,
+            size_benchmark: SizeBenchmark::default(),
+            in_place: false,
             gyro_fit_missed: false,
             gyro_views: VecDeque::with_capacity(GYRO_REFIT_VIEWS),
             gate_stats: GateStats::default(),
-            recorder: None,
+            #[cfg(feature = "recording")]
+            record: record::DevRecord::default(),
             checkpoint_due: Instant::now(),
             save_error: None,
             laser_written: 0,
@@ -572,27 +597,20 @@ impl Engine {
         self.laser_written = 0;
     }
 
-    /// The calibration frames are processed with, for the session's recording.
-    fn current_setup(&self) -> Setup {
-        Setup {
-            intrinsics: self.k_base.into(),
-            laser_plane: self.usable_plane().map(|(n, d)| PlaneRec { n, d }),
-            board_surface: self.surface.measured().map(|m| m.surface.clone()),
-        }
-    }
-
-    /// Tell the recording the calibration may have changed.
-    fn announce_setup(&mut self) {
-        let setup = self.current_setup();
-        if let Some(r) = &mut self.recorder {
-            r.set_setup(setup);
-        }
-    }
-
     fn volume(&self) -> Volume {
         let b = &self.cfg.board;
         let height = if self.cfg.volume.height_mm > 0.0 { self.cfg.volume.height_mm } else { b.width_mm().max(b.height_mm()) };
         Volume { board_w: b.width_mm(), board_h: b.height_mm(), margin: self.cfg.volume.margin_mm, height }
+    }
+
+    /// The scan's detectors as the settings configure them, for the size benchmark.
+    fn benchmark_detectors(&self) -> Detectors {
+        Detectors {
+            board: self.cfg.board,
+            aruco3: self.cfg.detector.aruco3,
+            roi_tracking: self.cfg.detector.roi_tracking,
+            laser: self.laser_params(),
+        }
     }
 
     fn laser_params(&self) -> LaserParams {
@@ -609,41 +627,7 @@ impl Engine {
         for s in samples {
             self.fusion.push_gyro(*s);
         }
-        if let Some(r) = &mut self.recorder {
-            r.push_gyro(samples);
-        }
-    }
-
-    /// Hand a frame's raw observations, and what the scan made of it, to the
-    /// session's recorder.
-    fn record_frame(&mut self, f: &YuvFrame, clock: &RowClock, pose: Option<&PoseResult>, scan: ScanOutcome) {
-        if self.recorder.is_none() {
-            return;
-        }
-        self.mark(Row::Recording);
-        let corners: Vec<CornerRec> = self
-            .tracker
-            .ids
-            .iter()
-            .zip(self.tracker.corners.iter())
-            .filter_map(|(id, q)| Some(CornerRec { id: u32::try_from(id).ok()?, u: q.x.into(), v: q.y.into() }))
-            .collect();
-        let frame = FrameRec {
-            ts_ns: clock.start_ns,
-            readout_ns: clock.readout_ns,
-            exposure_ns: clock.exposure_ns,
-            width: f.width() as u32,
-            height: f.height() as u32,
-            pose: pose.map(|p| PoseObs { r: p.pose.r, t: p.pose.t, reproj_rms: p.reproj_rms, margin: p.margin }),
-            scan: Some(scan),
-            corners: corners.into(),
-            // a cleared stripe when none was found
-            laser_px: self.laser_px.as_slice().into(),
-        };
-        let cfg = &self.cfg;
-        if let Some(r) = &mut self.recorder {
-            r.frame(|| recording_header(cfg), &frame);
-        }
+        self.record_gyro(samples);
     }
 
     /// One analysis frame. `clock` says when its rows were exposed; its
@@ -663,7 +647,11 @@ impl Engine {
             self.size_changed(w, hgt);
         }
         self.frame_no += 1;
-        self.ran = 0;
+        // outside the matrix: nothing of it is used, drawn or reported in h::RAN
+        let detectors = self.benchmark_detectors();
+        if self.size_benchmark.frame(f, detectors) {
+            self.events |= ev::MESSAGES;
+        }
         self.poll_calibration();
         if self.calib.solving() && self.allows(Row::CalibSolver) {
             self.mark(Row::CalibSolver);
@@ -689,6 +677,10 @@ impl Engine {
             None
         };
         self.image_speed = image_speed;
+        // a turn moves the picture at ω·f (px/s, at the corners' reference width)
+        let gyro_speed =
+            || self.fusion.turn_rate_deg_s(&clock).map(|w_deg| w_deg.to_radians() * k.fx * ImageMotion::REF_WIDTH / f64::from(w));
+        self.view_speed = image_speed.or_else(gyro_speed);
         if self.allows(Row::CornerSharpness) {
             self.measure_corner_sharpness(f.luma(), f.y_stride(), (w as usize, hgt as usize));
             self.mark(Row::CornerSharpness);
@@ -782,10 +774,11 @@ impl Engine {
         // not the scan verdict: its RMS is computed with the shape in use, so
         // a board laid down with another shape would starve its own re-measurement
         // the shape is measured from ChArUco corners only (`surface_view`)
-        let view_ok = quality
+        let geometry_ok = quality
             .as_ref()
             .zip(pose_res.as_ref())
-            .is_some_and(|(q, p)| self.cfg.view_gate.check(&FrameQuality { corners: p.charuco, ..*q }, image_speed).is_ok());
+            .is_some_and(|(q, p)| self.cfg.view_gate.check_geometry(&FrameQuality { corners: p.charuco, ..*q }).is_ok());
+        let view_ok = geometry_ok && self.cfg.view_gate.check_still(image_speed).is_ok();
         if self.k_ok() && self.allows(Row::ShapeViews) {
             self.mark(Row::ShapeViews);
             if let Some(p) = pose_res.as_ref().filter(|_| view_ok) {
@@ -795,6 +788,7 @@ impl Engine {
         if let Some(settled) = self.surface.step(&self.dir, t_s, &k) {
             self.surface_settled(settled);
         }
+        self.check_placement(t_s, w, image_speed, pose_res.as_ref().filter(|_| geometry_ok), &k);
 
         // ── camera calibration: one target pose at a time, taken when held ──
         // (still, by the calibration's own stricter limit: blur and the
@@ -819,7 +813,7 @@ impl Engine {
                 self.set_calib_msg(self.calib_progress());
             }
             let pose = pose_res.as_ref().map(|p| p.pose);
-            self.record_calib_frame(ts_ns, (w, hgt), (f.luma(), f.y_stride()), pose.as_ref(), step_verdict(step));
+            self.record_calib_frame(ts_ns, (w, hgt), (f.luma(), f.y_stride()), pose.as_ref(), step);
             let open_before = self.calib.guide().open();
             let gyro_open = self.fusion.gyro_state() == GyroState::Calibrating;
             if self.calib.maybe_solve(self.k_base, self.surface.degree(), gyro_open) {
@@ -1004,6 +998,11 @@ impl Engine {
         let o = &mut self.out;
         o.set(h::STEP, f64::from(self.step.code()));
         o.set(h::RAN, f64::from(self.ran));
+        let (check, views) = self.surface.placement();
+        o.set(h::PLACE_CHECK, f64::from(check as i32));
+        o.set(h::PLACE_VIEWS, views as f64);
+        // what runs between frames (a command's checkpoint) shows in the next
+        self.ran = 0;
         o.set(h::T_TOTAL_MS, t0.elapsed().as_secs_f64() * 1e3);
         o.set(h::T_BOARD_MS, t_board.as_secs_f64() * 1e3);
         o.set(h::T_LASER_MS, t_laser.as_secs_f64() * 1e3);
@@ -1040,65 +1039,6 @@ impl Engine {
     /// The last result reached the app: its one-shot events are delivered.
     pub fn clear_events(&mut self) {
         self.events = 0;
-    }
-
-    /// Record the calibration that starts now, when sessions are recorded
-    /// and none is being recorded yet (a resumed one goes on in its record).
-    fn start_calib_record(&mut self) {
-        let Some(root) = self.cfg.sessions_root.as_ref().filter(|_| self.cfg.record_sessions && self.calib_rec.is_none()) else {
-            return;
-        };
-        let k = self.k_base;
-        let setup = serde_json::json!({
-            "board": self.cfg.board,
-            "camera_id": self.cfg.camera.id,
-            "focus_diopters": self.cfg.camera.focus_diopters,
-            "k_start": { "fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist, "width": k.width, "height": k.height },
-            "targets": self.calib.guide().targets().map(|(t, _)| serde_json::json!({ "aim_mm": t.aim_mm, "tilt_deg": t.tilt.deg, "toward_deg": t.tilt.toward_deg })).collect::<Vec<_>>(),
-            "view_gate": self.cfg.view_gate,
-            "max_sharp_sigma_px": MAX_SHARP_SIGMA_PX,
-        });
-        match CalibRecorder::start(Path::new(root), &setup) {
-            Ok(r) => self.calib_rec = Some(r),
-            Err(e) => log::warn!("calibration record not started: {e}"),
-        }
-    }
-
-    /// One collecting frame into the calibration's record; a failed write ends it.
-    fn record_calib_frame(&mut self, ts_ns: i64, wh: (u32, u32), (gray, stride): (&[u8], usize), pose: Option<&Pose>, verdict: &str) {
-        let Some(rec) = self.calib_rec.as_mut() else { return };
-        self.ran |= Row::CalibRecording.bit();
-        let corners = self.tracker.corners.iter().zip(&self.tracker.ids).zip(&self.corner_sigma);
-        let line = |image| FrameLine {
-            ts_ns,
-            width: wh.0,
-            height: wh.1,
-            corners: corners.map(|((p, id), s)| (id, p.x, p.y, s.unwrap_or(f32::NAN))).collect(),
-            pose: pose.map(PoseLine::from),
-            image_speed: self.image_speed,
-            verdict,
-            image,
-        };
-        let written = if rec.image_due(ts_ns) { rec.image(ts_ns, gray, stride, wh).map(Some) } else { Ok(None) }
-            .and_then(|image| rec.frame(&line(image)));
-        if let Err(e) = written {
-            log::warn!("calibration record ended: {e}");
-            self.calib_rec = None;
-        }
-    }
-
-    fn record_calib_outcome(&mut self, outcome: serde_json::Value) {
-        if let Some(rec) = self.calib_rec.as_mut()
-            && let Err(e) = rec.outcome(&outcome)
-        {
-            log::warn!("calibration record ended: {e}");
-            self.calib_rec = None;
-        }
-    }
-
-    /// Close the calibration's record; " | <what it holds>" for a status line.
-    fn end_calib_record(&mut self) -> String {
-        self.calib_rec.take().map(|r| format!(" | recorded {}", r.finish())).unwrap_or_default()
     }
 
     /// Measure every detected corner's edge width in the grey image and
@@ -1265,6 +1205,27 @@ impl Engine {
         self.announce_setup();
     }
 
+    /// The shape check after placing the object (docs/workflow.md,
+    /// `T-5-placed`): started on every entry to the scan's `place`, fed
+    /// its frames there, and stopped on leaving it.
+    fn check_placement(&mut self, t_s: f64, width_px: u32, image_speed: Option<f64>, pose: Option<&PoseResult>, k: &Intrinsics) {
+        let in_place = self.column() == Column::ScanPlace;
+        match (self.in_place, in_place) {
+            (false, true) => self.surface.start_placement_check(),
+            (true, false) => self.surface.stop_placement_check(),
+            _ => {}
+        }
+        self.in_place = in_place;
+        if !in_place || !self.k_ok() {
+            return;
+        }
+        let view = pose.map(PoseResult::surface_view);
+        let frame = PlacementFrame { t_s, width_px: f64::from(width_px), image_speed, view: view.as_ref() };
+        if let Some(settled) = self.surface.check_placement(&self.dir, &frame, k) {
+            self.surface_settled(settled);
+        }
+    }
+
     /// Report what came of a board-shape fit.
     fn surface_settled(&mut self, Settled { verdict, saved }: Settled) {
         let verdict_changed = verdict.changed_shape();
@@ -1287,7 +1248,10 @@ impl Engine {
             }
         };
         log::info!("{msg}");
-        if moved {
+        if moved && self.column() == Column::ScanPlace {
+            // before Start no session is open: nothing to close (`T-5-placed`)
+            self.board_shape_changed();
+        } else if moved {
             // the board was laid down anew: the cloud so far is in the old
             // placement's frame, and the laser lines were met on the old shape
             self.end_scan("board moved");
@@ -1469,7 +1433,7 @@ impl Engine {
         o.set(h::CALIB_EXHAUSTED, self.calib.exhausted() as u8 as f64);
         o.set(h::CALIB_SHARP_CORNERS, self.sharp_corners.len() as f64);
         guidance_header(o, &self.calib, self.calib_step);
-        o.set(h::VIEW_SPEED, self.image_speed.unwrap_or(f64::NAN));
+        o.set(h::VIEW_SPEED, self.view_speed.unwrap_or(f64::NAN));
         o.set(h::VIEW_SPEED_MAX, self.cfg.view_gate.max_image_speed_px_s);
         o.set(h::PLANE_ACTIVE, self.plane_active as u8 as f64);
         o.set(h::PLANE_ADVICE, plane_advice);
@@ -1740,6 +1704,10 @@ impl Engine {
                     Err(e) => format!("cloud cleared, but the session's saved copy stays: {e}"),
                 }
             }
+            cmd::BENCHMARK => match self.size_benchmark.request(arg) {
+                Some(n) => format!("timing the detectors at {n} sizes"),
+                None => format!("benchmark: no sizes in {arg:?}"),
+            },
             cmd::PHOTOS_OFF => {
                 if self.photos.is_none() {
                     "photos are off".to_string()
@@ -1869,9 +1837,7 @@ impl Engine {
     /// Pausing, or the app leaving the screen: what the scan holds goes
     /// into the session's `laser.ply`, in case the process does not come back.
     fn checkpoint(&mut self) -> String {
-        if let Some(r) = &mut self.recorder {
-            r.flush();
-        }
+        self.flush_recording();
         if self.photos.is_none() || self.cloud.is_empty() {
             return String::new();
         }
@@ -1882,7 +1848,11 @@ impl Engine {
             };
         }
         // the raw laser.ply only: the cleaned scan.ply takes seconds on a
-        // large cloud and is written when the scan is finished
+        // large cloud and is written when the scan is finished. A pause's
+        // checkpoint is the matrix's; one on leaving the step is not
+        if self.allows(Row::Checkpoint) {
+            self.mark(Row::Checkpoint);
+        }
         match self.write_session_laser() {
             Ok(_) => {
                 if self.save_error.take().is_some() {
@@ -2023,8 +1993,7 @@ impl Engine {
                 self.laser_written = 0;
                 // the session's summary counts its own frames, across pauses
                 self.gate_stats = GateStats::default();
-                let max_bytes = self.cfg.recording_max_mb << 20;
-                self.recorder = self.cfg.record_sessions.then(|| SessionRecorder::new(s.dir(), max_bytes, self.current_setup()));
+                self.open_recording(s.dir());
                 self.photos = Some(s);
                 self.photos_enabled = a.photos;
                 self.photo_serial = a.serial;
@@ -2084,9 +2053,7 @@ impl Engine {
                 Err(e) => format!("the cloud was NOT written: {}", io_reason(&e)),
             }
         };
-        let recording = self.recorder.take().map(SessionRecorder::finish);
-        let recorded = recording.as_ref().is_some_and(|o| o.frames > 0);
-        let recording = recording.map(|o| format!(" | {o}")).unwrap_or_default();
+        let (recorded, recording) = self.finish_recording();
         let s = self.photos.take().expect("checked above");
         if s.count() == 0 && self.cloud.is_empty() {
             if recorded {
@@ -2256,6 +2223,7 @@ impl Engine {
                 (Some(_), None) => "laser plane fitted with another camera calibration",
                 (Some(_), Some(_)) => "laser plane in use",
             },
+            "benchmark": self.size_benchmark.result().map(|(serial, sizes)| serde_json::json!({ "serial": serial, "sizes": sizes })),
         })
         .to_string()
     }
@@ -2330,35 +2298,9 @@ fn remove_empty_session(photos: &Path) {
     }
 }
 
-/// the desktop prototype's fallback when nothing better is known: f = 1500 at 1920x1080.
-/// What stays the same for a session's recording.
-fn recording_header(cfg: &Config) -> Header {
-    Header {
-        source: format!("easyscanner, camera {}", cfg.camera.id),
-        board: cfg.board.into(),
-        volume: cfg.volume.into(),
-        cam_from_imu: cfg.camera.cam_from_imu,
-        fusion: cfg.fusion,
-        scan_gate: cfg.scan_gate,
-    }
-}
-
+/// The desktop prototype's fallback when nothing better is known: f = 1500 at 1920x1080.
 fn default_guess() -> Intrinsics {
     Intrinsics { fx: 1500.0, fy: 1500.0, cx: 960.0, cy: 540.0, dist: [0.0; 5], width: 1920.0, height: 1080.0 }
-}
-
-/// What a calibration frame did, for the calibration's record.
-fn step_verdict(step: Step) -> &'static str {
-    match step {
-        Step::Idle => "not_collecting",
-        Step::Guided(Phase::Finished) => "finished",
-        Step::Guided(Phase::NoBoard) => "no_pose",
-        Step::Guided(Phase::Aligning { .. }) => "aligning",
-        Step::Guided(Phase::Holding { still: false, .. }) => "holding_moving",
-        Step::Guided(Phase::Holding { sharp: false, .. }) => "holding_blurred",
-        Step::Guided(Phase::Holding { .. }) => "holding",
-        Step::Guided(Phase::Capture) => "captured",
-    }
 }
 
 /// The calibration's guidance in the header: the target, what fits of it,

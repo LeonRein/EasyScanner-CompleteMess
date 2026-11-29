@@ -14,8 +14,9 @@ when its state holds (`Wizard.kt`: a confirmed board, a locked focus, a
 calibration at that focus, a plane fitted with that calibration), so a step
 whose prerequisite breaks comes back by itself. The board is confirmed anew
 at every app start (another print may lie on the table); Back, or the step
-label's menu, opens an earlier step again. Settings → Expert mode shows
-the four tool modes underneath instead:
+label's menu, opens an earlier step again. In the debug build only,
+Settings → Expert mode shows the four tool modes underneath instead (the
+release build has no expert mode, docs/workflow.md P12):
 
 | mode | does |
 |------|------|
@@ -286,7 +287,7 @@ Built on Windows; the same steps work on Linux/macOS.
    (`LIBCLANG_PATH` works too.)
 
 OpenCV itself comes from Maven (`org.opencv:opencv:4.14.0`): Gradle packages its
-`libopencv_java4.so`, and the `cargoBuild-<abi>` tasks extract the AAR's prefab
+`libopencv_java4.so`, and the `cargoBuild-<debug|release>-<abi>` tasks extract the AAR's prefab
 headers for cargo to link against the same library. The Rust build is wired
 into `preBuild`:
 
