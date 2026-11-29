@@ -29,6 +29,7 @@ use std::thread::JoinHandle;
 
 use opencv::core::{Point2f, Vector};
 use opencv::prelude::*;
+use scan_algo::calib_guide::next_view::{NextPoses, Optimism};
 use scan_algo::calib_guide::{Guide, GuideCfg, Observation, Phase, PlanCfg, TargetState};
 use scan_algo::config::BoardSpec;
 use scan_algo::geom::{Intrinsics, Pose};
@@ -118,6 +119,12 @@ pub struct LiveCalibrator {
     /// The stillest frame of the hold so far, with its speed: the view
     /// taken when the hold is full.
     stillest: Option<(f64, ViewCorners)>,
+    /// The shortfall predicted for the poses asked for last, to learn
+    /// [`Self::optimism`] from once their views are solved.
+    predicted: Option<f64>,
+    /// How far the rounds fell short of their predictions: learnt over the
+    /// calibrator's life, as it is the person's hand and the phone's camera.
+    optimism: Optimism,
 }
 
 impl LiveCalibrator {
@@ -134,6 +141,8 @@ impl LiveCalibrator {
             rejection: None,
             last_rms: None,
             stillest: None,
+            predicted: None,
+            optimism: Optimism::PRIOR,
         }
     }
 
@@ -250,6 +259,7 @@ impl LiveCalibrator {
         self.wh = None;
         self.guide = new_guide(self.spec);
         self.rejection = None;
+        self.predicted = None;
         if self.fixed_k.is_some() {
             self.guide.keep_square_on();
         }
@@ -326,14 +336,11 @@ impl LiveCalibrator {
     /// With a `surface_degree` the board's shape is measured along; while
     /// rounds of targets are left, a shape the views do not determine asks
     /// for more of them, like a K they do not. `gyro_open`: the phone has
-    /// a gyro that is not fitted yet; while rounds are left, it asks for
-    /// more tilted poses first (turning the phone is what the fit needs).
+    /// a gyro that is not fitted yet; while rounds are left, a solve in its
+    /// other gates asks for tilted poses (turning the phone is what the
+    /// fit needs).
     pub fn maybe_solve(&mut self, seed: Intrinsics, surface_degree: Option<u8>, gyro_open: bool) -> bool {
         if self.state != CalibState::Collecting || !self.guide.finished() {
-            return false;
-        }
-        if gyro_open && self.fixed_k.is_none() && self.guide.extra_rounds() < MAX_EXTRA_ROUNDS {
-            self.rejected(Rejection::GyroUnfitted);
             return false;
         }
         let min_views = self.min_views();
@@ -349,6 +356,7 @@ impl LiveCalibrator {
             range_mm,
             cfg: *self.guide.plan_cfg(),
             taken: self.guide.targets().filter(|(_, s)| *s == TargetState::Done).map(|(t, _)| *t).collect(),
+            optimism: self.optimism,
         });
         if let Some(k) = self.fixed_k.filter(|k| (k.width, k.height) != (f64::from(wh.0), f64::from(wh.1))) {
             // K holds only at the size it was measured at
@@ -358,7 +366,16 @@ impl LiveCalibrator {
             self.rejection = Some(Rejection::SizeChanged);
             return false;
         }
-        let limits = Limits { min_corners: self.min_corners, min_views, surface_degree, surface_required, planning, fixed_k: self.fixed_k };
+        let gyro_required = gyro_open && self.fixed_k.is_none() && self.guide.extra_rounds() < MAX_EXTRA_ROUNDS;
+        let limits = Limits {
+            min_corners: self.min_corners,
+            min_views,
+            surface_degree,
+            surface_required,
+            planning,
+            fixed_k: self.fixed_k,
+            gyro_required,
+        };
         let spec = self.spec;
         self.job = Some(std::thread::spawn(move || {
             solve::solve(spec, &views, wh, seed, limits).unwrap_or_else(|e| Outcome::Rejected(Rejection::SolverFailed(e.to_string())))
@@ -373,17 +390,24 @@ impl LiveCalibrator {
         let too_few = matches!(r, Rejection::TooFewViews { .. });
         // the poses the solve found would help most, if it could tell
         let next = match &r {
-            Rejection::FocalUncertain { next, .. } | Rejection::ShapeUncertain { next, .. } => next.clone(),
-            _ => Vec::new(),
+            Rejection::FocalUncertain { next, .. } | Rejection::ShapeUncertain { next, .. } | Rejection::GyroUnfitted { next, .. } => {
+                next.clone()
+            }
+            _ => NextPoses::default(),
         };
+        // the round just solved, against what was predicted for it
+        if let Some(predicted) = self.predicted.take().filter(|_| next.open > 0.0) {
+            self.optimism = self.optimism.learnt(predicted, next.open);
+        }
         self.rejection = Some(r);
         if too_few && self.guide.reopen_skipped() > 0 {
             self.state = CalibState::Collecting;
         } else if self.guide.extra_rounds() < MAX_EXTRA_ROUNDS {
-            if next.is_empty() {
+            if next.targets.is_empty() {
                 self.guide.add_targets();
             } else {
-                self.guide.add_planned(next);
+                self.predicted = Some(next.predicted);
+                self.guide.add_planned(next.targets);
             }
             self.state = CalibState::Collecting;
         } else {

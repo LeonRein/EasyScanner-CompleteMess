@@ -299,7 +299,10 @@ Each step lists, in order:
     (`PLATFORM_MOUNT`); or the gyro is known to be unusable. A tilted pose,
     reached by turning the phone, is what the gyro fit needs, so a missing gyro
     fit is answered by more tilted targets, not by a separate instruction.
-  - Up to four rounds.
+  - Up to four rounds. A round of next best poses adds 2 poses; a round of
+    35° poses (too few views, RMS, implausible K) adds 4. So m runs from 13
+    to at most 29. A growing m is intended: it is the one combined progress
+    Leon asked for, and the extra poses are never a phase of their own.
 - **Gyro after the solve:** the gyro fit collected during the pass used board
   poses computed with the start values. When the solve is accepted it is
   refit once from the kept samples with the new K, before the step counts as
@@ -312,11 +315,27 @@ Each step lists, in order:
   - Progress: one line for the whole pass, *Pose n of m · k skipped*. m grows
     when a round of next best poses is added, and the notice says why. There
     is no second counter and no second phase.
-  - Status: three checks for the current pose (square, distance as
-    *Closer*/*Farther*, tilt). Once the step is done: *✓ Camera ✓ Board shape
-    ✓ Gyro* (or *Board shape approximate*, *Gyro not usable*).
-  - Notice, at most one: board not found, blurred, hold still, lens still
-    moving, more poses follow because …, the solve failed because ….
+  - Status while `idle` (before the first view) and `collecting`: only the
+    three checks for the current pose (square, distance as
+    *Closer*/*Farther*, tilt). There is no Camera / Board shape / Gyro row
+    during the pass, because all three are decided by the one solve.
+  - Status once the solve is accepted (and whenever the step is opened
+    again): *✓ Camera ✓ Board shape ✓ Gyro*, ticked together, with the
+    results in words: *Board shape measured, bends up to x mm* or *Board
+    shape approximate*, and *Gyro not usable* where it applies. The same
+    shape line is shown in the status of LASER and SCAN (*Board shape*), so
+    the result is visible without the debug overlay (P5).
+  - Tilt and square: the check's tick and the drawn ring's green are one
+    state. They use the same tolerance and the same hysteresis
+    (*Steadiness* below); neither may turn green without the other.
+  - Notice, at most one, in this order of precedence (highest first): the
+    solve failed because …; board not found; focus is settling; blurred
+    (left the focus distance); hold the phone still; more poses follow
+    because …. A higher notice replaces a lower one at once; otherwise every
+    notice stays its 2.5 s minimum (P9), so two causes never make the slot
+    blink. The gyro has no notice of its own in this step: a missing gyro fit
+    is named only in *more poses follow because the phone needs to turn
+    more*.
   - Actions:
     - `idle`: *Start*, or *Resume* after a pause.
     - `collecting`: *Pause*, plus *Skip this pose*.
@@ -884,7 +903,7 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
 4. Autofocus asks only when a calibration is saved. Collected views, lines
    and a plane are dropped without asking. A board change never asks (P10,
    `T-2-unlock`, `T-1-other-board`).
-5. K is scaled to other frame sizes (`Intrinsics::for_frame`), against the
+5. *(fixed)* K is scaled to other frame sizes (`Intrinsics::for_frame`), against the
    known limit of 4.3. A frame-size change drops the calibration views silently. Shape views and
    plane lines do not hold the size at all (`T-3-size-changed`, section 9).
 6. `session_k` is set even when the file write fails, so `K_OK` is set but
@@ -912,15 +931,25 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
     (`L-process-killed`).
 18. The governor does not pick the locked size for the scan's frame rate
     (section 9, `frame_size`).
-19. Corners with a partly hidden marker are used (P11).
+19. *(fixed)* Corners with a partly hidden marker are used (P11).
 20. Expert mode exists in the release build (`P12`, section 8).
-21. CI runs every test on every build; there are no tiers (section 10).
-22. The scan gate counts only ChArUco corners (`min_corners` 10), so an
+21. *(fixed)* CI runs every test on every build; there are no tiers (section 10).
+22. *(fixed)* The scan gate counts only ChArUco corners (`min_corners` 10), so an
     object in the board's middle blocks almost every frame
     (`T-5-pose-points`).
-23. `h::LASER_STATE` reports NONE (searching) where the laser detector is OFF.
+23. *(fixed)* `h::LASER_STATE` reports NONE (searching) where the laser detector is OFF.
     It must report OFF there, so the status never claims a search that does
     not run (P5).
-24. A step change stops collection, but the active flags stay set
+24. *(fixed)* A step change stops collection, but the active flags stay set
     (`PLANE_ACTIVE`, `SCAN_ON`), so collection resumes on return without
     *Resume* (`T-nav-leave-stops`).
+25. Notices have no precedence: a higher notice waits out the 2.5 s of a
+    lower one (4.3 Screen, P9).
+26. A rejected solve puts its reason only into the instruction, never into
+    the notice slot (4.3 Screen, `T-3-solve-rejected`).
+27. The board shape is shown only as *✓ Board shape*; the result in words
+    (*measured, bends up to x mm* / *approximate*) is missing in CALIBRATE,
+    LASER and SCAN (4.3 Screen, P5).
+28. The pose checks and the drawn rings read different states (the square
+    tick is AIM, the ring AIM and RANGE; while holding, the tilt ring follows
+    the raw TILT bit). Both must read one shared function (4.3 Screen).

@@ -509,6 +509,32 @@ fn an_object_in_the_middle_leaves_a_pose_to_scan_with() {
 }
 
 #[test]
+fn a_board_blurred_away_reads_as_moving_not_as_gone() {
+    // the user-journey gate (2026-11-29): a shaky hand blurs the corners
+    // away, and the status said "No board in view". Without corners the
+    // picture's speed comes from the gyro, so the app can say hold still.
+    let k = truth_k();
+    let (mut e, _) = engine("blurred_away", k);
+    let mut gyro = camera::Gyro::phone(0.0);
+    configure_camera(&mut e, k, &gyro.mount_json(), "");
+    let mut blank = Renderer::new().render(&k, &viewpoints(1)[0], None);
+    blank.y.fill(110);
+    let t0 = advance(0);
+    let speed_at = |e: &mut Engine, gyro: &mut camera::Gyro, rate: f64, t: f64| {
+        let turning = |t: f64| pose(450.0, 0.0, rate * t, 0.0, [0.0, 0.0]);
+        e.push_gyro(&gyro.samples(turning, t + 0.05, t0));
+        let clock = RowClock { start_ns: t0 + (t * 1e9) as i64, readout_ns: 20_000_000, exposure_ns: 10_000_000, height: k.height };
+        f64::from(step_clocked(e, &blank, clock)[h::VIEW_SPEED])
+    };
+    let still = speed_at(&mut e, &mut gyro, 0.0, 0.5);
+    let turning = speed_at(&mut e, &mut gyro, 0.5, 1.0);
+    let expected = 0.5 * k.fx * 1920.0 / k.width;
+    eprintln!("no corners: {still:.0} px/s held still, {turning:.0} px/s turning ({expected:.0} expected)");
+    assert!(still < 0.1 * expected, "{still}");
+    assert!((turning / expected - 1.0).abs() < 0.1, "{turning} vs {expected}");
+}
+
+#[test]
 fn a_calibration_is_never_scaled_to_another_picture_size() {
     // T-3-size-changed, docs/workflow.md 4.3: K holds only at the size it
     // was measured at
@@ -810,12 +836,27 @@ fn leaving_a_step_stops_what_it_collects() {
     assert_eq!(step(&mut e, &still)[h::PLANE_ACTIVE], 0.0, "and do not resume on return");
 
     e.command(cmd::STEP, "scan");
+    let arg = serde_json::json!({"dir": dir.join("session"), "session_id": "t", "started_utc": "2026-11-29T00:00:00Z"});
+    assert!(e.command(cmd::PHOTOS_START, &arg.to_string()).starts_with("photos on"), "{}", e.messages());
     assert!(e.command(cmd::SCAN_START, "").starts_with("scanning"), "{}", e.messages());
     let mut out = Vec::new();
     for _ in 0..10 {
         out = step(&mut e, &still);
     }
     assert_eq!(out[h::SCAN_ON], 1.0);
+    // the rendered scene holds no object: a few points stand in for what the scan kept
+    for i in 0..5 {
+        assert!(e.cloud_mut().push([f64::from(i), 0.0, 10.0], [255, 0, 0]));
+    }
+    // a pause in the step checkpoints once, and the next frame says so
+    let checkpoint = crate::workflow::Row::Checkpoint.bit();
+    e.command(cmd::SCAN_STOP, "");
+    assert_ne!(step(&mut e, &still)[h::RAN] as u32 & checkpoint, 0, "the pause's checkpoint");
+    assert_eq!(step(&mut e, &still)[h::RAN] as u32 & checkpoint, 0, "once");
+    assert!(e.command(cmd::SCAN_START, "").starts_with("scanning"), "{}", e.messages());
+    for _ in 0..3 {
+        out = step(&mut e, &still);
+    }
     let points = out[h::CLOUD_POINTS];
     e.command(cmd::STEP, "laser");
     let out = step(&mut e, &still);
