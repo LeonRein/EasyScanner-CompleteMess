@@ -986,3 +986,5 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
 30. A board bent differently during the calibration pass is not detected:
     the solve passes its RMS gate with views of two shapes
     (`T-3-board-moved`).
+31. The gyro fit is a plain least-squares fit over all pose pairs, so a board
+    turned on the table during the pass biases it (`T-3-board-moved`).
