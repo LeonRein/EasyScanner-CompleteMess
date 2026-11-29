@@ -162,6 +162,24 @@ abstract class PanelLayoutTest(device: String, widthDp: Int, heightDp: Int, whol
         assertTrue(status, status.contains(ctx.getString(R.string.check_shape_approximate)))
     }
 
+    // T-3-remeasure: the board alone, through the session's camera
+    @Test
+    fun measuringTheBoardAgainSendsTheRemeasure() {
+        val sent = mutableListOf<Cmd>()
+        val panels = GuidedPanels(ctx, object : GuidedActions by NoGuidedActions {
+            override fun calibration(cmd: Cmd) {
+                sent += cmd
+            }
+        })
+        val again = ctx.getString(R.string.act_measure_again)
+        // opened again once done: in the overflow
+        panels.content(screen(Step.CALIBRATE, ready.copy(planeReady = false), frame(*board))).overflow.single { it.label == again }.run()
+        // a calibration without its shape: the main button
+        panels.content(screen(Step.CALIBRATE, calibrating.copy(calibrated = true), frame(*board, H.CALIB_STATE to Calib.SAVED.toFloat())))
+            .primary!!.run()
+        assertEquals(listOf(Cmd.CALIB_REMEASURE, Cmd.CALIB_REMEASURE), sent)
+    }
+
     @Test
     fun calibrateDone() = check("calibrate-done", screen(Step.CALIBRATE, ready.copy(planeReady = false), frame(*board)))
 
