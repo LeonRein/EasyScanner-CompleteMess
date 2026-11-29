@@ -772,6 +772,16 @@ Notes on the matrix:
 - **The debug HUD** is not part of the guided flow, and exists only in the
   debug build (`P12`). There it follows its setting in every step and is
   outside the matrix.
+- **The field tape** (debug build only, `P12`) records at the JNI boundary:
+  what goes into the core (configuration, commands, gyro, frame clock), what
+  comes out (header, messages, events), the app's UI events, a thumbnail at
+  1 Hz, and raw frames only around a mark (*Mark problem*, or a trouble event
+  of the core). It changes nothing the core or the app decides, so it is
+  outside the matrix and `h::RAN` never reports it. It has its own switch,
+  separate from *Record sessions* and off by default. Its only UI is the
+  *Mark problem* button, which never covers an essential line (P6), and an
+  export entry in Settings › Diagnostics. Release builds contain neither its
+  Kotlin nor its Rust code.
 
 ## 10. Tests derived from this document
 
