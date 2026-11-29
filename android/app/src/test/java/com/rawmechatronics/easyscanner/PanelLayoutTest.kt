@@ -132,6 +132,36 @@ abstract class PanelLayoutTest(device: String, widthDp: Int, heightDp: Int, whol
     @Test
     fun calibrateSaved() = checkLive("calibrate-live-saved", "careful-saved", ready.copy(planeReady = false), State.FULL)
 
+    // workflow 4.3, Screen: during the pass only the pose's checks; camera,
+    // shape and gyro only once the one solve is accepted, the shape in words
+    @Test
+    fun calibratingShowsOnlyThePoseChecks() {
+        val status = guided.content(screen(Step.CALIBRATE, calibrating, frame(*collecting), State.FULL)).status.orEmpty()
+        assertTrue(status, status.contains(ctx.getString(R.string.calib_check_tilt)))
+        assertFalse(status, status.contains(ctx.getString(R.string.check_camera)))
+        assertFalse(status, status.contains(ctx.getString(R.string.check_gyro)))
+    }
+
+    @Test
+    fun anAcceptedCalibrationSaysHowTheBoardBends() {
+        val r = frame(*board, H.SURFACE_STATE to Surface.VERIFIED.toFloat(), H.SURFACE_PV_MM to 1.24f)
+        val status = guided.content(screen(Step.CALIBRATE, ready.copy(planeReady = false), r)).status.orEmpty()
+        assertTrue(status, status.contains("✓ ${ctx.getString(R.string.check_camera)}"))
+        assertTrue(status, status.contains(ctx.getString(R.string.shape_measured_bend, 1.24f)))
+        // the same words where the shape is used
+        for (step in listOf(Step.LASER, Step.SCAN)) {
+            val later = guided.content(screen(step, ready.copy(planeReady = step == Step.SCAN), r)).status.orEmpty()
+            assertTrue("$step: $later", later.contains(ctx.getString(R.string.shape_measured_bend, 1.24f)))
+        }
+    }
+
+    @Test
+    fun anApproximateShapeIsSaidSo() {
+        val r = frame(*board, H.SURFACE_STATE to Surface.APPROXIMATE.toFloat())
+        val status = guided.content(screen(Step.CALIBRATE, ready.copy(planeReady = false), r)).status.orEmpty()
+        assertTrue(status, status.contains(ctx.getString(R.string.check_shape_approximate)))
+    }
+
     @Test
     fun calibrateDone() = check("calibrate-done", screen(Step.CALIBRATE, ready.copy(planeReady = false), frame(*board)))
 

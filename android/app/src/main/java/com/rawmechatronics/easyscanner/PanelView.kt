@@ -30,7 +30,7 @@ class PanelView(
 
     private val ctx = b.root.context
     private var content: PanelContent? = null
-    private val notice = StableLine<Notice>()
+    private val notice = StableLine<Notice>(outranks = { a, b -> a.rank > b.rank })
 
     init {
         b.primaryAction.setOnClickListener { content?.primary?.takeIf { it.enabled }?.run?.invoke() }

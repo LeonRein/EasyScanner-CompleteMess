@@ -2319,8 +2319,6 @@ fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>)
         let [bx, by] = t.tilt.ball();
         o.set(h::CALIB_BALL_TARGET_X, bx);
         o.set(h::CALIB_BALL_TARGET_Y, by);
-        let cfg = g.cfg();
-        o.set(h::CALIB_BALL_RING, if t.tilt.is_square_on() { cfg.square_on_enter } else { cfg.tilt_enter });
     }
     let Some(step) = step else {
         o.set(h::CALIB_PHASE, calib_phase::NONE);
@@ -2341,7 +2339,11 @@ fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>)
             let bits = bits | if still { calib_fit::STILL } else { 0 } | if sharp { calib_fit::SHARP } else { 0 };
             (calib_phase::HOLDING, bits, progress, RangeHint::Fine)
         }
-        Phase::Capture => (calib_phase::CAPTURED, 0, 1.0, RangeHint::Fine),
+        // taken: everything fitted, and the screen keeps saying so for the moment it shows
+        Phase::Capture => {
+            let bits = calib_fit::AIM | calib_fit::RANGE | calib_fit::TILT | calib_fit::STILL | calib_fit::SHARP;
+            (calib_phase::CAPTURED, bits, 1.0, RangeHint::Fine)
+        }
     };
     let (phase, fit, hold, range) = match step {
         Step::Idle => (calib_phase::NONE, 0, 0.0, RangeHint::Fine),
@@ -2355,6 +2357,14 @@ fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>)
     };
     o.set(h::CALIB_PHASE, phase);
     o.set(h::CALIB_FIT, f64::from(fit));
+    // the tilt ball's ring is the tolerance that decides the tilt's fit now:
+    // the entry one until it fits, the wider exit one while it does, so the
+    // ball is inside the ring exactly while the tilt counts (workflow 4.3)
+    if let Some(t) = g.current() {
+        let cfg = g.cfg();
+        let (enter, exit) = if t.tilt.is_square_on() { (cfg.square_on_enter, cfg.square_on_exit) } else { (cfg.tilt_enter, cfg.tilt_exit) };
+        o.set(h::CALIB_BALL_RING, if fit & calib_fit::TILT != 0 { exit } else { enter });
+    }
     o.set(h::CALIB_HOLD, hold);
     o.set(
         h::CALIB_RANGE_HINT,

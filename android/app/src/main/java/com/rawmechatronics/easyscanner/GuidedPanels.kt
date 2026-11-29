@@ -214,7 +214,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val c = s.frame?.let { CalibrationStatus.of(it) }
         val title = ctx.getString(R.string.title_calibrate)
         val help = ctx.getString(R.string.help_calibrate)
-        val status = text.calibrationChecks(rd, s.motion, s.f(H.SURFACE_STATE).toInt() == FrameResult.Surface.APPROXIMATE)
+        // camera, shape and gyro are decided by the one solve: shown only once it is accepted
+        val status = text.calibrationResult(rd, s.frame, s.motion)
         // collecting for a new calibration while the last one still holds ("Calibrate again"):
         // the collection's own progress, notices and buttons
         val collecting = c != null && c.state != Calib.IDLE && c.state != Calib.SAVED
@@ -226,9 +227,10 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                     ?: ctx.getString(R.string.instr_calibrate),
                 help = help,
                 progress = c?.let { calib.progress(it) },
-                status = c?.let { calib.status(it) } ?: status,
-                notice = c?.let { calib.notice(it, lensMoving = s.lens.locked && !s.lens.settled) }
-                    ?: s.calibStopped?.let { Notice(it, Notice.Level.WARNING) },
+                // during the pass only the pose's own checks (workflow 4.3, Screen)
+                status = c?.let { calib.status(it) },
+                notice = s.calibStopped?.let { Notice(it, Notice.Level.WARNING, CameraCalibrationPanel.Rank.FAILED) }
+                    ?: c?.let { calib.notice(it, lensMoving = s.lens.locked && !s.lens.settled) },
                 topic = c?.targetIndex,
                 primary = if (s.choosingSize) {
                     PanelAction(ctx.getString(R.string.act_preparing), enabled = false, icon = R.drawable.ic_play_arrow) {}
@@ -292,7 +294,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 title = ctx.getString(R.string.title_laser),
                 instruction = ctx.getString(R.string.instr_laser_done),
                 help = ctx.getString(R.string.help_laser),
-                status = ctx.getString(R.string.laser_saved),
+                status = listOfNotNull(ctx.getString(R.string.laser_saved), text.shape(s.frame)).joinToString("\n"),
                 primary = next(),
                 secondary = again,
             )
@@ -304,6 +306,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             // past the target the fit decides, not the count: "12 lines", no longer "12 of 12"
             progress = countProgress(lines, s.f(H.PLANE_TARGET), R.string.laser_progress)
                 ?.let { p -> if (lines >= s.f(H.PLANE_TARGET)) p.copy(label = ctx.resources.getQuantityString(R.plurals.laser_lines, lines.toInt(), lines.toInt())) else p },
+            // the board's shape the plane is measured on, in words (P5)
+            status = text.shape(s.frame),
             // what to change, once a fit over the lines so far was not saved
             notice = planeAdvice(s.f(H.PLANE_ADVICE).toInt())?.let { Notice(it, Notice.Level.INFO) }
                 ?: Notice(ctx.getString(R.string.laser_moved_notice), Notice.Level.WARNING).takeIf { laserMoved && !started },

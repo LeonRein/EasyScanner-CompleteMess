@@ -24,8 +24,8 @@ class CameraCalibrationPanel(private val ctx: Context) {
     /** What the current target asks, in one sentence that only changes with the target. */
     fun instruction(s: CalibrationStatus): String? = when {
         s.state == Calib.SOLVING -> ctx.getString(R.string.instr_calibrate_solving)
-        // why, and what now, at once in the instruction rather than in a delayed notice
-        s.state == Calib.REJECTED -> rejectionText(s.rejection) + " " + ctx.getString(R.string.calib_start_over)
+        // what now; why is the notice, the highest of them (workflow 4.3, Screen)
+        s.state == Calib.REJECTED -> ctx.getString(R.string.calib_start_over)
         s.state == Calib.PAUSED && s.targetIndex != null -> ctx.getString(R.string.instr_calibrate_paused, s.targetIndex + 1)
         s.state != Calib.COLLECTING || s.targetIndex == null -> null
         s.firstTarget -> ctx.getString(R.string.calib_instr_first)
@@ -53,37 +53,43 @@ class CameraCalibrationPanel(private val ctx: Context) {
     /**
      * Which of the target's three asks fit now, always the same three words
      * in the same places, shown with the progress; a distance that does not
-     * fit says which way. While the pose is held all three are ticked and
-     * the filling ring says the rest.
+     * fit says which way. Each tick is the same state as its drawing in
+     * [CalibrationOverlay] (workflow 4.3, Screen): the square's ring and the
+     * tilt ball's ring turn green exactly when their tick shows.
      */
     fun status(s: CalibrationStatus): String? {
         if (!s.collecting || s.targetIndex == null) return null
-        val held = s.phase == CalibPhase.HOLDING || s.phase == CalibPhase.CAPTURED
+        val checks = s.poseChecks
         val distance = when {
-            held || s.fits(CalibFit.RANGE) || s.rangeHint == 0 -> R.string.calib_check_distance
+            checks.distance || s.rangeHint == 0 -> R.string.calib_check_distance
             s.rangeHint > 0 -> R.string.calib_check_closer
             else -> R.string.calib_check_farther
         }
         return listOf(
-            (held || s.fits(CalibFit.AIM)) to R.string.calib_check_square,
-            (held || s.fits(CalibFit.RANGE)) to distance,
-            (held || s.fits(CalibFit.TILT)) to R.string.calib_check_tilt,
+            checks.square to R.string.calib_check_square,
+            checks.distance to distance,
+            checks.tilt to R.string.calib_check_tilt,
         ).joinToString("   ") { (ok, label) -> ctx.getString(if (ok) R.string.calib_check_ok else R.string.calib_check_todo, ctx.getString(label)) }
     }
 
     /**
-     * The one thing that keeps the view from being taken, if any; [PanelView] holds it steady.
+     * Why the solve failed, or the one thing that keeps the view from being
+     * taken, if any, by [Rank]; [PanelView] holds it steady.
      * [lensMoving]: the lens does not report stationary at its lock, so no view is taken.
      */
     fun notice(s: CalibrationStatus, lensMoving: Boolean = false): Notice? = when {
+        s.state == Calib.REJECTED -> Notice(rejectionText(s.rejection), Notice.Level.WARNING, Rank.FAILED)
         !s.collecting -> null
-        s.phase == CalibPhase.NO_BOARD -> Notice(ctx.getString(R.string.calib_no_board), Notice.Level.WARNING)
-        lensMoving -> Notice(ctx.getString(R.string.calib_lens_settling), Notice.Level.INFO)
-        s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.SHARP) ->
-            Notice(ctx.getString(if (s.firstTarget) R.string.calib_blurred_first else R.string.calib_blurred), Notice.Level.WARNING)
-        s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.STILL) -> Notice(ctx.getString(R.string.calib_hold_still), Notice.Level.INFO)
-        s.retryReason == Calib.REJECT_SIZE_CHANGED -> Notice(rejectionText(s.retryReason), Notice.Level.INFO)
-        s.retryReason != 0 -> Notice(ctx.getString(R.string.calib_more_poses, rejectionText(s.retryReason)), Notice.Level.INFO)
+        s.phase == CalibPhase.NO_BOARD -> Notice(ctx.getString(R.string.calib_no_board), Notice.Level.WARNING, Rank.NO_BOARD)
+        lensMoving -> Notice(ctx.getString(R.string.calib_lens_settling), Notice.Level.INFO, Rank.LENS_SETTLING)
+        s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.SHARP) -> Notice(
+            ctx.getString(if (s.firstTarget) R.string.calib_blurred_first else R.string.calib_blurred),
+            Notice.Level.WARNING,
+            Rank.BLURRED,
+        )
+        s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.STILL) -> Notice(ctx.getString(R.string.calib_hold_still), Notice.Level.INFO, Rank.HOLD_STILL)
+        s.retryReason == Calib.REJECT_SIZE_CHANGED -> Notice(rejectionText(s.retryReason), Notice.Level.INFO, Rank.MORE_POSES)
+        s.retryReason != 0 -> Notice(ctx.getString(R.string.calib_more_poses, rejectionText(s.retryReason)), Notice.Level.INFO, Rank.MORE_POSES)
         else -> null
     }
 
@@ -136,4 +142,17 @@ class CameraCalibrationPanel(private val ctx: Context) {
             PhoneSide.BOTTOM_RIGHT -> R.string.side_bottom_right
         }
     )
+
+    /**
+     * The notices' precedence (docs/workflow.md 4.3, Screen), highest first:
+     * a higher one replaces a lower one at once, any other is read first.
+     */
+    object Rank {
+        const val FAILED = 6
+        const val NO_BOARD = 5
+        const val LENS_SETTLING = 4
+        const val BLURRED = 3
+        const val HOLD_STILL = 2
+        const val MORE_POSES = 1
+    }
 }

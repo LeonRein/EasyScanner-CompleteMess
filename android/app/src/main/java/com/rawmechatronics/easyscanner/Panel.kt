@@ -62,7 +62,12 @@ data class Progress(val fraction: Float?, val label: String) {
     }
 }
 
-data class Notice(val text: String, val level: Level) {
+/**
+ * The panel's one notice. [rank] orders notices that compete for the slot:
+ * a higher one replaces a lower one at once, any other waits until the shown
+ * one has been read ([StableLine]).
+ */
+data class Notice(val text: String, val level: Level, val rank: Int = 0) {
     enum class Level { INFO, WARNING }
 
     /** Its first line, what to do now: the panel keeps a notice short enough to fit (principle P6). */
