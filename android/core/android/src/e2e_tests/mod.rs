@@ -816,14 +816,18 @@ fn a_bent_board_is_measured_and_a_moved_one_noticed() {
     let (out, seen) = hold_views(&mut e, &r, &k, &bent, SurfaceState::Verified);
     assert!(seen.contains(&(SurfaceState::Verified as i32)), "{seen:?}: {}", e.messages());
     let saved = config::load_surface(&dir, &spec()).expect("the shape is saved");
-    let err = saved.surface.max_difference(&bent, bw, bh);
+    // where the corners are, which is what the views see; the margin
+    // outside them is extrapolated
+    let sq = f64::from(spec().square_mm);
+    let err = saved.surface.max_difference_within(&bent, [sq, sq], [bw - sq, bh - sq]);
+    let err_all = saved.surface.max_difference(&bent, bw, bh);
     eprintln!(
-        "measured p-v {:.2} mm (truth {:.2}), off by {err:.3} mm, sigma {:.3} mm",
+        "measured p-v {:.2} mm (truth {:.2}), off by {err:.3} mm ({err_all:.3} mm with the margin), sigma {:.3} mm",
         out[h::SURFACE_PV_MM],
         bent.peak_to_valley(bw, bh),
         out[h::SURFACE_SIGMA_MM]
     );
-    assert!(err < 0.15, "shape off by {err:.3} mm");
+    assert!(err < 0.15 && err_all < 0.3, "shape off by {err:.3} mm, {err_all:.3} mm with the margin");
     // the pose is solved on it: the corners fit as well as on a flat board
     assert!(out[h::REPROJ_RMS] < 0.5, "rms {} px", out[h::REPROJ_RMS]);
 

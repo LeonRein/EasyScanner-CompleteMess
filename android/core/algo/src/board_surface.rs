@@ -216,7 +216,16 @@ impl BoardSurface {
     /// offset or tilt between them, so the best-fitting plane of the
     /// difference is removed first.
     pub fn max_difference(&self, other: &BoardSurface, width_mm: f64, height_mm: f64) -> f64 {
-        let diff: Vec<V3> = grid(width_mm, height_mm).map(|(x, y)| [x, y, self.height(x, y) - other.height(x, y)]).collect();
+        self.max_difference_within(other, [0.0, 0.0], [width_mm, height_mm])
+    }
+
+    /// [`Self::max_difference`] over the rectangle from `lo` to `hi` (mm),
+    /// e.g. the part of the board its inner corners cover.
+    pub fn max_difference_within(&self, other: &BoardSurface, lo: [f64; 2], hi: [f64; 2]) -> f64 {
+        let diff: Vec<V3> = grid(hi[0] - lo[0], hi[1] - lo[1])
+            .map(|(x, y)| (x + lo[0], y + lo[1]))
+            .map(|(x, y)| [x, y, self.height(x, y) - other.height(x, y)])
+            .collect();
         let Some((a, b, c)) = plane_fit(&diff) else { return 0.0 };
         diff.iter().map(|p| (p[2] - (a + b * p[0] + c * p[1])).abs()).fold(0.0, f64::max)
     }
