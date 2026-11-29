@@ -2339,11 +2339,9 @@ fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>)
             let bits = bits | if still { calib_fit::STILL } else { 0 } | if sharp { calib_fit::SHARP } else { 0 };
             (calib_phase::HOLDING, bits, progress, RangeHint::Fine)
         }
-        // taken: everything fitted, and the screen keeps saying so for the moment it shows
-        Phase::Capture => {
-            let bits = calib_fit::AIM | calib_fit::RANGE | calib_fit::TILT | calib_fit::STILL | calib_fit::SHARP;
-            (calib_phase::CAPTURED, bits, 1.0, RangeHint::Fine)
-        }
+        // taken: the guide has moved on to the next target, and nothing of
+        // that one fits yet (its ball is not measured until the next frame)
+        Phase::Capture => (calib_phase::CAPTURED, 0, 1.0, RangeHint::Fine),
     };
     let (phase, fit, hold, range) = match step {
         Step::Idle => (calib_phase::NONE, 0, 0.0, RangeHint::Fine),

@@ -591,13 +591,19 @@ Each step lists, in order:
     them, and fits beside an object stay loose (σ 0.35–0.5 mm, above the
     0.25 mm gate). The monitor therefore alternates its long-term fit with a
     pool of the views of the last 2 s that pass the view gate (8 ChArUco
-    corners). The pool is fitted once it holds at least 3 views and 24 corner
-    observations spread over at least a third of the board in each axis.
-    A fit, pooled or long-term, that differs from the current shape by more
-    than 3·hypot(σ_old, σ_new) counts as a change even when it is loose. A
-    loose fit never verifies or refines a shape. Fewer views means *no
-    judgement*, never *moved*. The pool is also what verifies a stand-in
-    shape during a scan.
+    corners). The pool is checked once it holds at least 3 views and 24
+    corner observations spread over at least a third of the board along one
+    axis (any extent across it).
+    - *Changed*: a fit, pooled or long-term, that differs from the current
+      shape by more than 3·hypot(σ_old, σ_new) counts as a change even when
+      it is loose (σ above the 0.25 mm gate).
+    - *Unchanged*: a pool whose corners the current shape explains within
+      1.5 × its own RMS (or + 0.15 px, whichever is larger) confirms the
+      shape where the pool has corners. This residual check needs no tight
+      fit. A loose fit never refines a shape.
+    - A stand-in shape counts as verified once such confirmations cover the
+      board region under the scanned points.
+    - Fewer views means *no judgement*, never *moved*.
   - `T-5-board-lost`: a frame without the board keeps no points and does not
     feed the plane check. After 2 s the hint reads *Keep part of the board in
     view*. The scan keeps running.
@@ -986,3 +992,5 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
 30. A board bent differently during the calibration pass is not detected:
     the solve passes its RMS gate with views of two shapes
     (`T-3-board-moved`).
+31. The gyro fit is a plain least-squares fit over all pose pairs, so a board
+    turned on the table during the pass biases it (`T-3-board-moved`).
