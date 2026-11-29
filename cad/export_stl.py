@@ -19,6 +19,7 @@ import flange_clip  # noqa: E402
 import laser_clamp_cross  # noqa: E402
 import phone_clamp_lower  # noqa: E402
 import phone_clamp_upper  # noqa: E402
+import reference_steps  # noqa: E402
 from mesh_solid import PARTS  # noqa: E402
 
 OUT = ROOT / 'export'
@@ -65,4 +66,5 @@ if __name__ == '__main__':
     ball_mount_parts()
     model(laser_clamp_cross, OUT / 'ball_mount_laser_clamp_cross.stl')                    # boss down
     model(flange_clip, OUT / 'ball_mount_flange_clip.stl')                                # collet up, as built
+    model(reference_steps, OUT / 'reference_steps.stl')                                    # bottom face down, as built
     print('\n'.join(sorted(str(p.relative_to(ROOT)) for p in (*OUT.glob('*.stl'), *CLAMP_OUT.glob('*.stl')))))

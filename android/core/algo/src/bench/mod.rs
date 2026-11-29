@@ -29,6 +29,7 @@ pub mod metrics;
 pub mod reconstruct;
 pub mod scene;
 pub mod sim;
+pub mod steps;
 pub mod truth;
 
 use std::time::Instant;

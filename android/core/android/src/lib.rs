@@ -6,12 +6,15 @@
 //! read in place; the result is written into a caller-owned `float[]`.
 
 mod board;
+mod bridge;
 mod calib;
 mod engine;
 mod frame_out;
 mod session_calib;
 mod size_benchmark;
 mod surface;
+#[cfg(feature = "field-tape")]
+pub mod tape;
 mod workflow;
 
 #[cfg(test)]
@@ -27,10 +30,10 @@ use scan_algo::imu::GyroSample;
 use scan_algo::laser::{YuvFrame, YuvLayout};
 use scan_algo::rolling::RowClock;
 
-use engine::Engine;
+use bridge::Bridge;
 
 /// Run `f`, turning an `Err` or a panic into a Java `RuntimeException`.
-fn guard<'l, R>(env: &mut JNIEnv<'l>, fallback: R, f: impl FnOnce(&mut JNIEnv<'l>) -> Result<R, String>) -> R {
+pub(crate) fn guard<'l, R>(env: &mut JNIEnv<'l>, fallback: R, f: impl FnOnce(&mut JNIEnv<'l>) -> Result<R, String>) -> R {
     let msg = match catch_unwind(AssertUnwindSafe(|| f(&mut *env))) {
         Ok(Ok(v)) => return v,
         Ok(Err(m)) => m,
@@ -47,18 +50,18 @@ fn guard<'l, R>(env: &mut JNIEnv<'l>, fallback: R, f: impl FnOnce(&mut JNIEnv<'l
 
 /// # Safety
 /// `handle` must come from `nativeCreate` and not yet be destroyed.
-unsafe fn engine<'a>(handle: jlong) -> Result<&'a mut Engine, String> {
-    unsafe { (handle as *mut Engine).as_mut() }.ok_or_else(|| "engine handle is null".to_string())
+pub(crate) unsafe fn bridge<'a>(handle: jlong) -> Result<&'a mut Bridge, String> {
+    unsafe { (handle as *mut Bridge).as_mut() }.ok_or_else(|| "engine handle is null".to_string())
 }
 
-fn string_arg(env: &mut JNIEnv, s: &JString) -> Result<String, String> {
+pub(crate) fn string_arg(env: &mut JNIEnv, s: &JString) -> Result<String, String> {
     if s.is_null() {
         return Ok(String::new());
     }
     env.get_string(s).map(Into::into).map_err(|e| e.to_string())
 }
 
-fn new_string(env: &mut JNIEnv, s: &str) -> Result<jstring, String> {
+pub(crate) fn new_string(env: &mut JNIEnv, s: &str) -> Result<jstring, String> {
     env.new_string(s).map(|j| j.into_raw()).map_err(|e| e.to_string())
 }
 
@@ -80,7 +83,7 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeCrea
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("EasyScanner"));
     guard(&mut env, 0, |env| {
         let dir = PathBuf::from(string_arg(env, &files_dir)?);
-        let e = Engine::new(dir).map_err(|e| e.to_string())?;
+        let e = Bridge::new(dir).map_err(|e| e.to_string())?;
         Ok(Box::into_raw(Box::new(e)) as jlong)
     })
 }
@@ -89,7 +92,7 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeCrea
 pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeDestroy<'l>(_env: JNIEnv<'l>, _cls: JClass<'l>, handle: jlong) {
     if handle != 0 {
         // SAFETY: the handle came from Box::into_raw in nativeCreate.
-        drop(unsafe { Box::from_raw(handle as *mut Engine) });
+        drop(unsafe { Box::from_raw(handle as *mut Bridge) });
     }
 }
 
@@ -102,7 +105,7 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeConf
 ) {
     guard(&mut env, (), |env| {
         let json = string_arg(env, &json)?;
-        unsafe { engine(handle) }?.configure(&json)
+        unsafe { bridge(handle) }?.configure(&json)
     })
 }
 
@@ -116,7 +119,7 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeComm
 ) -> jstring {
     guard(&mut env, std::ptr::null_mut(), |env| {
         let arg = string_arg(env, &arg)?;
-        let msg = unsafe { engine(handle) }?.command(code, &arg);
+        let msg = unsafe { bridge(handle) }?.command(code, &arg);
         new_string(env, &msg)
     })
 }
@@ -128,7 +131,7 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeMess
     handle: jlong,
 ) -> jstring {
     guard(&mut env, std::ptr::null_mut(), |env| {
-        let msg = unsafe { engine(handle) }?.messages();
+        let msg = unsafe { bridge(handle) }?.messages();
         new_string(env, &msg)
     })
 }
@@ -172,14 +175,14 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativeProc
             exposure_ns: exposure_ns.max(0),
             height: layout.height as f64,
         };
-        let data = unsafe { engine(handle) }?.process(&frame, clock).map_err(|e| e.to_string())?;
+        let data = unsafe { bridge(handle) }?.process(&frame, clock)?;
         let cap = env.get_array_length(&out).map_err(|e| e.to_string())? as usize;
         if data.len() > cap {
             return Ok(-(data.len() as jint));
         }
         let n = data.len() as jint;
         env.set_float_array_region(&out, 0, data).map_err(|e| e.to_string())?;
-        unsafe { engine(handle) }?.clear_events();
+        unsafe { bridge(handle) }?.clear_events();
         Ok(n)
     })
 }
@@ -203,7 +206,7 @@ pub extern "system" fn Java_com_rawmechatronics_easyscanner_NativeLib_nativePush
         let n = (count.max(0) as usize).min(ts.len()).min(w.len() / 3);
         let samples: Vec<GyroSample> =
             ts[..n].iter().zip(w.as_chunks::<3>().0).map(|(&t_ns, r)| GyroSample { t_ns, rate: r.map(f64::from) }).collect();
-        unsafe { engine(handle) }?.push_gyro(&samples);
+        unsafe { bridge(handle) }?.push_gyro(&samples);
         Ok(())
     })
 }

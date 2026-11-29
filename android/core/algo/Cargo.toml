@@ -14,3 +14,7 @@ log = "0.4"
 # The scan session's recording writer (`recording::session`): only the debug
 # app build has it (docs/workflow.md, P12).
 recording = []
+# The field tape's format, reader and summary (docs/field-tape.md). Only the
+# engine's `field-tape` feature (debug builds of the app, host tools) turns
+# it on.
+tape = []

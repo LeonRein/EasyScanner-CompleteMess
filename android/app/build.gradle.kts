@@ -15,12 +15,12 @@ val rustAbis = (findProperty("easyscanner.abis") as String? ?: "arm64-v8a")
     .split(",").map { it.trim() }.filter { it.isNotEmpty() }
 /**
  * The Rust core's cargo features per build type. The development aids
- * (Record sessions: calibration.jsonl, recording.jsonl, frame dumps) exist
- * only in the debug build (docs/workflow.md, P12): the release core is built
- * without their writers.
+ * (Record sessions: calibration.jsonl, recording.jsonl, frame dumps; the
+ * field tape, docs/field-tape.md) exist only in the debug build
+ * (docs/workflow.md, P12): the release core is built without them.
  */
 val rustVariants = mapOf(
-    "debug" to listOf("recording", "expert"),
+    "debug" to listOf("recording", "expert", "field-tape"),
     "release" to emptyList(),
 )
 val abiTriples = mapOf(

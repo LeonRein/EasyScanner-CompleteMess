@@ -276,10 +276,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
         applyInterface()
         setMode(Tool.VIEW)
+        DevAids.attach(this, processor, b.topActions)
     }
 
     override fun onResume() {
         super.onResume()
+        DevAids.lifecycle("resume")
         mgr.registerAvailabilityCallback(cameraAvailability, main)
         when {
             ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> {
@@ -298,6 +300,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         mgr.unregisterAvailabilityCallback(cameraAvailability)
         closeCamera()
         cameraLost = false
+        DevAids.lifecycle("pause")
         super.onPause()
     }
 
@@ -315,6 +318,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     override fun onDestroy() {
         camera.quit()
+        DevAids.detach()
         processor.release()
         super.onDestroy()
     }
@@ -1077,6 +1081,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             recordedStep = step
             AppStart.recordStep(prefs(), step)
         }
+        DevAids.step(step.name)
         stepBack.isEnabled = step != Step.BOARD && step != Step.DONE
         copyGuard.isEnabled = step == Step.DONE && copying
         if (modeFor(step) != mode) {
