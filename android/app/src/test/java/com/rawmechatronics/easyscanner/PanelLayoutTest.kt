@@ -132,6 +132,54 @@ abstract class PanelLayoutTest(device: String, widthDp: Int, heightDp: Int, whol
     @Test
     fun calibrateSaved() = checkLive("calibrate-live-saved", "careful-saved", ready.copy(planeReady = false), State.FULL)
 
+    // workflow 4.3, Screen: during the pass only the pose's checks; camera,
+    // shape and gyro only once the one solve is accepted, the shape in words
+    @Test
+    fun calibratingShowsOnlyThePoseChecks() {
+        val status = guided.content(screen(Step.CALIBRATE, calibrating, frame(*collecting), State.FULL)).status.orEmpty()
+        assertTrue(status, status.contains(ctx.getString(R.string.calib_check_tilt)))
+        assertFalse(status, status.contains(ctx.getString(R.string.check_camera)))
+        assertFalse(status, status.contains(ctx.getString(R.string.check_gyro)))
+    }
+
+    @Test
+    fun anAcceptedCalibrationSaysHowTheBoardBends() {
+        val r = frame(*board, H.SURFACE_STATE to Surface.VERIFIED.toFloat(), H.SURFACE_PV_MM to 1.24f)
+        val status = guided.content(screen(Step.CALIBRATE, ready.copy(planeReady = false), r)).status.orEmpty()
+        assertTrue(status, status.contains("✓ ${ctx.getString(R.string.check_camera)}"))
+        assertTrue(status, status.contains(ctx.getString(R.string.shape_measured_bend, 1.24f)))
+        // the same words where the shape is used
+        for (step in listOf(Step.LASER, Step.SCAN)) {
+            val later = guided.content(screen(step, ready.copy(planeReady = step == Step.SCAN), r)).status.orEmpty()
+            assertTrue("$step: $later", later.contains(ctx.getString(R.string.shape_measured_bend, 1.24f)))
+        }
+    }
+
+    @Test
+    fun anApproximateShapeIsSaidSo() {
+        val r = frame(*board, H.SURFACE_STATE to Surface.APPROXIMATE.toFloat())
+        val status = guided.content(screen(Step.CALIBRATE, ready.copy(planeReady = false), r)).status.orEmpty()
+        assertTrue(status, status.contains(ctx.getString(R.string.check_shape_approximate)))
+    }
+
+    // T-3-remeasure: the board alone, through the session's camera
+    @Test
+    fun measuringTheBoardAgainSendsTheRemeasure() {
+        val sent = mutableListOf<Cmd>()
+        val panels = GuidedPanels(ctx, object : GuidedActions by NoGuidedActions {
+            override fun calibration(cmd: Cmd) {
+                sent += cmd
+            }
+        })
+        val again = ctx.getString(R.string.act_measure_again)
+        // opened again once done: in the overflow
+        panels.content(screen(Step.CALIBRATE, ready.copy(planeReady = false), frame(*board))).overflow.single { it.label == again }.run()
+        // a calibration without its shape: the main button
+        panels.content(screen(Step.CALIBRATE, calibrating.copy(calibrated = true), frame(*board, H.CALIB_STATE to Calib.SAVED.toFloat())))
+            .primary!!.run()
+        assertEquals(listOf(Cmd.CALIB_REMEASURE, Cmd.CALIB_REMEASURE), sent)
+    }
+
     @Test
     fun calibrateDone() = check("calibrate-done", screen(Step.CALIBRATE, ready.copy(planeReady = false), frame(*board)))
 

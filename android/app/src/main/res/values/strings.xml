@@ -32,6 +32,7 @@
     <string name="board_status_found">Board found</string>
     <string name="board_status_mismatch">Wrong board?</string>
     <string name="board_status_none">No board in view</string>
+    <string name="board_status_blurred">Board blurred</string>
     <string name="debug_overlay_on">Debug overlay on</string>
     <string name="debug_overlay_off">Debug overlay off</string>
 
@@ -63,8 +64,10 @@
     <string name="check_camera">Camera</string>
     <string name="check_shape">Board shape</string>
     <string name="check_shape_approximate">Board shape approximate</string>
+    <string name="shape_measured">Board shape measured</string>
+    <string name="shape_measured_bend">Board shape measured, bends up to %1$.1f mm</string>
+    <string name="gyro_not_usable">Gyro not usable</string>
     <string name="check_gyro">Gyro</string>
-    <string name="check_no_gyro">No gyro</string>
     <string name="laser_saved">✓ Laser calibrated</string>
     <string name="instr_scan_place">Place the object on the board without moving the board, then tap Start.</string>
     <string name="stall_no_board_at">Board not found: hold the phone about %1$s from the board, where the focus is sharp</string>

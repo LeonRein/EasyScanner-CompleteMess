@@ -30,7 +30,7 @@ class PanelView(
 
     private val ctx = b.root.context
     private var content: PanelContent? = null
-    private val notice = StableLine<Notice>()
+    private val notice = StableLine<Notice>(outranks = { a, b -> a.rank > b.rank })
 
     init {
         b.primaryAction.setOnClickListener { content?.primary?.let(::press) }
@@ -84,7 +84,7 @@ class PanelView(
         val (icon, color) = when (s.kind) {
             BoardStatus.Kind.FOUND -> R.drawable.ic_check_circle to ContextCompat.getColor(ctx, R.color.status_ok)
             BoardStatus.Kind.MISMATCH -> R.drawable.ic_warning to attrColor(com.google.android.material.R.attr.colorError)
-            BoardStatus.Kind.NONE -> R.drawable.ic_info to attrColor(com.google.android.material.R.attr.colorOnSurfaceVariant)
+            BoardStatus.Kind.BLURRED, BoardStatus.Kind.NONE -> R.drawable.ic_info to attrColor(com.google.android.material.R.attr.colorOnSurfaceVariant)
         }
         if (chip.tag != s.kind) {
             chip.tag = s.kind

@@ -24,41 +24,60 @@ class StatusText(private val ctx: Context) {
     fun heightMm(r: FrameResult): Float? = r[H.CAM_Z].takeIf { r.flag(H.DETECTED) && !it.isNaN() }?.let { abs(it) }
 
     /**
-     * Camera, board shape and gyro: what the calibration step still needs, on
-     * one line. The counts are the progress bar's: each number shows once.
+     * The calibration's result once the solve is accepted (docs/workflow.md
+     * 4.3, Screen): camera, board shape and gyro, decided by the one solve,
+     * then the results in words. During the pass only the pose's own checks
+     * show, so this is never a progress of its own.
      */
-    fun calibrationChecks(rd: Readiness, motion: MotionCorrection.State, shapeApproximate: Boolean = false): String = checks(
-        rd.calibrated to ctx.getString(R.string.check_camera),
-        rd.shapeMeasured to ctx.getString(if (shapeApproximate) R.string.check_shape_approximate else R.string.check_shape),
-        rd.gyroReady to gyroCheck(motion),
-    )
+    fun calibrationResult(rd: Readiness, r: FrameResult?, motion: MotionCorrection.State): String = listOfNotNull(
+        checks(
+            rd.calibrated to ctx.getString(R.string.check_camera),
+            rd.shapeMeasured to ctx.getString(R.string.check_shape),
+            rd.gyroReady to ctx.getString(R.string.check_gyro),
+        ),
+        listOfNotNull(shape(r), ctx.getString(R.string.gyro_not_usable).takeIf { gyroUnusable(motion) })
+            .joinToString(" · ")
+            .ifEmpty { null },
+    ).joinToString("\n")
+
+    /**
+     * The board's shape in words (principle P5), the same in Calibrate,
+     * Laser and Scan: measured, with how far it bends, or approximate; null
+     * while no shape is in use.
+     */
+    fun shape(r: FrameResult?): String? = when (r?.get(H.SURFACE_STATE)?.toInt()) {
+        FrameResult.Surface.VERIFIED, FrameResult.Surface.REPLACED ->
+            r[H.SURFACE_PV_MM].takeUnless { it.isNaN() }?.let { ctx.getString(R.string.shape_measured_bend, it) }
+                ?: ctx.getString(R.string.shape_measured)
+        FrameResult.Surface.APPROXIMATE -> ctx.getString(R.string.check_shape_approximate)
+        else -> null
+    }
 
     /**
      * What the scan's points depend on, on one line (principle P5): the laser
-     * calibration, the board's shape and the motion correction. The numbers
-     * behind them go to the panel's detail.
+     * calibration, the board's shape and the motion correction; below it the
+     * board's shape in words. The numbers behind them go to the panel's detail.
      */
     fun scanChecks(rd: Readiness, r: FrameResult?, motion: MotionCorrection.State): String {
         val surface = r?.get(H.SURFACE_STATE)?.toInt()
         // being measured again (the board may have moved): not settled until it is
         val shape = rd.shapeMeasured && surface != FrameResult.Surface.MEASURING
         val corrected = motion != MotionCorrection.State.UNKNOWN && motion != MotionCorrection.State.GYRO_CALIBRATING
-        return checks(
-            rd.planeReady to ctx.getString(R.string.check_laser),
-            shape to ctx.getString(R.string.check_shape),
-            corrected to ctx.getString(R.string.check_motion),
-        )
+        return listOfNotNull(
+            checks(
+                rd.planeReady to ctx.getString(R.string.check_laser),
+                shape to ctx.getString(R.string.check_shape),
+                corrected to ctx.getString(R.string.check_motion),
+            ),
+            shape(r),
+        ).joinToString("\n")
     }
 
     private fun checks(vararg items: Pair<Boolean, String>) =
         items.joinToString("   ") { (done, label) -> "${if (done) "✓" else "○"} $label" }
 
-    private fun gyroCheck(motion: MotionCorrection.State) = ctx.getString(
-        when (motion) {
-            MotionCorrection.State.BOARD_ONLY, MotionCorrection.State.NONE -> R.string.check_no_gyro
-            else -> R.string.check_gyro
-        }
-    )
+    private fun gyroUnusable(motion: MotionCorrection.State) =
+        motion == MotionCorrection.State.BOARD_ONLY || motion == MotionCorrection.State.NONE
 
     /** What the gyro and the rolling-shutter correction do, in one line; null until the board was seen. */
     fun motion(state: MotionCorrection.State): String? = when (state) {

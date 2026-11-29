@@ -55,6 +55,13 @@ data class CalibrationStatus(
 
     fun fits(bit: Int) = fit and bit != 0
 
+    /**
+     * The pose's three checks, the one state that both the panel's ticks and
+     * the overlay's rings show (docs/workflow.md 4.3, Screen): neither turns
+     * green without the other.
+     */
+    val poseChecks get() = PoseChecks(square = fits(CalibFit.AIM), distance = fits(CalibFit.RANGE), tilt = fits(CalibFit.TILT))
+
     /** Targets done (taken or skipped). */
     val finished get() = Integer.bitCount(doneMask) + Integer.bitCount(skippedMask)
 
@@ -71,6 +78,9 @@ data class CalibrationStatus(
 
     /** The main button's choices; every one but [WAIT] sends a command. */
     enum class Action { START, PAUSE, WAIT, RESUME, START_OVER, START_AGAIN }
+
+    /** Whether the target's square, distance and tilt fit now; see [poseChecks]. */
+    data class PoseChecks(val square: Boolean, val distance: Boolean, val tilt: Boolean)
 
     companion object {
         fun of(r: FrameResult): CalibrationStatus {
