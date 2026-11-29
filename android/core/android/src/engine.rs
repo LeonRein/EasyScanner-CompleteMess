@@ -998,11 +998,11 @@ impl Engine {
         let o = &mut self.out;
         o.set(h::STEP, f64::from(self.step.code()));
         o.set(h::RAN, f64::from(self.ran));
+        // what runs between frames (a command's checkpoint) shows in the next
+        self.ran = 0;
         let (check, views) = self.surface.placement();
         o.set(h::PLACE_CHECK, f64::from(check as i32));
         o.set(h::PLACE_VIEWS, views as f64);
-        // what runs between frames (a command's checkpoint) shows in the next
-        self.ran = 0;
         o.set(h::T_TOTAL_MS, t0.elapsed().as_secs_f64() * 1e3);
         o.set(h::T_BOARD_MS, t_board.as_secs_f64() * 1e3);
         o.set(h::T_LASER_MS, t_laser.as_secs_f64() * 1e3);
