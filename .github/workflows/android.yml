@@ -58,7 +58,13 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A label other than `full-e2e` (e.g. `journey`) starts a run that does
+  # nothing: it gets a group of its own, so it cannot cancel the PR's
+  # running build.
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}${{
+    github.event.action == 'labeled' && github.event.label.name != 'full-e2e'
+    && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 permissions:
