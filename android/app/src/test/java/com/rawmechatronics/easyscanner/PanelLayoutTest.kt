@@ -40,6 +40,7 @@ import kotlin.math.roundToInt
  * within the panel without scrolling, and no button label wraps. Each case
  * is also saved as a picture under build/screenshots/, for review.
  */
+// spec: P6
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 abstract class PanelLayoutTest(

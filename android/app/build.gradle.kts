@@ -22,23 +22,43 @@ val localProps = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
+/** Whether the unit tests include the panels rendered by Robolectric (PanelLayoutTest). */
+val renderedPanels = providers.gradleProperty("renderedPanels").map(String::toBoolean).getOrElse(true)
+
 /**
- * The Android runtimes of the Robolectric layout tests: the SDK they run on
- * (34, see PanelLayoutTest) and Robolectric's newest, which it reads the
- * app's resources with. One configuration each: in one, Gradle would keep
- * only the higher version of the same module.
+ * Whether the unit tests are the known deviations (docs/workflow.md, section
+ * 11; the `KnownDeviation` category) instead of the others.
  */
-val robolectricSdks = listOf("14-robolectric-10818077-i7", "15-robolectric-12650502-i7")
+val knownDeviations = providers.gradleProperty("knownDeviations").map(String::toBoolean).getOrElse(false)
+
+/**
+ * The Android runtimes of the Robolectric layout tests, one per line of
+ * robolectric-sdks.txt: the SDK they run on (34, see PanelLayoutTest) and
+ * Robolectric's newest, which it reads the app's resources with. One
+ * configuration each: in one, Gradle would keep only the higher version of
+ * the same module.
+ */
+val robolectricSdks = file("robolectric-sdks.txt").readLines().map(String::trim).filter { it.isNotEmpty() && !it.startsWith("#") }
 val robolectricRuntimes = robolectricSdks.map { sdk ->
     configurations.create("robolectricRuntime$sdk".filter(Char::isLetterOrDigit)) {
         isTransitive = false
         dependencies.add(project.dependencies.create("org.robolectric:android-all-instrumented:$sdk"))
     }
 }
-val robolectricRuntimeDir = layout.buildDirectory.dir("robolectric-runtime")
+
+/**
+ * Where the runtimes are kept: the build directory, or -ProbolectricRuntimeDir
+ * (the CI keeps them in a cache of its own: Maven Central answers repeated
+ * downloads with HTTP 429). A directory that holds them all is used as it is.
+ */
+val robolectricRuntimeDir: File =
+    providers.gradleProperty("robolectricRuntimeDir").map { file(it) }.getOrElse(layout.buildDirectory.dir("robolectric-runtime").get().asFile)
 val collectRobolectricRuntime by tasks.registering(Copy::class) {
     from(robolectricRuntimes)
     into(robolectricRuntimeDir)
+    onlyIf("a runtime is missing") {
+        robolectricSdks.any { !robolectricRuntimeDir.resolve("android-all-instrumented-$it.jar").isFile }
+    }
 }
 
 android {
@@ -95,12 +115,19 @@ android {
         // the layout tests inflate the real screens with their resources
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
+            // the CI's fast tier leaves out the rendered panels (docs/workflow.md,
+            // section 10): -PrenderedPanels=false
+            if (!renderedPanels) it.exclude("**/*PanelLayoutTest*")
+            it.useJUnit {
+                val category = "com.rawmechatronics.easyscanner.KnownDeviation"
+                if (knownDeviations) includeCategories(category) else excludeCategories(category)
+            }
             // Robolectric's Android runtime comes from Gradle's cache, not from a
             // download of its own in every test worker (Maven Central answers
             // those parallel fetches with HTTP 429)
             it.dependsOn(collectRobolectricRuntime)
             it.systemProperty("robolectric.offline", "true")
-            it.systemProperty("robolectric.dependency.dir", robolectricRuntimeDir.get().asFile.absolutePath)
+            it.systemProperty("robolectric.dependency.dir", robolectricRuntimeDir.absolutePath)
             // a failure's whole message and cause in the CI log, not only its type
             it.testLogging {
                 events("failed")
