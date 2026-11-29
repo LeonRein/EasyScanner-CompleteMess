@@ -22,6 +22,12 @@ val localProps = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
+/**
+ * Whether the unit tests are the known deviations (docs/workflow.md, section
+ * 11; the `KnownDeviation` category) instead of the others.
+ */
+val knownDeviations = providers.gradleProperty("knownDeviations").map(String::toBoolean).getOrElse(false)
+
 android {
     namespace = "com.rawmechatronics.easyscanner"
     compileSdk = 36
@@ -70,6 +76,15 @@ android {
 
     buildFeatures {
         viewBinding = true
+    }
+
+    testOptions {
+        unitTests.all {
+            it.useJUnit {
+                val category = "com.rawmechatronics.easyscanner.KnownDeviation"
+                if (knownDeviations) includeCategories(category) else excludeCategories(category)
+            }
+        }
     }
 
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs"))
