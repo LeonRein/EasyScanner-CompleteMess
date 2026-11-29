@@ -267,9 +267,10 @@ closes the session, its files kept.
 
 ## Toolchain
 
-Built on Windows; the same steps work on Linux/macOS.
+Built on Windows; the same steps work on Linux/macOS. On Arch Linux, the
+whole toolchain comes from pacman and the AUR: see [docs/dev-setup.md](../docs/dev-setup.md).
 
-1. Android SDK (build-tools 36.1.0, platform 36) and **NDK 28.2.13676358**
+1. Android SDK (build-tools 37.0.0, platform 36) and **NDK 28.2.13676358**
    (`sdkmanager "ndk;28.2.13676358"`), JDK 17+ (Android Studio's `jbr`).
 2. Rust ≥ 1.88 with the Android targets:
    `rustup target add aarch64-linux-android x86_64-linux-android`.
