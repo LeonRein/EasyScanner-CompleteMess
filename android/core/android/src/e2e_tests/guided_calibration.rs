@@ -17,7 +17,7 @@ use super::camera::{A2, Gyro, Lens, Light, PhoneCamera, phone_k};
 use super::hand::{Hand, Person, Screen};
 use super::{advance, configure, configure_camera, step_at, step_clocked};
 use crate::engine::{Engine, cmd};
-use crate::frame_out::{calib_phase, ev, h};
+use crate::frame_out::{calib_fit, calib_phase, ev, h};
 
 /// Analysis frames per second the simulation runs at.
 const FPS: f64 = 15.0;
@@ -127,6 +127,7 @@ fn calibrate_pass(name: &str, pass: Pass, person: Person, cam: &PhoneCamera, sta
             });
         }
         let events = out[h::EVENTS] as u32;
+        assert_tilt_drawn_as_it_counts(&out, t);
         if frame.is_multiple_of(75) {
             // where the phone really is: its height over the board, its tilt and the spot it looks at
             let pose = hand.pose_at(t, t);
@@ -260,6 +261,26 @@ fn save_screen(dir: &std::path::Path, name: &str, yuv: &super::Yuv, out: &[f32])
     std::fs::write(dir.join(format!("{name}.pgm")), pgm).unwrap();
     let bytes: Vec<u8> = out.iter().flat_map(|v| v.to_le_bytes()).collect();
     std::fs::write(dir.join(format!("{name}.bin")), bytes).unwrap();
+}
+
+/// docs/workflow.md 4.3, Screen: the tilt's tick and the level's green are
+/// one state, and the ball is inside its ring exactly while the tilt counts.
+/// The screen draws the ball at `CALIB_BALL_*` and the ring of radius
+/// `CALIB_BALL_RING` at `CALIB_BALL_TARGET_*`: a fitted tilt must be one
+/// that this drawing shows inside the ring.
+fn assert_tilt_drawn_as_it_counts(out: &[f32], t: f64) {
+    if (out[h::CALIB_FIT] as u32) & calib_fit::TILT == 0 {
+        return;
+    }
+    let (bx, by) = (out[h::CALIB_BALL_X], out[h::CALIB_BALL_Y]);
+    let (tx, ty) = (out[h::CALIB_BALL_TARGET_X], out[h::CALIB_BALL_TARGET_Y]);
+    assert!(bx.is_finite() && by.is_finite(), "{t:.2} s: the tilt counts without a ball to draw");
+    let err = (bx - tx).hypot(by - ty);
+    assert!(
+        err <= out[h::CALIB_BALL_RING] + 1e-4,
+        "{t:.2} s: the tilt counts with the ball {err:.3} from its target, ring {:.3}",
+        out[h::CALIB_BALL_RING]
+    );
 }
 
 fn check_k(dir: &std::path::Path, truth: &Intrinsics) -> config::IntrinsicsFile {

@@ -2,6 +2,7 @@ package com.rawmechatronics.easyscanner
 
 import android.net.Uri
 import com.rawmechatronics.easyscanner.FrameResult.Calib
+import com.rawmechatronics.easyscanner.FrameResult.CalibPhase
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.FrameResult.Place
 import com.rawmechatronics.easyscanner.FrameResult.ScanStop
@@ -187,6 +188,17 @@ abstract class PanelLayoutTest(device: String, widthDp: Int, heightDp: Int, whol
         val r = frame(*collecting, H.CALIB_RETRY_REASON to Calib.REJECT_BOARD_MOVED.toFloat())
         val notice = guided.content(screen(Step.CALIBRATE, calibrating, r)).notice
         assertEquals(ctx.getString(R.string.camera_rejected_board_moved), notice?.text)
+    }
+
+    // a lost board while the board's own markers are still found: motion
+    // blur, said as the chip says it (BoardStatus.kindOf), not "not found"
+    @Test
+    fun aBlurredBoardDuringThePassIsSaidAsBlurred() {
+        val lost = arrayOf(*collecting, H.CALIB_PHASE to CalibPhase.NO_BOARD.toFloat(), H.DETECTED to 0f)
+        val blurred = guided.content(screen(Step.CALIBRATE, calibrating, frame(*lost, H.N_MARKERS to 12f))).notice
+        assertEquals(ctx.getString(R.string.calib_board_blurred), blurred?.text)
+        val gone = guided.content(screen(Step.CALIBRATE, calibrating, frame(*lost, H.N_MARKERS to 0f))).notice
+        assertEquals(ctx.getString(R.string.calib_no_board), gone?.text)
     }
 
     @Test
