@@ -27,7 +27,9 @@ writes them. Where this document says *with Record sessions*, the cell is OFF
 in the release build.
 
 Expert mode (the tabs Viewfinder / Camera / Laser / Scan) is a development
-tool. It is specified only where it touches the guided flow (section 8).
+tool and, like every development aid, exists only in the debug build (`P12`).
+It is specified only where it touches the guided flow (section 8). In the
+release build every rule that names expert mode does not apply.
 
 ## 1. Physical facts the flow is built on
 
@@ -522,6 +524,15 @@ Each step lists, in order:
 - **Exit:** *Finish*. The session is written and copied to
   Download/EasyScanner, and the flow shows SAVED (`T-5-finish`).
 - **Rules:**
+  - `T-5-pose-points`: an object hides the markers around it. At scan
+    distance a small object in the middle of a 45 mm board leaves only 8–9
+    ChArUco corners. The pose in LASER and SCAN, and the poses the gyro fit
+    trusts there, therefore use the ChArUco corners and the four corners of
+    every fully detected marker. The scan gate asks for at least 12 such
+    points from at least 3 markers, spread over at least a third of the
+    picture's width or height, and a reprojection RMS within its limit. P11
+    still holds for the corners used: a partly hidden marker contributes
+    nothing. The calibration (step 3) keeps using ChArUco corners only.
   - `T-5-placed`: placing the object may press a curled print flat, and it
     hides corners. On entry to `place` the shape views keep running, and the
     shape is checked anew on every entry, whether or not an object was placed:
@@ -662,6 +673,9 @@ scanning, or the shape monitor re-checking a measured shape.
 
 ## 8. Expert mode
 
+Debug build only (`P12`). The release build has no expert entry, no tabs and
+no `Cmd.STEP expert`; the guided flow is the whole app.
+
 - `T-expert-enter`: entering expert mode sends `Cmd.STEP expert`. Components
   then follow the tab and the expert switches, such as laser detection.
 - `T-expert-leave`: leaving expert mode stops what the tabs started. That is
@@ -785,6 +799,19 @@ Notes on the matrix:
 
 ## 10. Tests derived from this document
 
+**Where each test runs.** Not every test runs on every build. The tiers are:
+
+| Tier | When | What | Budget |
+|---|---|---|---|
+| Fast | every push to a PR | formatting and lint; Rust unit tests; JVM unit tests (`Wizard`, `SessionProgress`, focus and panel logic); the matrix test; the rule tests of the core that run on synthetic headers, without rendered frames; the debug APK build | ≤ 10 min wall clock |
+| Changed area | every push to a PR, filtered by path | the realistic e2e tests of a component (calibration, plane, scan, shape) when its core files or the e2e harness change; the panel screenshots when layouts, strings, `GuidedPanels` or `OverlayView` change; the firmware jobs when `firmware/` changes | ≤ 20 min more |
+| Full | merge to `main`, nightly, and before every APK handed to Leon | everything above, every e2e test regardless of path, screenshots at both sizes, the release-variant test (`P12`), and the long realistic runs (tremor, defocus, many seeds) | no limit |
+
+A test is placed in the cheapest tier that still catches the bug it is
+written for. A rendered-frame e2e test belongs to *Changed area* or *Full*,
+never to *Fast*. An APK for Leon is built only from a commit that passed
+*Full*.
+
 - **Matrix:** an engine test sends every step and drives every sub-state. For
   each core row it checks the cell against `h::RAN` (what ran) and against
   the frame's layer list (what was drawn). The app rows are checked by unit
@@ -866,3 +893,11 @@ document, and each gets a test named after the rule it breaks.
 18. The governor does not pick the locked size for the scan's frame rate
     (section 9, `frame_size`).
 19. Corners with a partly hidden marker are used (P11).
+20. Expert mode exists in the release build (`P12`, section 8).
+21. CI runs every test on every build; there are no tiers (section 10).
+22. The scan gate counts only ChArUco corners (`min_corners` 10), so an
+    object in the board's middle blocks almost every frame
+    (`T-5-pose-points`).
+23. `h::LASER_STATE` reports NONE (searching) where the laser detector is OFF.
+    It must report OFF there, so the status never claims a search that does
+    not run (P5).
