@@ -221,41 +221,7 @@ fn a_frame_without_the_board_keeps_the_guidance_on_screen() {
     assert_eq!(c.step(&lost(300_000_000)), Step::Guided(Phase::NoBoard));
 }
 
-// spec: T-3-too-few-corners
-#[test]
-fn a_board_too_coarse_for_the_picture_stops_after_three_views_until_continued() {
-    let mut c = LiveCalibrator::new(a2());
-    c.start();
-    let mut t = 0;
-    let n = c.guide().targets().len();
-    // ten sharp corners of ten in view: sharp, but far too few
-    assert_eq!(walk(&mut c, &mut t, 10, 10), EARLY_CHECK_VIEWS);
-    assert_eq!(c.state(), CalibState::Paused, "the views are kept");
-    assert_eq!(c.count(), EARLY_CHECK_VIEWS);
-    let Some(Rejection::TooFewCorners { corners, max_square_mm, .. }) = c.rejection().cloned() else {
-        panic!("{:?}", c.rejection());
-    };
-    assert_eq!(corners, 10);
-    // 7 squares across 1280 px at the 200 mm the views were held at, f 920 px
-    let expected = 200.0 * 1280.0 / (7.0 * 920.0);
-    assert!((max_square_mm - expected).abs() < 0.05 * expected, "{max_square_mm:.1} mm");
-    assert!(!c.exhausted());
-    // *Continue anyway*: the rest of the pass, and the check does not return
-    assert_eq!(c.start(), Some(Start::Resumed));
-    assert_eq!(walk(&mut c, &mut t, 10, 10), n - EARLY_CHECK_VIEWS);
-    assert!(c.guide().finished());
-}
-
-#[test]
-fn enough_sharp_corners_pass_the_early_check() {
-    let mut c = LiveCalibrator::new(a2());
-    c.start();
-    let mut t = 0;
-    let n = c.guide().targets().len();
-    assert_eq!(walk(&mut c, &mut t, EARLY_MIN_CORNERS, EARLY_MIN_CORNERS), n);
-    assert_eq!(c.rejection(), None);
-}
-
+// spec: T-3-few-corners
 #[test]
 fn a_hold_with_too_few_corners_in_view_is_told_apart_from_a_blurred_one() {
     let mut c = LiveCalibrator::new(a2());

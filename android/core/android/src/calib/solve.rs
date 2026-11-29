@@ -96,9 +96,8 @@ pub enum Rejection {
     /// The views hold too few sharp corners to pin the focal length down
     /// in the rounds left (`T-3-too-few-corners`): a median of `corners`
     /// per view, where squares of at most `max_square_mm` would give
-    /// enough ([`max_square_mm`]). `rms` is NaN for the early check, made
-    /// before any solve; then `more` is 0. Otherwise `more` and `next` are
-    /// as for [`Rejection::FocalUncertain`], for *Continue anyway*.
+    /// enough ([`max_square_mm`]); `more` and `next` as for
+    /// [`Rejection::FocalUncertain`], for *Continue anyway*.
     TooFewCorners { rms: f64, corners: usize, max_square_mm: f64, more: usize, next: NextPoses },
 }
 
@@ -127,8 +126,8 @@ impl Rejection {
             | Rejection::FocalUncertain { rms, .. }
             | Rejection::ShapeUncertain { rms, .. }
             | Rejection::GyroUnfitted { rms, .. }
-            | Rejection::BoardMoved { rms, .. } => Some(*rms),
-            Rejection::TooFewCorners { rms, .. } => Some(*rms).filter(|r| r.is_finite()),
+            | Rejection::BoardMoved { rms, .. }
+            | Rejection::TooFewCorners { rms, .. } => Some(*rms),
             Rejection::TooFewViews { .. } | Rejection::SolverFailed(_) | Rejection::SizeChanged => None,
         }
     }
