@@ -1031,3 +1031,5 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
     turned on the table during the pass biases it (`T-3-board-moved`).
 32. The focal gate is a fixed 0.2 % of f; there is no estimate of the poses
     still needed and no too-few-corners stop (4.3, `T-3-too-few-corners`).
+33. A hold with fewer than 8 corners in view is shown as blurred; there is no
+    CORNERS check (`T-3-few-corners`).
