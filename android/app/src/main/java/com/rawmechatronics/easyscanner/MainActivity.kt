@@ -100,7 +100,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** Back was pressed on Saved while the copy runs: leave once it is done (`T-6-back`). */
     private var leaveAfterCopy = false
     private var settings: AppSettings? = null
-    private var mode = ExpertMode.VIEW
+    private var mode = Tool.VIEW
     private var messages = JSONObject()
     private val fps = FpsMeter()
 
@@ -165,7 +165,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private lateinit var panel: PanelView
     private lateinit var statusText: StatusText
     private lateinit var guidedPanels: GuidedPanels
-    private lateinit var expertPanels: ExpertPanels
+    /** Expert mode's tabs; null in the release build, which has none (P12). */
+    private var expertMode: ExpertMode? = null
     /** The last copy to Download, for the Saved step, and the session it is of. */
     private var copied: SessionExport.Copied? = null
     private var exporting: File? = null
@@ -177,7 +178,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** Unsaved sessions are offered once per process. */
     private var pendingOffered = false
 
-    private val expert get() = settings?.expertMode == true
+    private val expert get() = expertMode != null && settings?.expertMode == true
 
     // on a grant the activity resumes next, and onResume opens the camera
     private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -250,7 +251,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         panel = PanelView(b)
         statusText = StatusText(this)
         guidedPanels = GuidedPanels(this, guidedActions)
-        expertPanels = ExpertPanels(this, expertActions)
+        expertMode = DevAids.expertMode(this, expertActions)?.also { it.attach(b.expertTabs) }
         b.settingsButton.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
         b.libraryButton.setOnClickListener { startActivity(Intent(this, LibraryActivity::class.java)) }
         b.stepLabel.setOnClickListener { showSteps() }
@@ -261,17 +262,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 true
             }
         }
-        b.modes.check(R.id.modeView)
-        b.modes.addOnButtonCheckedListener { _, id, checked ->
-            if (checked && expert) setMode(
-                when (id) {
-                    R.id.modeCamera -> ExpertMode.CAMERA
-                    R.id.modeLaser -> ExpertMode.LASER
-                    R.id.modeScan -> ExpertMode.SCAN
-                    else -> ExpertMode.VIEW
-                }
-            )
-        }
         b.texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) = startCamera()
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
@@ -279,7 +269,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
         }
         applyInterface()
-        setMode(ExpertMode.VIEW)
+        setMode(Tool.VIEW)
     }
 
     override fun onResume() {
@@ -367,7 +357,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         b.previewFrame.requestLayout()
         b.overlay.sensorOrientation = inf.sensorOrientation
         guidedPanels.sensorOrientation = inf.sensorOrientation
-        expertPanels.sensorOrientation = inf.sensorOrientation
+        expertMode?.sensorOrientation = inf.sensorOrientation
 
         processor.configure(st.nativeConfig(inf))
         // the gyro, the exposure and the stills follow the step again
@@ -714,10 +704,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun stallHint(r: FrameResult, st: AppSettings): String? {
         val running = if (expert) {
             when (mode) {
-                ExpertMode.CAMERA -> calibActive
-                ExpertMode.LASER -> planeActive
-                ExpertMode.SCAN -> scanOn
-                ExpertMode.VIEW -> false
+                Tool.CAMERA -> calibActive
+                Tool.LASER -> planeActive
+                Tool.SCAN -> scanOn
+                Tool.VIEW -> false
             }
         } else {
             // the guided steps show it where the matrix says (row coach_line): in the
@@ -730,14 +720,14 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (!expert && darkBoard.dark && !r.flag(H.DETECTED)) return getString(R.string.stall_more_light)
         // while the camera calibration collects, its own panel says when the
         // board is lost, next to the pose it asks for: one message, not two
-        if (mode == ExpertMode.CAMERA && r[H.CALIB_STATE].toInt() == FrameResult.Calib.COLLECTING) return null
+        if (mode == Tool.CAMERA && r[H.CALIB_STATE].toInt() == FrameResult.Calib.COLLECTING) return null
         // with a locked lens, a board out of sight is mostly a board out of
         // focus: the phone left the distance the focus was locked at
         if (!r.flag(H.DETECTED)) {
             return statusText.lockDistance(session.focusLock)?.let { getString(R.string.stall_no_board_at, it) }
                 ?: getString(R.string.stall_no_board)
         }
-        if (mode == ExpertMode.CAMERA) return null
+        if (mode == Tool.CAMERA) return null
         // the board's shape is checked before Start (T-5-placed): the user holds still for it
         if (!expert && r[H.PLACE_CHECK].toInt() == FrameResult.Place.CHECKING) {
             return getString(R.string.place_checking, r[H.PLACE_VIEWS].toInt(), FrameResult.Place.VIEWS)
@@ -747,7 +737,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             FrameResult.Laser.NONE -> return getString(R.string.stall_no_laser, laserColorLabel(st.laserColor))
         }
         val gate = r[H.SCAN_GATE]
-        if (mode == ExpertMode.SCAN && !gate.isNaN() && gate.toInt() != FrameResult.Gate.KEPT) {
+        if (mode == Tool.SCAN && !gate.isNaN() && gate.toInt() != FrameResult.Gate.KEPT) {
             return getString(R.string.stall_gate, FrameResult.Gate.label(gate.toInt()))
         }
         return null
@@ -772,16 +762,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      * [keepSession]: leaving Scan only pauses the scan and saves its cloud (the
      * guided flow comes back to the same session); otherwise the session ends.
      */
-    private fun setMode(m: ExpertMode, keepSession: Boolean = false) {
+    private fun setMode(m: Tool, keepSession: Boolean = false) {
         // leaving a mode stops what it was doing
         when (mode) {
-            ExpertMode.CAMERA -> if (m != ExpertMode.CAMERA && calibActive) processor.command(Cmd.CALIB_STOP)
-            ExpertMode.LASER -> if (m != ExpertMode.LASER && planeActive) processor.command(Cmd.PLANE_STOP)
-            ExpertMode.SCAN -> if (m != ExpertMode.SCAN) {
+            Tool.CAMERA -> if (m != Tool.CAMERA && calibActive) processor.command(Cmd.CALIB_STOP)
+            Tool.LASER -> if (m != Tool.LASER && planeActive) processor.command(Cmd.PLANE_STOP)
+            Tool.SCAN -> if (m != Tool.SCAN) {
                 if (scanOn) stopScan()
                 if (!keepSession && photoDir != null) stopPhotos()
             }
-            ExpertMode.VIEW -> {}
+            Tool.VIEW -> {}
         }
         mode = m
         coach.reset()
@@ -810,27 +800,19 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             wizard.resume(currentReadiness())
         }
         shownExpert = e
-        b.modes.showIf(e)
+        b.expertTabs.showIf(e)
         b.hud.showIf(settings?.debugOverlay == true)
-        if (e) {
-            b.modes.check(
-                when (mode) {
-                    ExpertMode.VIEW -> R.id.modeView
-                    ExpertMode.CAMERA -> R.id.modeCamera
-                    ExpertMode.LASER -> R.id.modeLaser
-                    ExpertMode.SCAN -> R.id.modeScan
-                }
-            )
-        }
+        if (e) expertMode?.select(mode)
         renderPanel()
     }
 
     /** The bottom panel: the guided step, or the expert mode's tools. */
     private fun renderPanel() {
-        if (expert) {
+        val tabs = expertMode?.takeIf { expert }
+        if (tabs != null) {
             stepBack.isEnabled = false
             syncCoreStep(processor.results.latest(), null)
-            panel.render(expertPanel())
+            panel.render(expertPanel(tabs))
         } else {
             renderWizard()
         }
@@ -846,6 +828,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     // ── expert mode ──────────────────────────────────────────────────────────
 
     private val expertActions = object : ExpertActions {
+        override fun selectTool(tool: Tool) {
+            if (expert) setMode(tool)
+        }
+
         override fun toggleLaserDetection() {
             prefs().edit().putBoolean("laser_enabled", !laserEnabled()).apply()
             applySettingsLive()
@@ -877,7 +863,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         override fun showHelp(text: String) = panel.showHelp(text)
     }
 
-    private fun expertPanel(): PanelContent = expertPanels.content(
+    private fun expertPanel(tabs: ExpertMode): PanelContent = tabs.content(
         ExpertScreen(
             mode = mode,
             frame = processor.results.latest(),
@@ -940,10 +926,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     private fun modeFor(s: Step) = when (s) {
-        Step.CALIBRATE -> ExpertMode.CAMERA
-        Step.LASER -> ExpertMode.LASER
-        Step.SCAN -> ExpertMode.SCAN
-        Step.BOARD, Step.FOCUS, Step.DONE -> ExpertMode.VIEW
+        Step.CALIBRATE -> Tool.CAMERA
+        Step.LASER -> Tool.LASER
+        Step.SCAN -> Tool.SCAN
+        Step.BOARD, Step.FOCUS, Step.DONE -> Tool.VIEW
     }
 
     private fun openStep(s: Step) {

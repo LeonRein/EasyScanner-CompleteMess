@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Expert mode's four tool tabs, in the scanner screen's header (debug build
+     only, docs/workflow.md P12). MaterialButtons by name: the group only
+     takes those, whichever inflater builds the screen. -->
+<com.google.android.material.button.MaterialButtonToggleGroup xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/modes"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    app:selectionRequired="true"
+    app:singleSelection="true">
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/modeView"
+        style="?attr/materialButtonOutlinedStyle"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:minWidth="0dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:text="@string/mode_view" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/modeCamera"
+        style="?attr/materialButtonOutlinedStyle"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:minWidth="0dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:text="@string/mode_camera" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/modeLaser"
+        style="?attr/materialButtonOutlinedStyle"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:minWidth="0dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:text="@string/mode_laser" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/modeScan"
+        style="?attr/materialButtonOutlinedStyle"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:minWidth="0dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:text="@string/mode_scan" />
+</com.google.android.material.button.MaterialButtonToggleGroup>

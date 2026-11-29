@@ -199,7 +199,8 @@ data class AppSettings(
                 ),
                 // a development aid (docs/workflow.md, P12): off unless asked for
                 recordSessions = DevAids.available && p.getBoolean("record_sessions", false),
-                expertMode = p.getBoolean("expert_mode", false),
+                // expert mode is a development aid: the release build has none (P12)
+                expertMode = DevAids.available && p.getBoolean("expert_mode", false),
                 debugOverlay = DevAids.available && p.getBoolean(KEY_DEBUG_OVERLAY, false),
                 sessionsRoot = ctx.getExternalFilesDir(null)?.let { File(it, "sessions").absolutePath },
             )

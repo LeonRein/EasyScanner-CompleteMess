@@ -1,10 +1,11 @@
 package com.rawmechatronics.easyscanner
 
+import android.content.Context
 import androidx.preference.PreferenceFragmentCompat
 
 /**
- * The development aids (docs/workflow.md, P12): *Record sessions* and the
- * debug overlay. They exist only in the debug build. Each build type has
+ * The development aids (docs/workflow.md, P12): *Record sessions*, the
+ * debug overlay and expert mode. They exist only in the debug build. Each build type has
  * its own [DevAids] (`src/debug`, `src/release`); the release one offers
  * none of them, and its core is built without the recording writers.
  */
@@ -17,6 +18,9 @@ interface DevAidsApi {
 
     /** The debug overlay's text for frame [r], or null without the overlay. */
     fun hudText(r: FrameResult, context: HudContext): String?
+
+    /** Expert mode for the scanner screen, its tabs acting through [actions]; null without it. */
+    fun expertMode(ctx: Context, actions: ExpertActions): ExpertMode?
 }
 
 /** What the debug overlay shows besides the frame itself. */

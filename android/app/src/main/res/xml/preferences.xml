@@ -2,14 +2,6 @@
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
-    <PreferenceCategory android:title="Interface">
-        <SwitchPreferenceCompat
-            android:key="expert_mode"
-            android:title="Expert mode"
-            android:summary="The four tool modes (View, Camera, Laser, Scan) instead of the guided steps"
-            android:defaultValue="false" />
-    </PreferenceCategory>
-
     <PreferenceCategory android:title="Performance">
         <ListPreference
             android:key="target_fps"
@@ -66,29 +58,6 @@
             app:min="1000"
             app:seekBarIncrement="250"
             app:showSeekBarValue="true" />
-        <SwitchPreferenceCompat
-            android:key="manual_exposure"
-            android:title="Manual exposure (expert mode)"
-            android:summary="Fixed exposure time and ISO in the expert tools; the guided steps set their own exposure"
-            android:defaultValue="false" />
-        <SeekBarPreference
-            android:key="exposure_us"
-            android:title="Exposure (µs)"
-            android:dependency="manual_exposure"
-            android:defaultValue="8000"
-            android:max="33000"
-            app:min="100"
-            app:seekBarIncrement="100"
-            app:showSeekBarValue="true" />
-        <SeekBarPreference
-            android:key="iso"
-            android:title="ISO"
-            android:dependency="manual_exposure"
-            android:defaultValue="400"
-            android:max="3200"
-            app:min="50"
-            app:seekBarIncrement="50"
-            app:showSeekBarValue="true" />
         <SeekBarPreference
             android:key="exposure_comp"
             android:title="Exposure compensation (auto exposure, steps)"
@@ -127,10 +96,6 @@
     </PreferenceCategory>
 
     <PreferenceCategory android:title="Laser">
-        <SwitchPreferenceCompat
-            android:key="laser_enabled"
-            android:title="Detect the laser stripe"
-            android:defaultValue="true" />
         <ListPreference
             android:key="laser_color"
             android:title="Laser colour"
@@ -219,7 +184,7 @@
             app:showSeekBarValue="true" />
     </PreferenceCategory>
 
-    <PreferenceCategory android:title="Detector and overlay">
+    <PreferenceCategory android:title="Detector">
         <SwitchPreferenceCompat
             android:key="aruco3"
             android:title="ArUco3 fast detection"
@@ -229,10 +194,5 @@
             android:key="roi_tracking"
             android:title="Track the board (search near its last position)"
             android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_grid" android:title="Draw the board grid (expert mode)" android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_axes" android:title="Draw the axes (expert mode)" android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_corners" android:title="Draw detected corners (expert mode)" android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_volume" android:title="Draw the working volume (expert mode)" android:defaultValue="true" />
-        <SwitchPreferenceCompat android:key="draw_cloud" android:title="Draw the scan cloud (expert mode)" android:defaultValue="true" />
     </PreferenceCategory>
 </PreferenceScreen>
