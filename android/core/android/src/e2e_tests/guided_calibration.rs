@@ -250,8 +250,9 @@ fn a_careful_person_calibrates_at_20_cm_by_following_the_screen() {
     let saved = run.saved_after_s.unwrap_or_else(|| panic!("no calibration after 240 s: {run:?}"));
     // the screen never changed its instruction under the person's hand
     assert_eq!(run.target_jumps, 0);
-    // every target was reached: no skip needed
+    // every target was reached: no skip needed, and the hold seldom broke
     assert!(run.captures.len() >= 13, "{run:?}");
+    assert!(run.holds_broken <= 6, "{run:?}");
     // two minutes, as a calibration wizard takes (pose_calib: ~1.5 min)
     assert!(saved < 150.0, "{saved:.0} s");
     check_k(&dir, &k);
@@ -276,6 +277,8 @@ fn a_shaky_hand_in_dim_light_still_gets_there() {
     let (run, dir, _e) = calibrate("shaky", Person::SHAKY, &cam, 240.0, 300.0);
     let saved = run.saved_after_s.unwrap_or_else(|| panic!("no calibration after 300 s: {run:?}"));
     assert_eq!(run.target_jumps, 0);
+    // slower, but every pose taken all the same
+    assert!(run.captures.len() >= 13, "{run:?}");
     assert!(saved < 240.0, "{saved:.0} s");
     check_k(&dir, &k);
 }
