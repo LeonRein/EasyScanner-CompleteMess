@@ -1018,3 +1018,5 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
     (`T-3-board-moved`).
 31. The gyro fit is a plain least-squares fit over all pose pairs, so a board
     turned on the table during the pass biases it (`T-3-board-moved`).
+32. The focal gate is a fixed 0.2 % of f; there is no estimate of the poses
+    still needed and no too-few-corners stop (4.3, `T-3-too-few-corners`).
