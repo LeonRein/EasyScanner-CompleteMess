@@ -9,14 +9,17 @@
 //!   moves, and a rolling shutter that exposes the rows one after another;
 //! - uneven light (vignetting and a gradient across the table), a printed
 //!   black that is not black, sensor noise, and the ISP's sharpening of it
-//!   all.
+//!   all;
+//! - optionally the laser line where the phone's laser plane meets the
+//!   board, moving, blurred and out of focus with it, and an object (a box)
+//!   standing on the board, hiding what lies under it.
 
 use opencv::core::{self, Mat, Scalar, Size};
 use opencv::imgproc;
 use opencv::prelude::*;
 use scan_algo::board_surface::BoardSurface;
 use scan_algo::config::BoardSpec;
-use scan_algo::geom::{Intrinsics, M3, Pose, V3, add, mat_mul, mat_t_vec, rotation_vector, scale, transpose};
+use scan_algo::geom::{Intrinsics, M3, Pose, V3, add, dot, mat_mul, mat_t_vec, rotation_vector, scale, transpose};
 use scan_algo::imu::GyroSample;
 
 use scan_algo::rolling::RowClock;
@@ -78,6 +81,68 @@ impl Light {
     pub const ROOM: Light = Light { black: 38.0, white: 205.0, vignette: 0.25, gradient: 0.2, noise: 2.0 };
 }
 
+/// The line laser fixed beside the camera: its light plane in the camera
+/// frame (`n · x = d`, mm), so the line moves over the board with the phone.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LaserLine {
+    pub n: V3,
+    pub d: f64,
+    /// Width of the line on the board (Gaussian σ, mm).
+    pub sigma_mm: f64,
+}
+
+impl LaserLine {
+    /// The thin red line of the 650 nm line lasers the scanner uses.
+    pub fn red((n, d): (V3, f64)) -> LaserLine {
+        LaserLine { n, d, sigma_mm: 0.45 }
+    }
+
+    /// How bright the line is at camera-frame point `x`, 0–1.
+    fn intensity(&self, x: V3) -> f64 {
+        let off = (dot(self.n, x) - self.d) / self.sigma_mm;
+        (-0.5 * off * off).exp()
+    }
+}
+
+/// A box standing on the printed face of the board: its footprint (board
+/// mm) and height (mm). The board's +z points into the table, so the box
+/// rises toward negative z.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BoxObject {
+    pub min_mm: [f64; 2],
+    pub max_mm: [f64; 2],
+    pub height_mm: f64,
+}
+
+impl BoxObject {
+    /// Where the camera's ray `dir` (camera frame) first meets the box:
+    /// the camera-frame point. Slab test in the board frame.
+    fn intersect(&self, pose: &Pose, dir: V3) -> Option<V3> {
+        let o = pose.camera_position();
+        let d = mat_t_vec(&pose.r, dir);
+        let lo = [self.min_mm[0], self.min_mm[1], -self.height_mm];
+        let hi = [self.max_mm[0], self.max_mm[1], 0.0];
+        let (mut near, mut far) = (0.0f64, f64::INFINITY);
+        for i in 0..3 {
+            if d[i].abs() < 1e-12 {
+                if o[i] < lo[i] || o[i] > hi[i] {
+                    return None;
+                }
+                continue;
+            }
+            let (a, b) = ((lo[i] - o[i]) / d[i], (hi[i] - o[i]) / d[i]);
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+        }
+        (near <= far).then(|| scale(dir, near))
+    }
+}
+
+/// The colour a fully lit laser pixel takes (RGB), and how much of the
+/// board's grey is left under it.
+const LASER_RGB: [f64; 3] = [255.0, 40.0, 70.0];
+const UNDER_LASER: f64 = 0.4;
+
 /// A phone camera taking the analysis frames.
 pub(super) struct PhoneCamera {
     pub k: Intrinsics,
@@ -91,6 +156,10 @@ pub(super) struct PhoneCamera {
     pub light: Light,
     /// The board as it lies on the table.
     pub surface: BoardSurface,
+    /// The laser line on the board, when the laser is plugged in.
+    pub laser: Option<LaserLine>,
+    /// An object standing on the board.
+    pub object: Option<BoxObject>,
     renderer: Renderer,
     /// The true camera's rays at every [`GRID`]-th pixel, a row longer and
     /// a column wider than the frame so every pixel lies inside a cell.
@@ -134,7 +203,30 @@ impl PhoneCamera {
         let mut print = Mat::default();
         imgproc::gaussian_blur_def(&renderer.board_img, &mut print, Size::new(0, 0), PRINT_SIGMA).unwrap();
         renderer.board_img = print;
-        PhoneCamera { k, lens, exposure_s, readout_s: 0.020, light, surface, renderer, rays, grid_w }
+        PhoneCamera { k, lens, exposure_s, readout_s: 0.020, light, surface, laser: None, object: None, renderer, rays, grid_w }
+    }
+
+    /// The same camera with `laser` plugged in.
+    pub fn with_laser(self, laser: LaserLine) -> PhoneCamera {
+        PhoneCamera { laser: Some(laser), ..self }
+    }
+
+    /// The same camera looking at `object` placed on the board.
+    pub fn with_object(self, object: BoxObject) -> PhoneCamera {
+        PhoneCamera { object: Some(object), ..self }
+    }
+
+    /// Where the ray `dir` meets the scene: the camera-frame point, and the
+    /// board point (mm) when it is the board's printed face that it meets.
+    fn trace(&self, pose: &Pose, dir: V3) -> Option<(V3, Option<V3>)> {
+        let board = self.surface.intersect(pose, dir);
+        let object = self.object.and_then(|o| o.intersect(pose, dir));
+        match (board, object) {
+            (Some((cam, _)), Some(hit)) if hit[2] < cam[2] => Some((hit, None)),
+            (None, Some(hit)) => Some((hit, None)),
+            (Some((cam, b)), _) => Some((cam, Some(b))),
+            (None, None) => None,
+        }
     }
 
     /// When the rows of a frame whose middle row is exposed around `t_ns`
@@ -152,16 +244,20 @@ impl PhoneCamera {
         // row later than the one above it
         let samples = self.exposure_samples(&pose_at(t - 0.5 * self.exposure_s), &pose_at(t + 0.5 * self.exposure_s));
         let mut sum = vec![0f32; w * h];
+        let mut laser_sum = self.laser.map(|_| vec![0f32; w * h]);
         let mut depth = Vec::new();
         for i in 0..samples {
             let s = (i as f64 + 0.5) / samples as f64 - 0.5;
             let t_s = t + s * self.exposure_s;
-            let (img, z) = self.sample(|v| pose_at(t_s + (v / self.k.height - 0.5) * self.readout_s), i == samples / 2);
-            if let Some(z) = z {
+            let traced = self.sample(|v| pose_at(t_s + (v / self.k.height - 0.5) * self.readout_s), i == samples / 2);
+            if let Some(z) = traced.depth {
                 depth = z;
             }
-            for (acc, &g) in sum.iter_mut().zip(img.data_typed::<u8>().unwrap()) {
+            for (acc, &g) in sum.iter_mut().zip(traced.board.data_typed::<u8>().unwrap()) {
                 *acc += f32::from(g);
+            }
+            if let (Some(acc), Some(line)) = (laser_sum.as_mut(), traced.laser) {
+                acc.iter_mut().zip(line).for_each(|(a, l)| *a += l);
             }
         }
         let mean: Vec<f32> = sum.iter().map(|v| v / samples as f32).collect();
@@ -179,15 +275,19 @@ impl PhoneCamera {
             .collect();
         // only the levels some pixel needs
         let top = blur.iter().map(|&(i, _)| i + 1).max().unwrap_or(1);
-        let levels: Vec<Vec<f32>> = DISCS[..=top]
-            .iter()
-            .map(|&d| {
-                if d == 0.0 {
-                    return sharp.data_typed::<f32>().unwrap().to_vec();
-                }
-                defocus(&sharp, d).data_typed::<f32>().unwrap().to_vec()
-            })
-            .collect();
+        let levels = defocus_levels(&sharp, top);
+        // the laser line goes out of focus with the board it lies on
+        let laser_levels = laser_sum.map(|acc| {
+            let mean: Vec<f32> = acc.iter().map(|v| v / samples as f32).collect();
+            let line = Mat::new_rows_cols_with_data(h as i32, w as i32, &mean).unwrap().try_clone().unwrap();
+            let mut sharp = Mat::default();
+            imgproc::gaussian_blur_def(&line, &mut sharp, Size::new(0, 0), LENS_SIGMA).unwrap();
+            defocus_levels(&sharp, top)
+        });
+        let at_depth = |levels: &[Vec<f32>], j: usize| {
+            let (i, u) = blur[j];
+            f64::from(levels[i][j]) * (1.0 - u) + f64::from(levels[i + 1][j]) * u
+        };
         let Light { black, white, vignette, gradient, noise } = self.light;
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let (cx, cy) = (self.k.cx, self.k.cy);
@@ -196,8 +296,7 @@ impl PhoneCamera {
         for row in 0..h {
             for col in 0..w {
                 let j = row * w + col;
-                let (i, u) = blur[j];
-                let g = f64::from(levels[i][j]) * (1.0 - u) + f64::from(levels[i + 1][j]) * u;
+                let g = at_depth(&levels, j);
                 // the board image is 0 (black) to 255 (white)
                 let (dx, dy) = (col as f64 - cx, row as f64 - cy);
                 let shade = (1.0 - vignette * (dx * dx + dy * dy) / r_max2) * (1.0 + gradient * (col as f64 / w as f64 - 0.5));
@@ -208,15 +307,28 @@ impl PhoneCamera {
         let exposed = Mat::new_rows_cols_with_data(h as i32, w as i32, &exposed).unwrap().try_clone().unwrap();
         let mut soft = Mat::default();
         imgproc::gaussian_blur_def(&exposed, &mut soft, Size::new(0, 0), SHARPEN_SIGMA).unwrap();
-        let y = exposed
+        let grey: Vec<f64> = exposed
             .data_typed::<f32>()
             .unwrap()
             .iter()
             .zip(soft.data_typed::<f32>().unwrap())
-            .map(|(&v, &s)| (f64::from(v) + SHARPEN * f64::from(v - s)).round().clamp(0.0, 255.0) as u8)
+            .map(|(&v, &s)| (f64::from(v) + SHARPEN * f64::from(v - s)).clamp(0.0, 255.0))
             .collect();
-        let c = vec![128u8; (w / 2) * (h / 2)];
-        Yuv { w, h, y, u: c.clone(), v: c }
+        let Some(laser_levels) = laser_levels else {
+            let y = grey.iter().map(|g| g.round() as u8).collect();
+            let c = vec![128u8; (w / 2) * (h / 2)];
+            return Yuv { w, h, y, u: c.clone(), v: c };
+        };
+        // the laser's red light over the printed grey, as the sensor sees it
+        let rgb: Vec<u8> = grey
+            .iter()
+            .enumerate()
+            .flat_map(|(j, &g)| {
+                let l = at_depth(&laser_levels, j).clamp(0.0, 1.0);
+                LASER_RGB.map(|c| (g * (1.0 - (1.0 - UNDER_LASER) * l) + c * l).round().clamp(0.0, 255.0) as u8)
+            })
+            .collect();
+        Yuv::from_rgb(&rgb, w, h)
     }
 
     /// Instants to sample an exposure from pose `a` to pose `b` at: one per
@@ -238,30 +350,36 @@ impl PhoneCamera {
     /// The board's image through the true camera model (its rays, so the
     /// lens's distortion), the phone at `pose_at(v)` while the row at image
     /// height `v` is exposed, and with `depth`, each pixel's depth along
-    /// the optical axis (mm; infinite off the board).
+    /// the optical axis (mm; infinite off the board). With a laser, also
+    /// how bright its line is at each pixel.
     ///
     /// The board is traced at the [`GRID`] points and interpolated between
     /// them: the board coordinates a pixel sees change smoothly, so this
     /// differs from tracing every pixel by far less than the corner
     /// detector's precision.
-    fn sample(&self, pose_at: impl Fn(f64) -> Pose, depth: bool) -> (Mat, Option<Vec<f64>>) {
+    fn sample(&self, pose_at: impl Fn(f64) -> Pose, depth: bool) -> Traced {
         let (w, h) = (self.k.width as usize, self.k.height as usize);
         let s = f64::from(self.renderer.width_px) / self.renderer.spec.width_mm();
         let gw = self.grid_w;
         let row_poses: Vec<Pose> = (0..self.rays.len() / gw).map(|r| pose_at((r * GRID) as f64)).collect();
-        // board pixel (x, y) and depth at each grid point; NaN where the ray misses
-        let traced: Vec<[f64; 3]> = self
+        // board pixel (x, y), depth and laser brightness at each grid point; NaN where the ray misses
+        let traced: Vec<[f64; 4]> = self
             .rays
             .iter()
             .enumerate()
-            .map(|(i, &ray)| match self.surface.intersect(&row_poses[i / gw], ray) {
-                Some((cam, b)) => [b[0] * s, b[1] * s, cam[2]],
-                None => [f64::NAN; 3],
+            .map(|(i, &ray)| match self.trace(&row_poses[i / gw], ray) {
+                Some((cam, board)) => {
+                    // the object shows no print: its pixels take the table's grey
+                    let [bx, by] = board.map_or([f64::NAN; 2], |b| [b[0] * s, b[1] * s]);
+                    [bx, by, cam[2], self.laser.map_or(0.0, |l| l.intensity(cam))]
+                }
+                None => [f64::NAN; 4],
             })
             .collect();
         let mut map_x = Mat::new_rows_cols_with_default(h as i32, w as i32, core::CV_32FC1, Scalar::all(-1.0)).unwrap();
         let mut map_y = map_x.clone();
         let mut z = depth.then(|| vec![f64::INFINITY; w * h]);
+        let mut laser = self.laser.map(|_| vec![0f32; w * h]);
         {
             let mx = map_x.data_typed_mut::<f32>().unwrap();
             let my = map_y.data_typed_mut::<f32>().unwrap();
@@ -277,10 +395,16 @@ impl PhoneCamera {
                         continue;
                     }
                     let j = row * w + col;
-                    mx[j] = lerp(0) as f32;
-                    my[j] = lerp(1) as f32;
+                    let (bx, by) = (lerp(0), lerp(1));
+                    if bx.is_finite() && by.is_finite() {
+                        mx[j] = bx as f32;
+                        my[j] = by as f32;
+                    }
                     if let Some(z) = z.as_mut() {
                         z[j] = depth_here;
+                    }
+                    if let Some(laser) = laser.as_mut() {
+                        laser[j] = lerp(3) as f32;
                     }
                 }
             }
@@ -297,8 +421,30 @@ impl PhoneCamera {
             Scalar::all(140.0),
         )
         .unwrap();
-        (img, z)
+        Traced { board: img, depth: z, laser }
     }
+}
+
+/// One instant of an exposure, traced: the board's grey image, each
+/// pixel's depth when asked for, and the laser line's brightness 0–1 when
+/// the laser is on.
+struct Traced {
+    board: Mat,
+    depth: Option<Vec<f64>>,
+    laser: Option<Vec<f32>>,
+}
+
+/// `sharp` defocused by each of [`DISCS`] up to index `top`.
+fn defocus_levels(sharp: &Mat, top: usize) -> Vec<Vec<f32>> {
+    DISCS[..=top]
+        .iter()
+        .map(|&d| {
+            if d == 0.0 {
+                return sharp.data_typed::<f32>().unwrap().to_vec();
+            }
+            defocus(sharp, d).data_typed::<f32>().unwrap().to_vec()
+        })
+        .collect()
 }
 
 /// `img` blurred by a disc of diameter `d` px. A wide disc leaves no fine

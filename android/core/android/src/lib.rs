@@ -22,6 +22,8 @@ mod workflow;
 
 #[cfg(test)]
 mod e2e_tests;
+#[cfg(test)]
+mod spec_tests;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;

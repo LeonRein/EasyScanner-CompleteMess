@@ -21,6 +21,7 @@ import org.robolectric.annotation.GraphicsMode
  * phone's size ([PanelScreens]). Expert mode's tabs, a debug-build tool, are
  * laid out by the debug build's own test.
  */
+// spec: P6
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 abstract class PanelLayoutTest(device: String, widthDp: Int, heightDp: Int, whole: Boolean) {
