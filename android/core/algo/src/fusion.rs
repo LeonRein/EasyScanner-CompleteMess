@@ -190,6 +190,28 @@ impl PoseFusion {
         Some(FrameMotion { rate, velocity })
     }
 
+    /// The rolling-shutter correction of a frame taken while the phone is
+    /// held still (a calibration view): the turn the gyro measured over its
+    /// readout, without a velocity. A hand holding still shakes mostly by
+    /// turning (tremor, ~10 Hz), which no pose window follows; the drift
+    /// it moves by meanwhile shears far less. Before the gyro is fitted,
+    /// its rate goes through the platform's mount with the clocks taken
+    /// as one (Android stamps camera frames and sensor events on the same
+    /// boot clock). `None` for a global shutter, with the correction off,
+    /// without a mount, or where the samples do not cover the readout.
+    pub fn turn_correction(&self, clock: &RowClock) -> Option<Correction> {
+        if !self.cfg.rolling_shutter || !self.cfg.gyro || clock.readout_ns <= 0 {
+            return None;
+        }
+        let calib = match &self.fit {
+            Some(fit) => fit.calib,
+            None => GyroCalib { cam_from_imu: self.platform_mount?, offset_ns: 0.0 },
+        };
+        let (t0, t1) = clock.span_ns();
+        let rate = calib.rate(&self.gyro, t0, t1)?;
+        Some(Correction { clock: *clock, motion: FrameMotion { rate, velocity: [0.0; 3] } })
+    }
+
     /// The rolling-shutter correction for this frame, `None` for a global
     /// shutter, with the correction off, or while the motion is unknown.
     pub fn correction(&self, clock: &RowClock) -> Option<Correction> {
