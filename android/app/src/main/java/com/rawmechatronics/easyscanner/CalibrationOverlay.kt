@@ -7,7 +7,6 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import com.rawmechatronics.easyscanner.FrameResult.CalibFit
 import com.rawmechatronics.easyscanner.FrameResult.CalibPhase
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.FrameResult.Layer
@@ -124,10 +123,11 @@ class CalibrationOverlay(private val dp: Float) {
         // first view changes
         r[H.CALIB_RING_PX].takeUnless { it.isNaN() }?.let { ringPx = it }
         val radius = ringPx * s
-        val placed = status.fits(CalibFit.AIM) && status.fits(CalibFit.RANGE)
+        // green exactly when the panel ticks "Square" (workflow 4.3, Screen)
+        val aimed = status.poseChecks.square
         if (!radius.isNaN()) {
-            ring.color = if (placed) green else Color.WHITE
-            ring.pathEffect = if (placed) null else dashed
+            ring.color = if (aimed) green else Color.WHITE
+            ring.pathEffect = if (aimed) null else dashed
             canvas.drawCircle(cx, cy, radius, ringShadow)
             canvas.drawCircle(cx, cy, radius, ring)
             if (fits && status.hold > 0f) {
@@ -222,7 +222,8 @@ class CalibrationOverlay(private val dp: Float) {
         val scale = outer / LEVEL_EDGE
         val (tx, ty) = screenVector(m, r[H.CALIB_BALL_TARGET_X], r[H.CALIB_BALL_TARGET_Y], scale)
         val (bx, by) = screenVector(m, r[H.CALIB_BALL_X], r[H.CALIB_BALL_Y], scale)
-        val tilted = status.fits(CalibFit.TILT)
+        // green exactly when the panel ticks "Tilt"; the ring is the tolerance in force
+        val tilted = status.poseChecks.tilt
         // never smaller than the ball, or a flat pose's ring hides under it
         val ringR = max((r[H.CALIB_BALL_RING].takeUnless { it.isNaN() } ?: 0.1f) * scale, BALL_RADIUS * dp + 4 * dp)
         ring.color = if (tilted) green else Color.WHITE

@@ -137,7 +137,9 @@ pub mod h {
     pub const CALIB_AIM_Y: usize = 82;
     pub const CALIB_RING_PX: usize = 83;
     /// The tilt ball now and its target, in the frame's axes (sin of the
-    /// tilt; `calib_guide::ball`), and the radius of the target ring.
+    /// tilt; `calib_guide::ball`), and the radius of the target ring: the
+    /// tolerance that decides the tilt's fit now (entry, or the wider exit
+    /// while it fits), so the ball is inside it exactly while the tilt counts.
     pub const CALIB_BALL_X: usize = 84;
     pub const CALIB_BALL_Y: usize = 85;
     pub const CALIB_BALL_TARGET_X: usize = 86;

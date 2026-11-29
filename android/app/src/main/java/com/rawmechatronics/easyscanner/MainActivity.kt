@@ -771,11 +771,15 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun coreMessages(): List<String> =
         messages.keys().asSequence().mapNotNull { messages.opt(it) as? String }.filter { it.isNotEmpty() }.toList()
 
-    private fun boardStatusOf(r: FrameResult) = when {
-        r[H.FOREIGN_MARKERS] >= GuidedPanels.FOREIGN_MARKERS -> BoardStatus(getString(R.string.board_status_mismatch), BoardStatus.Kind.MISMATCH)
-        r.flag(H.DETECTED) -> BoardStatus(getString(R.string.board_status_found), BoardStatus.Kind.FOUND)
-        r[H.N_MARKERS] >= GuidedPanels.MISMATCH_MARKERS -> BoardStatus(getString(R.string.board_status_mismatch), BoardStatus.Kind.MISMATCH)
-        else -> BoardStatus(getString(R.string.board_status_none), BoardStatus.Kind.NONE)
+    private fun boardStatusOf(r: FrameResult): BoardStatus {
+        val kind = BoardStatus.kindOf(r, readiness.boardConfirmed)
+        val label = when (kind) {
+            BoardStatus.Kind.FOUND -> R.string.board_status_found
+            BoardStatus.Kind.MISMATCH -> R.string.board_status_mismatch
+            BoardStatus.Kind.BLURRED -> R.string.board_status_blurred
+            BoardStatus.Kind.NONE -> R.string.board_status_none
+        }
+        return BoardStatus(getString(label), kind)
     }
 
     /**
@@ -806,6 +810,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (mode == Tool.CAMERA && r[H.CALIB_STATE].toInt() == FrameResult.Calib.COLLECTING) return null
         // with a locked lens, a board out of sight is mostly a board out of
         // focus: the phone left the distance the focus was locked at
+        // the board's own markers without a pose, or a view turning fast: motion blur
+        if (BoardStatus.kindOf(r, readiness.boardConfirmed) == BoardStatus.Kind.BLURRED) return getString(R.string.calib_hold_still)
         if (!r.flag(H.DETECTED)) {
             return statusText.lockDistance(session.focusLock)?.let { getString(R.string.stall_no_board_at, it) }
                 ?: getString(R.string.stall_no_board)

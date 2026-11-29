@@ -2,6 +2,7 @@ package com.rawmechatronics.easyscanner
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StableLineTest {
@@ -51,6 +52,42 @@ class StableLineTest {
         assertEquals("too far", shown[(3000 - 700) / 100])
         assertEquals("hold still", shown.last())
         // never a gap between the two
+        assertEquals(0, shown.count { it == null })
+    }
+
+    /** Ranked as the calibration's notices are: the board lost outranks holding still. */
+    private fun ranked() = StableLine<String>(outranks = { a, b -> rank(a) > rank(b) })
+
+    private fun rank(s: String) = listOf("more poses", "hold still", "board not found").indexOf(s)
+
+    @Test
+    fun aMoreImportantMessageReplacesALesserOneAtOnce() {
+        val line = ranked()
+        line.feed("hold still", 0, 700)
+        val shown = line.feed("board not found", 700, 1500)
+        // it holds from 700 ms and shows 600 ms later, not after "hold still" was read
+        assertEquals("hold still", shown[(1200 - 700) / 100])
+        assertEquals("board not found", shown[(1300 - 700) / 100])
+    }
+
+    @Test
+    fun aLesserMessageWaitsForTheMoreImportantOneToBeRead() {
+        val line = ranked()
+        line.feed("board not found", 0, 700)
+        val shown = line.feed("hold still", 700, 4000)
+        assertEquals("board not found", shown[(3000 - 700) / 100])
+        assertEquals("hold still", shown.last())
+    }
+
+    @Test
+    fun twoCausesTakingTurnsNeverMakeTheSlotBlink() {
+        val line = ranked()
+        line.feed("more poses", 0, 700)
+        // hold still and more poses alternate every 300 ms for 6 s
+        val shown = (700L until 6700L step 33).map { t -> line.update(if ((t / 300) % 2 == 0L) "hold still" else "more poses", t) }
+        // whatever shows, shows for 2.5 s at least
+        val changes = shown.zipWithNext().count { (a, b) -> a != b }
+        assertTrue("$changes changes", changes <= 6000 / 2500)
         assertEquals(0, shown.count { it == null })
     }
 }
