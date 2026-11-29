@@ -139,6 +139,9 @@ unless the user opened an earlier step to redo it (section 4.7).
   ring around the circle fills while the phone is held still (0.4 s), and
   the view is taken with a flash, a tick and a short vibration. The next
   pose appears only after that.
+- **Laser:** off. While the step collects views or solves, the laser
+  detector does not run and no laser points are drawn: whatever it would
+  find on the board's print is no stripe.
 - **Still:** the hold runs only on frames whose corners move at most
   75 px/s (at 1920 px; 50 px/s at the 1280 px analysis width), half the
   scan's limit: the rolling shutter shears a moving picture and a long
@@ -182,12 +185,37 @@ unless the user opened an earlier step to redo it (section 4.7).
   for 0.5 s, when the hold starts over. The ring keeps its place and size
   throughout. After a
   pause the pose must be held anew.
+- **One solve for camera and board:** the camera and the board's shape
+  depend on each other (a K solved for a flat board absorbs the warp, and a
+  warp seen through the wrong K is wrong). So OpenCV's flat-board solve only
+  starts one bundle adjustment of fx, fy, cx, cy, k1, k2, the board's height
+  polynomial and every view's pose together (`fit_with_camera`). Its joint
+  covariance gives the focal lengths' sigma (gate: 0.2 % of f) and the
+  height's sigma over the covered board (gate: 0.25 mm), each including what
+  the other leaves open. When the configured degree (3) is not pinned down,
+  the highest lower degree that is (2: bowl, saddle, twist) is used. The shape
+  from that solve is the board's measured shape: nothing more is collected for
+  it, and the surface monitor only verifies it from then on (and re-measures
+  it if the board is moved).
+- **Next best poses:** when the focal length or the shape falls short, the
+  same covariance picks the poses that help most (`calib_guide::next_view`).
+  Every pose the user could hold (the plan's nine aimed points, square-on or
+  tilted 30° or 35° toward eight sides, at the first pose's distance and
+  turned as the user holds the phone) is scored by the corners it would show
+  sharp (inside the picture and within ±10 % of the focus distance): their
+  information is added to the solve's, and the worse of the focal and height
+  shortfalls that remains is the score. The best two are asked for next
+  (one when it already reaches both goals), with the same square, circle and
+  level, and the notice says what is missing (*the board's shape is not
+  measured well enough in one area* or *the poses were too alike*); the
+  square on the board shows where. Up to four such rounds.
 - **Done when all three hold:**
   1. a camera calibration was solved and saved in this session at the locked
      focus (`INTRINSICS_SAVED` with this focus; `K_OK`);
-  2. the board shape for this placement is measured through that calibration
-     (the shape from the joint solve, then confirmed or replaced by the
-     surface monitor through the new K), and
+  2. the board shape for this placement is measured with that calibration
+     (in the same solve; only when four rounds of next poses did not pin it
+     down is it measured afterwards from views the surface monitor collects,
+     with the frame size held while it does), and
   3. the gyro is calibrated, or the phone has no usable gyro (the state then
      says so).
   The step stays on screen with the same instruction until all three hold, so
@@ -211,10 +239,12 @@ unless the user opened an earlier step to redo it (section 4.7).
     one of several messages). The Focus step stays reachable.
   - Too few views because poses were skipped: the skipped poses come back
     once before anything else is asked.
-  - Solve rejected (too few views, RMS, implausible, focal not pinned): the
-    calibration adds four more poses tilted 35° and says why; after two such
-    rounds it stops with the reason and offers *Start over*. Never a loop
-    that asks for views it cannot take.
+  - Solve rejected: the focal length or the shape not pinned down brings the
+    next best poses (above); too few views, RMS or an implausible K adds
+    four more poses tilted 35°. Each says why; after four rounds it stops
+    with the reason and offers *Start over* (a shape still not pinned down
+    then no longer stops the camera from being saved). Never a loop that
+    asks for views it cannot take.
   - App paused (Settings, home, screen off): collected views are kept; the
     camera reopens at the same analysis size so the set stays valid.
   - Focus, camera or board change: views are dropped and the user is told.

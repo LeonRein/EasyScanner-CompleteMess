@@ -112,6 +112,7 @@ class CameraCalibrationPanel(private val ctx: Context) {
             Calib.REJECT_HIGH_RMS -> R.string.camera_rejected_rms
             Calib.REJECT_IMPLAUSIBLE -> R.string.camera_rejected_implausible
             Calib.REJECT_FOCAL_UNCERTAIN -> R.string.camera_rejected_focal
+            Calib.REJECT_SHAPE_UNCERTAIN -> R.string.camera_rejected_shape
             else -> R.string.camera_rejected_failed
         }
     )

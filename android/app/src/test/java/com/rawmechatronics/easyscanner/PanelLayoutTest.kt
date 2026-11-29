@@ -181,6 +181,10 @@ abstract class PanelLayoutTest(
     @Test
     fun calibrateHolding() = checkLive("calibrate-live-holding", "careful-holding")
 
+    // a moment after the last pose: camera and board shape saved together
+    @Test
+    fun calibrateSaved() = checkLive("calibrate-live-saved", "careful-saved", ready.copy(planeReady = false), State.FULL)
+
     @Test
     fun calibrateDone() = check("calibrate-done", screen(Step.CALIBRATE, ready.copy(planeReady = false), frame(*board)))
 
@@ -278,9 +282,9 @@ abstract class PanelLayoutTest(
 
     private fun check(name: String, s: GuidedScreen) = render(name, guided.content(s), expert = false)
 
-    private fun checkLive(name: String, fixture: String) {
+    private fun checkLive(name: String, fixture: String, readiness: Readiness = calibrating, motion: State = State.GYRO_CALIBRATING) {
         val r = fixtureResult(fixture)
-        render(name, guided.content(screen(Step.CALIBRATE, calibrating, r, State.GYRO_CALIBRATING)), expert = false, live = r to fixtureFrame(fixture, r))
+        render(name, guided.content(screen(Step.CALIBRATE, readiness, r, motion)), expert = false, live = r to fixtureFrame(fixture, r))
     }
 
     /** A result the core wrote, as the JNI hands it over. */

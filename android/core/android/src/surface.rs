@@ -93,19 +93,19 @@ impl SurfaceTracker {
         self.monitor.doubt();
     }
 
-    /// Use the shape a camera calibration measured along with K, a
-    /// stand-in until the next fit through the saved K (see
-    /// [`SurfaceMonitor::stand_in`]); views taken through the old K are
-    /// dropped. A well-determined one is saved for the board in `dir`.
-    pub fn propose(&mut self, dir: &Path, fit: SurfaceFit) -> Option<Settled> {
+    /// Use the shape a camera calibration measured along with K, through
+    /// that K (see [`SurfaceMonitor::adopt`]), when it is well determined,
+    /// and save it for the board in `dir`. `None` leaves the shape to the
+    /// monitor.
+    pub fn adopt(&mut self, dir: &Path, fit: SurfaceFit) -> Option<Settled> {
         if !self.cfg.enabled || !fit.height_sigma_mm.is_finite() || fit.height_sigma_mm > SurfaceMonitor::MAX_SIGMA_MM {
             return None;
         }
-        self.restart_views();
+        self.job = None;
         let measured = MeasuredSurface::from(fit);
         let saved = config::save_surface(dir, &self.board, &measured);
-        self.monitor.stand_in(measured);
-        Some(Settled { verdict: Verdict::StandIn, saved })
+        self.monitor.adopt(measured);
+        Some(Settled { verdict: Verdict::First, saved })
     }
 
     /// Collect a finished fit and start the next one when due. `k` is the

@@ -326,6 +326,7 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val REJECT_IMPLAUSIBLE = 3
         const val REJECT_FOCAL_UNCERTAIN = 4
         const val REJECT_SOLVER_FAILED = 5
+        const val REJECT_SHAPE_UNCERTAIN = 6
     }
 }
 

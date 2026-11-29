@@ -4,9 +4,11 @@
 //! The views come from [`scan_algo::calib_guide`]: the user is shown one
 //! target pose at a time and the view is taken when it is held there,
 //! still and sharp. When every target is done (or skipped), the set is
-//! solved. A rejected solve adds a few steeper targets and goes on
-//! collecting by itself, up to [`MAX_EXTRA_ROUNDS`] times; only then does
-//! the calibration stop and ask for a fresh start.
+//! solved, the camera and the board's shape together. A solve that does
+//! not pin either down adds the targets that help most (the solve picks
+//! them from its covariance; a few steeper ones after other rejections) and
+//! goes on collecting by itself, up to [`MAX_EXTRA_ROUNDS`] times; only
+//! then does the calibration stop and ask for a fresh start.
 //!
 //! ```text
 //!            start                 every target done or skipped
@@ -26,12 +28,12 @@ use std::thread::JoinHandle;
 
 use opencv::core::{Point2f, Vector};
 use opencv::prelude::*;
-use scan_algo::calib_guide::{Guide, GuideCfg, Observation, Phase, PlanCfg};
+use scan_algo::calib_guide::{Guide, GuideCfg, Observation, Phase, PlanCfg, TargetState};
 use scan_algo::config::BoardSpec;
 use scan_algo::geom::{Intrinsics, Pose};
 
 pub use solve::{Calibration, Outcome, Rejection};
-use solve::{Limits, ViewCorners};
+use solve::{Limits, Planning, ViewCorners};
 
 /// Where the calibration is, as the app reads it from `h::CALIB_STATE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +57,7 @@ pub enum Start {
 }
 
 /// Rejected solves that add targets before the calibration gives up.
-pub const MAX_EXTRA_ROUNDS: usize = 2;
+pub const MAX_EXTRA_ROUNDS: usize = 4;
 /// Fewest views a solve is tried with: fewer cannot pin K and the
 /// distortion down from partial views.
 pub const MIN_VIEWS: usize = 8;
@@ -288,7 +290,9 @@ impl LiveCalibrator {
     }
 
     /// Start the background solve once every target is done or skipped.
-    /// With a `surface_degree` the board's shape is measured along.
+    /// With a `surface_degree` the board's shape is measured along; while
+    /// rounds of targets are left, a shape the views do not determine asks
+    /// for more of them, like a K they do not.
     pub fn maybe_solve(&mut self, seed: Intrinsics, surface_degree: Option<u8>) -> bool {
         if self.state != CalibState::Collecting || !self.guide.finished() {
             return false;
@@ -300,7 +304,13 @@ impl LiveCalibrator {
         };
         self.state = CalibState::Solving;
         let views: Vec<ViewCorners> = self.views.iter().map(|v| ViewCorners { corners: v.corners.clone(), ids: v.ids.clone() }).collect();
-        let limits = Limits { min_corners: self.min_corners, min_views: MIN_VIEWS, surface_degree };
+        let surface_required = surface_degree.is_some() && self.guide.extra_rounds() < MAX_EXTRA_ROUNDS;
+        let planning = self.guide.range_mm().map(|range_mm| Planning {
+            range_mm,
+            cfg: *self.guide.plan_cfg(),
+            taken: self.guide.targets().filter(|(_, s)| *s == TargetState::Done).map(|(t, _)| *t).collect(),
+        });
+        let limits = Limits { min_corners: self.min_corners, min_views: MIN_VIEWS, surface_degree, surface_required, planning };
         let spec = self.spec;
         self.job = Some(std::thread::spawn(move || {
             solve::solve(spec, &views, wh, seed, limits).unwrap_or_else(|e| Outcome::Rejected(Rejection::SolverFailed(e.to_string())))
@@ -313,11 +323,20 @@ impl LiveCalibrator {
     fn rejected(&mut self, r: Rejection) {
         self.last_rms = r.rms().or(self.last_rms);
         let too_few = matches!(r, Rejection::TooFewViews { .. });
+        // the poses the solve found would help most, if it could tell
+        let next = match &r {
+            Rejection::FocalUncertain { next, .. } | Rejection::ShapeUncertain { next, .. } => next.clone(),
+            _ => Vec::new(),
+        };
         self.rejection = Some(r);
         if too_few && self.guide.reopen_skipped() > 0 {
             self.state = CalibState::Collecting;
         } else if self.guide.extra_rounds() < MAX_EXTRA_ROUNDS {
-            self.guide.add_targets();
+            if next.is_empty() {
+                self.guide.add_targets();
+            } else {
+                self.guide.add_planned(next);
+            }
             self.state = CalibState::Collecting;
         } else {
             self.state = CalibState::Rejected;

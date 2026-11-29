@@ -406,12 +406,17 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     /**
-     * One size per calibration set (a new size starts it over), and per
-     * photo session (its stills share one K).
+     * One size per calibration set and per set of board-shape views (a new
+     * size starts them over), and per photo session (its stills share one K).
+     * A scan keeps the governor free: it needs the frame rate, and the
+     * shape is measured again from the views that follow a switch.
      */
     private fun holdsFrameSize(r: FrameResult): Boolean {
         val photos = r[H.PHOTO_STATE].toInt()
-        return CalibrationStatus.of(r).holdsViews || (photos != Photo.OFF && photos != Photo.NO_PHOTOS)
+        // the board-shape views are pixels at one size too: a switch drops them
+        val shapeViews = !r.flag(H.SCAN_ON) &&
+            r[H.SURFACE_STATE].toInt() == FrameResult.Surface.MEASURING && r[H.SURFACE_VIEWS] > 0f
+        return CalibrationStatus.of(r).holdsViews || shapeViews || (photos != Photo.OFF && photos != Photo.NO_PHOTOS)
     }
 
     /**

@@ -493,7 +493,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let board = BoardSpec::default();
         let surface = BoardSurface::for_board(board.width_mm(), board.height_mm(), 2).with_coeffs(vec![-1.0, 0.2, -0.8]).unwrap();
-        let measured = MeasuredSurface { surface, rms_px: 0.21, flat_rms_px: 0.5, height_sigma_mm: 0.04 };
+        let measured = MeasuredSurface { surface, rms_px: 0.21, flat_rms_px: 0.5, height_sigma_mm: 0.04, covered_mm: None };
         save_surface(&dir, &board, &measured).unwrap();
         assert_eq!(load_surface(&dir, &board), Some(measured));
         assert!(load_surface(&dir, &BoardSpec { square_mm: 30.0, ..board }).is_none(), "another board");

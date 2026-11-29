@@ -716,7 +716,7 @@ impl Engine {
         let mut found = false;
         let mut roi_frac = f64::NAN;
         let mut board_stripe: Option<BoardStripe> = None;
-        if self.cfg.laser.enabled {
+        if self.laser_detecting() {
             if self.full_roi.spans.len() != f.height() || self.full_roi.spans.first().map(|s| s.1) != Some(w) {
                 self.full_roi = Roi::full(f.width(), f.height());
             }
@@ -1032,11 +1032,11 @@ impl Engine {
                 // measurement; one too loose to use leaves it to the monitor
                 if let Some(fit) = surface {
                     let sigma = fit.height_sigma_mm;
-                    match self.surface.propose(&self.dir, fit) {
+                    match self.surface.adopt(&self.dir, fit) {
                         Some(settled) => self.surface_settled(settled),
                         None => {
                             self.msgs.surface =
-                                format!("board shape from the calibration too uncertain (±{sigma:.2} mm) — measuring it through the new K")
+                                format!("board shape from the calibration too uncertain (±{sigma:.2} mm) — measuring it from more views")
                         }
                     }
                 }
@@ -1076,7 +1076,6 @@ impl Engine {
             Verdict::Undetermined => return,
             Verdict::Inconsistent { rms_px } => format!("board shape: views disagree ({rms_px:.2} px) — measuring again"),
             Verdict::First => format!("board shape measured: {pv:.1} mm off flat"),
-            Verdict::StandIn => format!("board shape from the calibration ({pv:.1} mm off flat) — measuring it again through the new K"),
             Verdict::Confirmed { refined: false, .. } => {
                 if self.msgs.surface.starts_with("board shape verified") {
                     return;
@@ -1872,11 +1871,18 @@ impl Engine {
         }
     }
 
+    /// Whether the laser detector runs: not while the camera calibration
+    /// collects or solves. The laser is off then, and what the detector
+    /// would find on the board's print is no stripe.
+    fn laser_detecting(&self) -> bool {
+        self.cfg.laser.enabled && !self.calib.collecting() && !self.calib.solving()
+    }
+
     /// Whether a laser stripe was in view near `ts_ns`. Unknown — the
     /// detector is off — counts as yes: a stripe left in a "clean" photo is
     /// worse than an unneeded inpaint.
     fn laser_near(&self, ts_ns: i64) -> bool {
-        !self.cfg.laser.enabled || self.stripe_seen.iter().any(|&t| (t - ts_ns).abs() <= LASER_NEAR_NS)
+        !self.laser_detecting() || self.stripe_seen.iter().any(|&t| (t - ts_ns).abs() <= LASER_NEAR_NS)
     }
 
     /// Pose every waiting still whose exposure the track now covers.

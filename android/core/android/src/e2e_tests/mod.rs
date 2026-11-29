@@ -356,6 +356,28 @@ fn laser_plane_calibration_recovers_the_plane_and_scan_classifies() {
     assert_eq!(out[h::IN_VOLUME], 0.0, "board points classified as object");
 }
 
+/// The camera calibration runs with the laser off: nothing on the board
+/// is a stripe then, so the detector does not look for one and nothing of
+/// it is drawn. Even a real stripe in view is left alone, and found again
+/// once the calibration is paused.
+#[test]
+fn the_camera_calibration_looks_for_no_laser_stripe() {
+    let k = truth_k();
+    let (mut e, _) = engine("calib_no_laser", k);
+    let r = Renderer::new();
+    let yuv = r.render(&k, &viewpoints(1)[0], Some(truth_plane()));
+    let out = step(&mut e, &yuv);
+    assert!(out[h::LASER_POINTS] > 20.0, "the stripe is in view: {} points", out[h::LASER_POINTS]);
+    e.command(cmd::CALIB_START, "");
+    for _ in 0..3 {
+        let out = step(&mut e, &yuv);
+        assert_eq!(out[h::LASER_POINTS], 0.0, "laser points found while calibrating the camera");
+    }
+    e.command(cmd::CALIB_STOP, "");
+    let out = step(&mut e, &yuv);
+    assert!(out[h::LASER_POINTS] > 20.0, "the stripe is looked for again: {} points", out[h::LASER_POINTS]);
+}
+
 #[test]
 fn tracking_survives_a_resolution_switch() {
     // board tracked on the right of a 1280x960 frame, then the governor drops

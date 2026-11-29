@@ -11,6 +11,7 @@ use scan_algo::board_surface::BoardSurface;
 use scan_algo::calib_guide::{Target, Tilt, target_pose};
 use scan_algo::config;
 use scan_algo::geom::{Intrinsics, V3, add, cross, determinant, norm, scale, sub};
+use scan_algo::surface_monitor::SurfaceState;
 
 use super::camera::{A2, Lens, Light, PhoneCamera, phone_k};
 use super::hand::{Hand, Person, Screen};
@@ -39,6 +40,9 @@ struct Run {
     holds_broken: usize,
     /// Frames the board was out of view.
     no_board: usize,
+    /// The board's shape was measured with the calibration: nothing more
+    /// to do for it once the camera is saved.
+    shape_measured: bool,
 }
 
 /// Run the calibration with `person` until it saves or `limit_s` pass.
@@ -132,6 +136,7 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
         last_target = s.target;
         if events & ev::INTRINSICS_SAVED != 0 {
             run.saved_after_s = Some(t);
+            run.shape_measured = out[h::SURFACE_STATE] as i32 == SurfaceState::Verified as i32;
             break;
         }
         if out[h::CALIB_STATE] == 2.0 {
@@ -142,6 +147,24 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
         hand.advance(t, dt);
         t += dt;
         frame += 1;
+    }
+    if let (Some(saved), Some(dir)) = (run.saved_after_s, &screens) {
+        // the picture right after: the board's outline and grid are drawn
+        // again, through the new K, also where the board runs far outside
+        // the picture
+        let mut t = saved;
+        for _ in 0..(0.5 * FPS) as usize {
+            hand.advance(t, dt);
+            t += dt;
+            frame += 1;
+            let yuv = cam.shoot(|tau| hand.pose_at(t, tau), t, frame);
+            let out = step_clocked(&mut e, &yuv, cam.clock(t0 + (t * 1e9) as i64));
+            hand.see(t, Screen::read(&out));
+            if (t - saved) >= 0.45 {
+                save_screen(dir, &format!("{name}-saved"), &yuv, &out);
+                break;
+            }
+        }
     }
     eprintln!("{name}: {run:?}\n{}", e.messages());
     (run, dir, e)
@@ -245,12 +268,14 @@ fn check_k(dir: &std::path::Path, truth: &Intrinsics) -> config::IntrinsicsFile 
 fn a_careful_person_calibrates_at_20_cm_by_following_the_screen() {
     let k = phone_k();
     let cam = PhoneCamera::new(A2, k, Lens::PHONE_20CM, 0.016, Light::ROOM, printed_a2());
-    let (run, dir, _e) = calibrate("careful", Person::CAREFUL, &cam, 215.0, 240.0);
+    let (run, dir, e) = calibrate("careful", Person::CAREFUL, &cam, 215.0, 240.0);
     let saved = run.saved_after_s.unwrap_or_else(|| panic!("no calibration after 240 s: {run:?}"));
     // the screen never changed its instruction under the person's hand
     assert_eq!(run.target_jumps, 0);
     // every target was reached: no skip needed, and the hold seldom broke
     assert!(run.captures.len() >= 13, "{run:?}");
+    // the board's shape came with the camera: no separate step for it
+    assert!(run.shape_measured, "{run:?}\n{}", e.messages());
     assert!(run.holds_broken <= 6, "{run:?}");
     // two minutes, as a calibration wizard takes (pose_calib: ~1.5 min)
     assert!(saved < 150.0, "{saved:.0} s");
