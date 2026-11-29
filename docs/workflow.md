@@ -282,8 +282,14 @@ Each step lists, in order:
   2. OpenCV's flat-board solve gives the start values.
   3. Then one bundle adjustment fits fx, fy, cx, cy, k1, k2, the board's height
      polynomial (degree 3, else 2) and every view's pose (`fit_with_camera`).
-  4. Gates: RMS; a plausible K; σ(f) ≤ 0.2 % of f; and σ(height) ≤ 0.25 mm
-     over the covered board. Both σ come from the joint covariance.
+  4. Gates: RMS; a plausible K; σ(f)/f ≤ 0.05 mm / (0.085 · d); and
+     σ(height) ≤ 0.25 mm over the covered board. Both σ come from the joint
+     covariance. d is the median camera-to-corner distance of the views.
+     The focal gate is derived from the scan error with the laser plane
+     calibrated through the same K (`I-new-calibration` always refits it):
+     the scan RMS is then about 0.085 · e · d for a relative focal error e,
+     and the gate keeps that share at 0.05 mm. That is 0.29 % at 205 mm,
+     0.20 % at 300 mm and 0.15 % at 380 mm.
 - **Next best poses:**
   - When σ(f), σ(height) or the gyro misses its gate, candidates are scored.
     They are the 9 aimed points × (square-on, or tilted 30°/35° toward 8
@@ -299,6 +305,15 @@ Each step lists, in order:
     (`PLATFORM_MOUNT`); or the gyro is known to be unusable. A tilted pose,
     reached by turning the phone, is what the gyro fit needs, so a missing gyro
     fit is answered by more tilted targets, not by a separate instruction.
+  - After every solve the poses still needed per gate are estimated as
+    n · (σ/goal)² − n, for n views so far. The progress shows the result as
+    *about N more poses*.
+  - When the shape's estimate exceeds what the remaining rounds can give, K
+    is saved now with the shape *approximate* (Exit 2). No further rounds
+    are asked for the shape alone.
+  - When the focal estimate exceeds it, the step stops early with an honest
+    reason (`T-3-too-few-corners`). It does not ask for poses that cannot
+    reach the gate.
   - Up to four rounds. A round of next best poses adds 2 poses; a round of
     35° poses (too few views, RMS, implausible K) adds 4. So m runs from 13
     to at most 29. A growing m is intended: it is the one combined progress
@@ -392,6 +407,15 @@ Each step lists, in order:
     dropped, and the notice says *The camera changed its picture size; the
     poses start again*. Settings that change the size (size cap, frame rate)
     take effect only where the size is ALLOWED, and say so when changed.
+  - `T-3-too-few-corners`: checked twice. Early: after the first three
+    views, when their median of sharp corners is below 15. Late: when the
+    focal estimate above exceeds the remaining rounds. Either way the step
+    stops before the pass gets long, keeps the views, and says *At this
+    distance the squares are too big for enough sharp corners. Print a board
+    with squares of at most X mm, or focus farther away.* X = d · W / (7 · f),
+    for W the frame width in pixels, so that 7 squares span the picture.
+    Actions: *Open the Focus step* and *Other board*; *Continue anyway* keeps
+    collecting, and the early check does not come back.
   - `T-3-solve-rejected`:
     - σ(f), σ(height) or the gyro out of its gate brings the next best poses.
     - Too few views, the RMS, or an implausible K adds four poses tilted 35°.

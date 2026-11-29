@@ -230,7 +230,13 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 // during the pass only the pose's own checks (workflow 4.3, Screen)
                 status = c?.let { calib.status(it) },
                 notice = s.calibStopped?.let { Notice(it, Notice.Level.WARNING, CameraCalibrationPanel.Rank.FAILED) }
-                    ?: c?.let { calib.notice(it, lensMoving = s.lens.locked && !s.lens.settled) },
+                    ?: c?.let {
+                        calib.notice(
+                            it,
+                            lensMoving = s.lens.locked && !s.lens.settled,
+                            boardBlurred = s.frame?.let { r -> BoardStatus.kindOf(r, rd.boardConfirmed) } == BoardStatus.Kind.BLURRED,
+                        )
+                    },
                 topic = c?.targetIndex,
                 primary = if (s.choosingSize) {
                     PanelAction(ctx.getString(R.string.act_preparing), enabled = false, icon = R.drawable.ic_play_arrow) {}
