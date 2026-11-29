@@ -304,6 +304,13 @@ impl Guide {
         Phase::Holding { progress: self.hold_ns as f64 / self.cfg.hold_ns as f64, still: obs.still, sharp: obs.sharp }
     }
 
+    /// The phase of the last frame with a board: what the screen keeps
+    /// showing (fits, hold) while the board is briefly lost; [`Phase::NoBoard`]
+    /// once the fit was reset.
+    pub fn held_phase(&self) -> Phase {
+        self.last_phase
+    }
+
     /// [`Self::step_inner`], remembering the phase for frames without a board.
     pub fn step(&mut self, ts_ns: i64, obs: Option<Observation<'_>>) -> Phase {
         let phase = self.step_inner(ts_ns, obs);

@@ -47,6 +47,7 @@ class CalibrationStatusTest {
             H.CALIB_PHASE to CalibPhase.ALIGNING.toFloat(),
             H.CALIB_FIT to (CalibFit.AIM or CalibFit.TILT).toFloat(),
             H.CALIB_RANGE_HINT to 1f,
+            H.CALIB_RANGE_MM to 215f,
         )
         assertEquals(5, s.targetIndex)
         assertEquals(5, s.finished)
@@ -59,9 +60,11 @@ class CalibrationStatusTest {
     }
 
     @Test
-    fun theFirstTargetIsTheOneBeforeAnyView() {
+    fun theFirstTargetIsTheOneBeforeTheDistanceIsSet() {
         assertTrue(status(Calib.COLLECTING, 0, H.CALIB_TARGET_INDEX to 0f).firstTarget)
-        assertFalse(status(Calib.COLLECTING, 1, H.CALIB_TARGET_INDEX to 1f).firstTarget)
+        assertFalse(status(Calib.COLLECTING, 1, H.CALIB_TARGET_INDEX to 1f, H.CALIB_RANGE_MM to 215f).firstTarget)
+        // the first pose skipped: the next one still sets the distance
+        assertTrue(status(Calib.COLLECTING, 0, H.CALIB_TARGET_INDEX to 1f, H.CALIB_SKIPPED_MASK to 1f).firstTarget)
         assertTrue(status(Calib.COLLECTING, 0, H.CALIB_TARGET_INDEX to 0f, H.CALIB_TILT_DEG to 0f).squareOn)
     }
 

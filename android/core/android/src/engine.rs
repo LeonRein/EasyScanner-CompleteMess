@@ -700,10 +700,11 @@ impl Engine {
             }
             let pose = pose_res.as_ref().map(|p| p.pose);
             self.record_calib_frame(ts_ns, (w, hgt), (f.luma(), f.y_stride()), pose.as_ref(), step_verdict(step));
+            let open_before = self.calib.guide().open();
             if self.calib.maybe_solve(self.k_base, self.surface.degree()) {
                 self.set_calib_msg(format!("solving over {} views… this takes a few seconds", self.calib.count()));
-            } else if let Some(r) = self.calib.rejection().filter(|_| self.calib.collecting() && step == Step::Guided(Phase::Finished)) {
-                // too few views to solve: targets were added
+            } else if let Some(r) = self.calib.rejection().filter(|_| self.calib.collecting() && self.calib.guide().open() > open_before) {
+                // too few views to solve: skipped targets came back, or targets were added
                 self.set_calib_msg(format!("not solved: {r} — {} more targets", self.calib.guide().open()));
             }
         }
@@ -1381,7 +1382,7 @@ impl Engine {
                 self.calib.pause();
                 format!("calibration paused ({} views kept)", self.calib.count())
             }
-            cmd::CALIB_CAPTURE if solving => "solving… please wait".to_string(),
+            cmd::CALIB_CAPTURE | cmd::CALIB_SKIP if solving => "solving… please wait".to_string(),
             cmd::CALIB_CAPTURE => {
                 if self.calib.capture_now(&self.sharp_corners, &self.sharp_ids, self.last_wh) {
                     format!("captured — {} views", self.calib.count())
@@ -2065,10 +2066,7 @@ fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>)
     o.set(h::CALIB_DONE_MASK, f64::from(g.mask(TargetState::Done)));
     o.set(h::CALIB_SKIPPED_MASK, f64::from(g.mask(TargetState::Skipped)));
     o.set(h::CALIB_RANGE_MM, g.range_mm().unwrap_or(f64::NAN));
-    let Some(step) = step else {
-        o.set(h::CALIB_PHASE, calib_phase::NONE);
-        return;
-    };
+    // the target, also while paused: the panel names the pose that comes next
     if let Some((i, t)) = g.current_index().zip(g.current()) {
         o.set(h::CALIB_TARGET_INDEX, i as f64);
         o.set(h::CALIB_TILT_DEG, t.tilt.deg);
@@ -2079,6 +2077,10 @@ fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>)
         let cfg = g.cfg();
         o.set(h::CALIB_BALL_RING, if t.tilt.is_square_on() { cfg.square_on_enter } else { cfg.tilt_enter });
     }
+    let Some(step) = step else {
+        o.set(h::CALIB_PHASE, calib_phase::NONE);
+        return;
+    };
     if let Some(a) = g.alignment() {
         o.set(h::CALIB_AIM_X, a.aim_px[0]);
         o.set(h::CALIB_AIM_Y, a.aim_px[1]);
@@ -2086,16 +2088,25 @@ fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>)
         o.set(h::CALIB_BALL_X, a.ball[0]);
         o.set(h::CALIB_BALL_Y, a.ball[1]);
     }
-    let (phase, fit, hold, range) = match step {
-        Step::Idle | Step::Guided(Phase::Finished) => (calib_phase::NONE, 0, 0.0, RangeHint::Fine),
-        Step::Guided(Phase::NoBoard) => (calib_phase::NO_BOARD, 0, 0.0, RangeHint::Fine),
-        Step::Guided(Phase::Aligning { fit, range }) => (calib_phase::ALIGNING, u32::from(fit.bits()), 0.0, range),
-        Step::Guided(Phase::Holding { progress, still, sharp }) => {
+    let shown = |phase: Phase| match phase {
+        Phase::Finished | Phase::NoBoard => (calib_phase::NONE, 0, 0.0, RangeHint::Fine),
+        Phase::Aligning { fit, range } => (calib_phase::ALIGNING, u32::from(fit.bits()), 0.0, range),
+        Phase::Holding { progress, still, sharp } => {
             let bits = calib_fit::AIM | calib_fit::RANGE | calib_fit::TILT;
             let bits = bits | if still { calib_fit::STILL } else { 0 } | if sharp { calib_fit::SHARP } else { 0 };
             (calib_phase::HOLDING, bits, progress, RangeHint::Fine)
         }
-        Step::Guided(Phase::Capture) => (calib_phase::CAPTURED, 0, 1.0, RangeHint::Fine),
+        Phase::Capture => (calib_phase::CAPTURED, 0, 1.0, RangeHint::Fine),
+    };
+    let (phase, fit, hold, range) = match step {
+        Step::Idle => (calib_phase::NONE, 0, 0.0, RangeHint::Fine),
+        // the board is lost: said so, while the fits and the hold the guide
+        // still keeps stay on screen until it gives them up
+        Step::Guided(Phase::NoBoard) => {
+            let (_, fit, hold, range) = shown(g.held_phase());
+            (calib_phase::NO_BOARD, fit, hold, range)
+        }
+        Step::Guided(p) => shown(p),
     };
     o.set(h::CALIB_PHASE, phase);
     o.set(h::CALIB_FIT, f64::from(fit));

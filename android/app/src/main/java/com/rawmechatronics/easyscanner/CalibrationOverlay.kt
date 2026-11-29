@@ -79,6 +79,8 @@ class CalibrationOverlay(private val dp: Float) {
     }
     private val rect = RectF()
     private val corners = FloatArray(4)
+    /** The ring's radius (frame px) last published, kept through frames without one. */
+    private var ringPx = Float.NaN
     private val path = Path()
     private val pts = FloatArray(8)
     private val vec = FloatArray(4)
@@ -100,7 +102,11 @@ class CalibrationOverlay(private val dp: Float) {
     fun draw(canvas: Canvas, r: FrameResult, status: CalibrationStatus, m: Matrix, s: Float, nowMs: Long) {
         val sinceCapture = nowMs - capturedAt
         if (sinceCapture < FLASH_MS) drawFlash(canvas, sinceCapture)
-        if (!status.collecting || status.targetIndex == null) return
+        if (!status.collecting || status.targetIndex == null) {
+            // the next calibration sets its own distance
+            if (!status.collecting) ringPx = Float.NaN
+            return
+        }
         val fits = status.phase == CalibPhase.HOLDING || status.phase == CalibPhase.CAPTURED
         val fw = r[H.FRAME_W]
         val fh = r[H.FRAME_H]
@@ -109,18 +115,24 @@ class CalibrationOverlay(private val dp: Float) {
         vec[0] = fw / 2f; vec[1] = fh / 2f
         m.mapPoints(vec, 0, vec, 0, 1)
         val (cx, cy) = vec[0] to vec[1]
-        val radius = r[H.CALIB_RING_PX].takeUnless { it.isNaN() }?.times(s) ?: return
+        // the ring stays where it is while no frame measures the board (a
+        // capture, a lost board): its size is the distance, which only the
+        // first view changes
+        r[H.CALIB_RING_PX].takeUnless { it.isNaN() }?.let { ringPx = it }
+        val radius = ringPx * s
         val placed = status.fits(CalibFit.AIM) && status.fits(CalibFit.RANGE)
-        ring.color = if (placed) green else Color.WHITE
-        ring.pathEffect = if (placed) null else dashed
-        canvas.drawCircle(cx, cy, radius, ringShadow)
-        canvas.drawCircle(cx, cy, radius, ring)
-        if (fits && status.hold > 0f) {
-            val arc = radius + 8 * dp
-            rect.set(cx - arc, cy - arc, cx + arc, cy + arc)
-            canvas.drawArc(rect, -90f, 360f * status.hold, false, holdArc)
+        if (!radius.isNaN()) {
+            ring.color = if (placed) green else Color.WHITE
+            ring.pathEffect = if (placed) null else dashed
+            canvas.drawCircle(cx, cy, radius, ringShadow)
+            canvas.drawCircle(cx, cy, radius, ring)
+            if (fits && status.hold > 0f) {
+                val arc = radius + 8 * dp
+                rect.set(cx - arc, cy - arc, cx + arc, cy + arc)
+                canvas.drawArc(rect, -90f, 360f * status.hold, false, holdArc)
+            }
+            drawArrow(canvas, r, m, cx, cy, radius)
         }
-        drawArrow(canvas, r, m, cx, cy, radius)
         // the level sits in the picture's top-right corner, also where the
         // picture does not fill the view
         corners[0] = 0f; corners[1] = 0f; corners[2] = fw; corners[3] = fh
@@ -128,7 +140,7 @@ class CalibrationOverlay(private val dp: Float) {
         val right = min(canvas.width.toFloat(), max(corners[0], corners[2]))
         val top = max(0f, min(corners[1], corners[3]))
         drawLevel(canvas, r, status, m, right, top)
-        if (sinceCapture < CHECK_MS) drawCheck(canvas, cx, cy, radius)
+        if (sinceCapture < CHECK_MS) drawCheck(canvas, cx, cy, if (radius.isNaN()) 96 * dp else radius)
     }
 
     /** The target's patch of the board, as it lies on the board now. */

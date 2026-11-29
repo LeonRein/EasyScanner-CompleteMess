@@ -26,7 +26,7 @@ class CameraCalibrationPanel(private val ctx: Context) {
         s.state == Calib.SOLVING -> ctx.getString(R.string.instr_calibrate_solving)
         // why, and what now, at once in the instruction rather than in a delayed notice
         s.state == Calib.REJECTED -> rejectionText(s.rejection) + " " + ctx.getString(R.string.calib_start_over)
-        s.state == Calib.PAUSED && s.finished > 0 -> ctx.getString(R.string.instr_calibrate_paused, (s.targetIndex ?: s.finished) + 1)
+        s.state == Calib.PAUSED && s.targetIndex != null -> ctx.getString(R.string.instr_calibrate_paused, s.targetIndex + 1)
         s.state != Calib.COLLECTING || s.targetIndex == null -> null
         s.firstTarget -> ctx.getString(R.string.calib_instr_first)
         s.squareOn -> ctx.getString(R.string.calib_instr_flat)

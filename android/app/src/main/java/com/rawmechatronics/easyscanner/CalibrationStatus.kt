@@ -40,14 +40,16 @@ data class CalibrationStatus(
     val retryReason: Int = 0,
     /** The last rejection stopped the calibration: only a fresh start helps. */
     val exhausted: Boolean = false,
+    /** A view has set the distance every pose is held at. */
+    val distanceSet: Boolean = false,
 ) {
     val collecting get() = state == Calib.COLLECTING
 
     /** Views are held for a solve to come: the frame size must not change. */
     val holdsViews get() = count > 0 && state in listOf(Calib.COLLECTING, Calib.SOLVING, Calib.PAUSED)
 
-    /** The target on screen is the first one: its distance sets every other's. */
-    val firstTarget get() = targetIndex == 0 && count == 0
+    /** The target on screen is the first one taken: its distance sets every other's. */
+    val firstTarget get() = targetIndex != null && !distanceSet
 
     val squareOn get() = tiltDeg < 1f
 
@@ -89,6 +91,7 @@ data class CalibrationStatus(
                 rejection = int(H.CALIB_REJECTION),
                 retryReason = int(H.CALIB_RETRY_REASON),
                 exhausted = r.flag(H.CALIB_EXHAUSTED),
+                distanceSet = !r[H.CALIB_RANGE_MM].isNaN(),
             )
         }
     }

@@ -152,9 +152,12 @@ unless the user opened an earlier step to redo it (section 4.7).
 - **Screen:** the panel says in one sentence what the pose asks, for example
   *Lower the phone's top edge about 30° toward the table, until the ball sits
   in its ring*. The sentence changes only with the pose. Below it, *Pose n
-  of 13* and three checks (square, distance, tilt) show which parts fit. At
-  most one notice tells what keeps the view from being taken (board not in
-  the picture, blurred, hold still, closer, farther). Every notice is held
+  of 13* (more after a rejected solve, see below; skipped poses are named)
+  and three checks (square, distance, tilt) show which parts fit; a distance
+  that does not fit reads *Closer* or *Farther*. At most one notice tells
+  what keeps the view from being taken (board not found, blurred, hold
+  still, more poses follow); a notice about one pose goes when the next
+  pose comes. Every notice is held
   steady: it appears after 0.6 s, stays at least 2.5 s, and goes 0.8 s after
   its cause. A pose the user cannot reach can be skipped.
 - **Steadiness:** whether the square, the distance and the tilt fit uses
@@ -162,7 +165,9 @@ unless the user opened an earlier step to redo it (section 4.7).
   about 6° of tilt, and only left at 0.6 radii, 11 % and about 9°), so hand
   tremor never makes the screen flicker. A frame without the board changes
   nothing on screen; *board not found* comes only after 0.15 s without it,
-  and losing the board for less than 0.5 s does not reset the hold. After a
+  and the fits and the hold stay as they were until the board has been lost
+  for 0.5 s, when the hold starts over. The ring keeps its place and size
+  throughout. After a
   pause the pose must be held anew.
 - **Done when all three hold:**
   1. a camera calibration was solved and saved in this session at the locked
