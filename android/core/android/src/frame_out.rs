@@ -156,7 +156,12 @@ pub mod h {
     pub const STEP: usize = 93;
     /// The matrix rows that ran (or drew) this frame: `workflow::Row::bit`s.
     pub const RAN: usize = 94;
-    pub const LEN: usize = 95;
+    /// The shape check after placing the object (`T-5-placed`):
+    /// `placement_check::PlacementState` code, 0 outside the scan's `place`.
+    pub const PLACE_CHECK: usize = 95;
+    /// Views that check has taken, of `placement_check::VIEWS`.
+    pub const PLACE_VIEWS: usize = 96;
+    pub const LEN: usize = 97;
 }
 
 /// One-shot event bits in `h::EVENTS`.

@@ -5,6 +5,7 @@ import android.net.Uri
 import com.rawmechatronics.easyscanner.FrameResult.Calib
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.FrameResult.Photo
+import com.rawmechatronics.easyscanner.FrameResult.Place
 import com.rawmechatronics.easyscanner.FrameResult.PlaneAdvice
 import com.rawmechatronics.easyscanner.FrameResult.ScanStop
 import java.text.DecimalFormat
@@ -13,7 +14,10 @@ import java.text.DecimalFormat
 data class LensState(
     /** The lens position of the last frame (diopters), null before the first. */
     val diopters: Float?,
-    /** Autofocus settled there, or the lens is held. */
+    /**
+     * On autofocus: it settled there. Held: the lens reports stationary at
+     * the held value (`T-2-settled`), so it counts as locked.
+     */
     val settled: Boolean,
     /** The camera's request holds the lens at a value (Settings › manual focus, or the Focus step). */
     val locked: Boolean,
@@ -54,6 +58,10 @@ data class GuidedScreen(
     val endedReason: String? = null,
     /** The camera calibration's own account, when it stopped for a reason the user did not give. */
     val calibStopped: String?,
+    /** The last process ended while a step after the board was on screen (`L-process-killed`). */
+    val restarted: Boolean = false,
+    /** Start was tapped in step 3 and the frame size for the scan is being chosen first. */
+    val choosingSize: Boolean = false,
     val result: SavedResult,
 )
 
@@ -68,8 +76,8 @@ interface GuidedActions {
     fun lockFocus(diopters: Float)
     fun keepFocusLock()
 
-    /** Back to autofocus; [confirm] when the calibrations of this session are lost by it. */
-    fun unlockFocus(confirm: Boolean)
+    /** Back to autofocus; asks first when measurements of this session are lost by it. */
+    fun unlockFocus()
     fun calibration(cmd: Cmd)
     fun togglePlane()
     fun forcePlane()
@@ -134,6 +142,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             lockedBlind -> Notice(ctx.getString(R.string.board_focus_locked), Notice.Level.WARNING)
             // found, but too little of it to trust: say why the button waits
             tooLittle -> Notice(ctx.getString(R.string.board_too_little), Notice.Level.INFO)
+            // why the flow starts over, until the board is confirmed
+            s.restarted -> Notice(ctx.getString(R.string.restarted_note), Notice.Level.INFO)
             else -> null
         }
         return PanelContent(
@@ -167,11 +177,12 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         }
         // the lens state is the step's essential line: its own line, never squeezed beside a bar
         val state = when {
+            lens.locked && !lens.settled -> ctx.getString(R.string.focus_locking)
             lens.locked -> text.focusLocked(s.focusLock?.heightMm)
             lens.diopters != null && lens.settled -> ctx.getString(R.string.focus_settled)
             else -> ctx.getString(R.string.focus_moving)
         }
-        val unlock = PanelAction(ctx.getString(R.string.act_focus_auto)) { actions.unlockFocus(confirm = s.readiness.calibrated) }
+        val unlock = PanelAction(ctx.getString(R.string.act_focus_auto)) { actions.unlockFocus() }
         return PanelContent(
             title = title,
             instruction = ctx.getString(
@@ -219,8 +230,12 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 notice = c?.let { calib.notice(it, lensMoving = s.lens.locked && !s.lens.settled) }
                     ?: s.calibStopped?.let { Notice(it, Notice.Level.WARNING) },
                 topic = c?.targetIndex,
-                primary = c?.let { calib.primary(it, actions::calibration) }
-                    ?: PanelAction(ctx.getString(R.string.act_start), icon = R.drawable.ic_play_arrow) { actions.calibration(Cmd.CALIB_START) },
+                primary = if (s.choosingSize) {
+                    PanelAction(ctx.getString(R.string.act_preparing), enabled = false, icon = R.drawable.ic_play_arrow) {}
+                } else {
+                    c?.let { calib.primary(it, actions::calibration) }
+                        ?: PanelAction(ctx.getString(R.string.act_start), icon = R.drawable.ic_play_arrow) { actions.calibration(Cmd.CALIB_START) }
+                },
                 secondary = c?.let { calib.skip(it, actions::calibration) },
                 overflow = listOfNotNull(c?.let { calib.reset(it, actions::calibration) }),
             )
@@ -330,6 +345,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         // its session waits for Finish, and nothing more is scanned into it
         val stale = stop == ScanStop.SETUP_CHANGED || stop == ScanStop.BOARD_MOVED
         val mustFinish = full || stale || saveError != null && !s.scanOn
+        // the board's shape is checked anew before every scan (T-5-placed); Start waits for it
+        val placeCheck = if (s.sessionOpen) Place.IDLE else s.f(H.PLACE_CHECK).toInt()
         val calibrateLaser = PanelAction(ctx.getString(R.string.act_calibrate_laser), enabled = !s.finishing) {
             actions.openStep(Step.LASER)
         }
@@ -353,7 +370,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                     else -> R.string.act_start
                 }
             ),
-            enabled = !s.finishing,
+            enabled = !s.finishing && placeCheck != Place.CHECKING,
             icon = if (s.scanOn) R.drawable.ic_pause else R.drawable.ic_play_arrow,
         ) { actions.toggleScan() }
         return PanelContent(
@@ -378,6 +395,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 laserMoved -> Notice(ctx.getString(R.string.scan_laser_moved_notice), Notice.Level.WARNING)
                 // the core ended the last scan: say why until the next one starts
                 !s.sessionOpen && s.endedReason != null -> Notice(s.endedReason, Notice.Level.WARNING)
+                // the object hides too much of the board (T-5-placed-timeout)
+                placeCheck == Place.TIMED_OUT -> Notice(ctx.getString(R.string.place_unchecked), Notice.Level.INFO)
                 else -> r?.let { text.surfaceNotice(it) } ?: text.motionNotice(s.motion)
             },
             primary = when {

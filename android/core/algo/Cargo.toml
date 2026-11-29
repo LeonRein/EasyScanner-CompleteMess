@@ -9,3 +9,8 @@ rayon = "1.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 log = "0.4"
+
+[features]
+# The scan session's recording writer (`recording::session`): only the debug
+# app build has it (docs/workflow.md, P12).
+recording = []

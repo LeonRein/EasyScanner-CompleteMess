@@ -10,6 +10,7 @@ mod calib;
 mod engine;
 mod frame_out;
 mod session_calib;
+mod size_benchmark;
 mod surface;
 mod workflow;
 
