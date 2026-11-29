@@ -27,7 +27,9 @@ writes them. Where this document says *with Record sessions*, the cell is OFF
 in the release build.
 
 Expert mode (the tabs Viewfinder / Camera / Laser / Scan) is a development
-tool. It is specified only where it touches the guided flow (section 8).
+tool and, like every development aid, exists only in the debug build (`P12`).
+It is specified only where it touches the guided flow (section 8). In the
+release build every rule that names expert mode does not apply.
 
 ## 1. Physical facts the flow is built on
 
@@ -662,6 +664,9 @@ scanning, or the shape monitor re-checking a measured shape.
 
 ## 8. Expert mode
 
+Debug build only (`P12`). The release build has no expert entry, no tabs and
+no `Cmd.STEP expert`; the guided flow is the whole app.
+
 - `T-expert-enter`: entering expert mode sends `Cmd.STEP expert`. Components
   then follow the tab and the expert switches, such as laser detection.
 - `T-expert-leave`: leaving expert mode stops what the tabs started. That is
@@ -784,6 +789,19 @@ Notes on the matrix:
   Kotlin nor its Rust code.
 
 ## 10. Tests derived from this document
+
+**Where each test runs.** Not every test runs on every build. The tiers are:
+
+| Tier | When | What | Budget |
+|---|---|---|---|
+| Fast | every push to a PR | formatting and lint; Rust unit tests; JVM unit tests (`Wizard`, `SessionProgress`, focus and panel logic); the matrix test; the rule tests of the core that run on synthetic headers, without rendered frames; the debug APK build | ≤ 10 min wall clock |
+| Changed area | every push to a PR, filtered by path | the realistic e2e tests of a component (calibration, plane, scan, shape) when its core files or the e2e harness change; the panel screenshots when layouts, strings, `GuidedPanels` or `OverlayView` change; the firmware jobs when `firmware/` changes | ≤ 20 min more |
+| Full | merge to `main`, nightly, and before every APK handed to Leon | everything above, every e2e test regardless of path, screenshots at both sizes, the release-variant test (`P12`), and the long realistic runs (tremor, defocus, many seeds) | no limit |
+
+A test is placed in the cheapest tier that still catches the bug it is
+written for. A rendered-frame e2e test belongs to *Changed area* or *Full*,
+never to *Fast*. An APK for Leon is built only from a commit that passed
+*Full*.
 
 - **Matrix:** an engine test sends every step and drives every sub-state. For
   each core row it checks the cell against `h::RAN` (what ran) and against
