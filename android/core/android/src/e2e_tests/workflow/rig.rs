@@ -34,14 +34,22 @@ const MOVE_S: f64 = 0.8;
 /// The phone's gyro: how its axes sit against the camera's (a phone's IMU
 /// is turned against the camera), its clock's lead on the camera's, its
 /// residual bias, and its rate.
-const GYRO_FROM_CAM: M3 = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
-const GYRO_OFFSET_NS: i64 = 6_400_000;
+pub(crate) const GYRO_FROM_CAM: M3 = [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+pub(crate) const GYRO_OFFSET_NS: i64 = 6_400_000;
 const GYRO_BIAS_DEG_S: V3 = [0.1, -0.1, 0.1];
 const GYRO_HZ: f64 = 200.0;
 
 /// A printed A2 sheet lying on a table: 1.5 mm of sag and a little twist.
 pub(crate) fn printed_a2() -> BoardSurface {
     BoardSurface::for_board(A2.width_mm(), A2.height_mm(), 3).with_coeffs(vec![-1.2, 0.4, -1.0, 0.0, 0.1, 0.0, -0.08]).unwrap()
+}
+
+/// The same sheet laid down again straight from its tube: it now bowls up,
+/// its edges about 7 mm above its middle. It differs from [`printed_a2`] by
+/// about 5 mm over the board and 1.5 mm in its middle, where a scan beside a
+/// centred object looks.
+pub(crate) fn printed_a2_laid_anew() -> BoardSurface {
+    BoardSurface::for_board(A2.width_mm(), A2.height_mm(), 3).with_coeffs(vec![6.0, 0.4, 8.0, 0.0, 0.1, 0.0, -0.08]).unwrap()
 }
 
 /// The scanner's laser, 60 mm beside the camera, its plane turned in so the
