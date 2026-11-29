@@ -903,7 +903,7 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
 4. Autofocus asks only when a calibration is saved. Collected views, lines
    and a plane are dropped without asking. A board change never asks (P10,
    `T-2-unlock`, `T-1-other-board`).
-5. K is scaled to other frame sizes (`Intrinsics::for_frame`), against the
+5. *(fixed)* K is scaled to other frame sizes (`Intrinsics::for_frame`), against the
    known limit of 4.3. A frame-size change drops the calibration views silently. Shape views and
    plane lines do not hold the size at all (`T-3-size-changed`, section 9).
 6. `session_k` is set even when the file write fails, so `K_OK` is set but
