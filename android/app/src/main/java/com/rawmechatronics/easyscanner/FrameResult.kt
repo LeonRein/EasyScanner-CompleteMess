@@ -158,7 +158,11 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val CALIB_RANGE_MM = 91
         /** Why the targets added since were needed: the last rejection's [Calib] reason, 0 when none. */
         const val CALIB_RETRY_REASON = 92
-        const val LEN = 93
+        /** The guided step the core runs for ([Step] ordinal + 1; 0 is expert mode). */
+        const val STEP = 93
+        /** The components that ran this frame (`frame_out::ran` bits). */
+        const val RAN = 94
+        const val LEN = 95
     }
 
     /** States in [H.GYRO_STATE], mirroring `scan_algo::fusion::GyroState`. */
@@ -224,6 +228,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val PHOTO_DUE = 8
         /** A saved calibration became the session's (expert "Use saved"). */
         const val CALIBRATION_ADOPTED = 16
+        /** The camera calibration's solve was accepted (with [CALIBRATION_ADOPTED], whether or not the file was written). */
+        const val CALIBRATION_SOLVED = 64
         /** A calibration view was taken. */
         const val CALIB_CAPTURED = 32
     }
@@ -327,6 +333,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val REJECT_FOCAL_UNCERTAIN = 4
         const val REJECT_SOLVER_FAILED = 5
         const val REJECT_SHAPE_UNCERTAIN = 6
+        /** The camera changed its picture size while views were held: they were dropped. */
+        const val REJECT_SIZE_CHANGED = 7
     }
 }
 

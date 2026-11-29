@@ -47,6 +47,7 @@ use crate::calib::{CalibState, Calibration, Frame as CalibFrame, LiveCalibrator,
 use crate::frame_out::{FrameOut, calib_fit, calib_phase, calib_target, ev, h, laser_state, layer, photo_state, plane_advice, scan_stop};
 use crate::session_calib::{SessionCalibration, SessionPlane};
 use crate::surface::{Settled, SurfaceTracker};
+use crate::workflow::{Column, Flags, Row, Step as FlowStep};
 
 /// Commands from the app (`NativeCore.Cmd`).
 pub mod cmd {
@@ -84,6 +85,13 @@ pub mod cmd {
     pub const ADOPT_SAVED: i32 = 22;
     /// the user cannot reach the calibration's current target: show the next
     pub const CALIB_SKIP: i32 = 23;
+    /// arg: the step on screen (`board`, `focus`, `calibrate`, `laser`,
+    /// `scan`, `done`, or `expert`): what runs and is drawn follows it
+    /// ([`crate::workflow`])
+    pub const STEP: i32 = 24;
+    /// arg: `moving` or `stationary`, the lens state at the focus lock: no
+    /// calibration view is taken while it moves
+    pub const LENS: i32 = 25;
 }
 
 /// The Z-up cloud a session keeps next to orbiter-native's `laser.ply`.
@@ -233,6 +241,12 @@ pub struct Engine {
     photo_serial: f64,
     /// Timestamps of recent frames with a laser stripe in view.
     stripe_seen: VecDeque<i64>,
+    /// The guided step on screen, which decides what runs and is drawn.
+    step: FlowStep,
+    /// What ran this frame ([`Row::bit`]s, `h::RAN`).
+    ran: u32,
+    /// The lens reports moving (`cmd::LENS`).
+    lens_moving: bool,
     /// The scan gate's verdicts on posed frames since the scan started.
     gate_stats: GateStats,
     /// The open session's raw recording, when sessions are recorded.
@@ -308,6 +322,9 @@ impl Engine {
             photo_state: photo_state::OFF,
             photo_serial: 0.0,
             stripe_seen: VecDeque::new(),
+            step: FlowStep::Expert,
+            ran: 0,
+            lens_moving: false,
             gate_stats: GateStats::default(),
             recorder: None,
             checkpoint_due: Instant::now(),
@@ -556,6 +573,7 @@ impl Engine {
         if self.recorder.is_none() {
             return;
         }
+        self.mark(Row::Recording);
         let corners: Vec<CornerRec> = self
             .tracker
             .ids
@@ -596,7 +614,11 @@ impl Engine {
             self.surface.restart_views();
         }
         self.frame_no += 1;
+        self.ran = 0;
         self.poll_calibration();
+        if self.calib.solving() && self.allows(Row::CalibSolver) {
+            self.mark(Row::CalibSolver);
+        }
 
         let k = self.k_base.for_frame(w, hgt);
         // the luma plane IS the grey image ArUco wants — wrapped, not copied
@@ -608,6 +630,7 @@ impl Engine {
             Mat::new_rows_cols_with_data_unsafe(hgt as i32, w as i32, CV_8UC1, f.luma().as_ptr().cast_mut().cast(), f.y_stride())
         }?;
         let n_corners = self.tracker.detect(&gray)?;
+        self.mark(Row::BoardDetector);
         let image_speed = if n_corners > 0 {
             let px: Vec<[f32; 2]> = self.tracker.corners.iter().map(|p| [p.x, p.y]).collect();
             let ids: Vec<i32> = self.tracker.ids.iter().collect();
@@ -617,9 +640,22 @@ impl Engine {
             None
         };
         self.image_speed = image_speed;
-        self.measure_corner_sharpness(f.luma(), f.y_stride(), (w as usize, hgt as usize));
-        let correction = self.fusion.correction(&clock);
-        let expected = self.fusion.expected_rotation(&clock);
+        if self.allows(Row::CornerSharpness) {
+            self.measure_corner_sharpness(f.luma(), f.y_stride(), (w as usize, hgt as usize));
+            self.mark(Row::CornerSharpness);
+        } else {
+            self.sharp_corners.clear();
+            self.sharp_ids.clear();
+            self.corner_sigma.clear();
+        }
+        // the calibration measures raw corners: its K must not depend on a
+        // gyro fitted through the K it replaces
+        let (correction, expected) = if self.allows(Row::MotionCorrection) {
+            self.mark(Row::MotionCorrection);
+            (self.fusion.correction(&clock), self.fusion.expected_rotation(&clock))
+        } else {
+            (None, None)
+        };
         let pose_res = self.tracker.solve_pose(&k, self.surface.surface(), expected.as_ref(), correction.as_ref())?;
         let t_board = t0.elapsed();
 
@@ -663,15 +699,21 @@ impl Engine {
         // the gyro calibrates against the poses of partial views at scanning
         // distance, a dozen corners each: the view gate's corner count, not the scan's
         let motion_ok = quality.as_ref().is_some_and(|q| self.cfg.view_gate.check_gyro_pose(q, gate.max_reproj_px).is_ok());
-        self.fusion.observe(&clock, pose_res.as_ref().filter(|_| motion_ok).map(|p| &p.pose));
+        if self.allows(Row::GyroFit) {
+            self.fusion.observe(&clock, pose_res.as_ref().filter(|_| motion_ok).map(|p| &p.pose));
+            self.mark(Row::GyroFit);
+        }
 
         // ── the board's shape: steady frames through a calibrated camera ──
         let t_s = ts_ns as f64 * 1e-9;
         // not the scan verdict: its RMS is computed with the shape in use, so
         // a board laid down with another shape would starve its own re-measurement
         let view_ok = quality.as_ref().is_some_and(|q| self.cfg.view_gate.check(q, image_speed).is_ok());
-        if let Some(p) = pose_res.as_ref().filter(|_| self.k_ok() && view_ok) {
-            self.surface.offer(t_s, || p.surface_view());
+        if self.k_ok() && self.allows(Row::ShapeViews) {
+            self.mark(Row::ShapeViews);
+            if let Some(p) = pose_res.as_ref().filter(|_| view_ok) {
+                self.surface.offer(t_s, || p.surface_view());
+            }
         }
         if let Some(settled) = self.surface.step(&self.dir, t_s, &k) {
             self.surface_settled(settled);
@@ -681,7 +723,8 @@ impl Engine {
         // (still, by the calibration's own stricter limit: blur and the
         // rolling shutter's shear would go into K)
         self.calib_step = None;
-        if self.calib.collecting() {
+        if self.calib.collecting() && self.allows(Row::CalibCollector) {
+            self.mark(Row::CalibCollector);
             let frame = CalibFrame {
                 ts_ns,
                 wh: (w, hgt),
@@ -690,6 +733,7 @@ impl Engine {
                 sharp_ids: &self.sharp_ids,
                 measured_corners: self.corner_sigma.iter().filter(|s| s.is_some()).count(),
                 image_speed,
+                lens_moving: self.lens_moving,
             };
             let step = self.calib.step(&frame);
             self.calib_step = Some(step);
@@ -717,6 +761,7 @@ impl Engine {
         let mut roi_frac = f64::NAN;
         let mut board_stripe: Option<BoardStripe> = None;
         if self.laser_detecting() {
+            self.mark(Row::LaserDetector);
             if self.full_roi.spans.len() != f.height() || self.full_roi.spans.first().map(|s| s.1) != Some(w) {
                 self.full_roi = Roi::full(f.width(), f.height());
             }
@@ -745,7 +790,11 @@ impl Engine {
         // a line counts only while the phone is held still: blur and the
         // rolling shutter's shear go into a moving frame's pose, and lines
         // from a sweep share one error the jackknife cannot see
-        if self.plane_active
+        let collect_lines = self.plane_active && self.allows(Row::PlaneCollector);
+        if collect_lines {
+            self.mark(Row::PlaneCollector);
+        }
+        if collect_lines
             && plane_pose_ok
             && self.cfg.view_gate.check_still(image_speed).is_ok()
             && let Some(s) = &board_stripe
@@ -771,12 +820,15 @@ impl Engine {
         self.pts_in.clear();
         self.pts_out.clear();
         let plane = self.usable_plane();
-        let classified = !self.plane_active && plane.is_some() && pose.is_some() && found;
+        let classified = !self.plane_active && plane.is_some() && pose.is_some() && found && self.allows(Row::LaserClassify);
+        if classified {
+            self.mark(Row::LaserClassify);
+        }
         if let (true, Some((n, d)), Some(p)) = (classified, plane, pose) {
             let mut inside = vec![false; self.laser_px.len()];
             let (mut pushed, mut full) = (false, false);
             // a frame that fails the gate is classified and shown, never kept
-            let keep = self.scan_on && scan_verdict == Some(Ok(()));
+            let keep = self.scan_on && scan_verdict == Some(Ok(())) && self.allows(Row::CloudAccumulate);
             let (cloud, px, scan_on, surface) = (&mut self.cloud, &self.laser_px, keep, self.surface.surface());
             let beside = colour_offset(px, f.width());
             stripe::to_laser_plane(px, &k, n, d, |i, x| {
@@ -796,6 +848,9 @@ impl Engine {
                 }
             });
             self.cloud_unsaved |= pushed;
+            if pushed {
+                self.mark(Row::CloudAccumulate);
+            }
             if full {
                 // stop rather than drop points unnoticed; the UI sees SCAN_ON fall
                 self.scan_on = false;
@@ -815,6 +870,7 @@ impl Engine {
             // ── is the saved plane still where the laser is? ──
             if self.scan_on
                 && scan_verdict == Some(Ok(()))
+                && self.allows(Row::PlaneCheck)
                 && let Some(s) = &board_stripe
             {
                 // only the stripe the board shows its corners around: an
@@ -823,10 +879,13 @@ impl Engine {
                 let on_board = stripe::near_corners(&s.footprint_px, &corners);
                 let pts: Vec<V3> = s.footprint_cam_pts.iter().zip(&on_board).filter(|&(_, &b)| b).map(|(&p, _)| p).collect();
                 self.plane_check.observe(&pts, (n, d));
+                self.ran |= Row::PlaneCheck.bit();
                 self.stop_if_laser_moved();
             }
         }
-        self.checkpoint_if_due();
+        if self.allows(Row::Checkpoint) {
+            self.checkpoint_if_due();
+        }
         if self.cloud.is_empty() {
             self.preview.clear();
         } else if self.preview.is_empty() || self.frame_no.is_multiple_of(10) {
@@ -839,7 +898,9 @@ impl Engine {
             (true, Some(Err(r))) => ScanOutcome::Rejected(r),
             (true, Some(Ok(()))) => ScanOutcome::Kept,
         };
-        self.record_frame(f, &clock, pose_res.as_ref(), scan);
+        if self.allows(Row::Recording) {
+            self.record_frame(f, &clock, pose_res.as_ref(), scan);
+        }
 
         // ── photo keyframes: this frame's pose for the stills, then the trigger ──
         self.track.set_latest_stripe(if found { self.laser_px.len() } else { 0 }, self.pts_in.len());
@@ -850,13 +911,20 @@ impl Engine {
             // too old, or from before a camera clock restart
             self.stripe_seen.pop_front();
         }
-        self.photos_step();
+        if self.allows(Row::PhotoSession) {
+            self.photos_step();
+            if self.photos.is_some() {
+                self.mark(Row::PhotoSession);
+            }
+        }
 
         // ── result: header + overlay layers ──
         self.out.begin();
         self.fill_header(&k, n_corners, pose_res.as_ref(), focus_pct, board_stripe.as_ref(), found, roi_frac);
         self.emit_layers(&k, pose, &vol, classified, board_stripe.as_ref());
         let o = &mut self.out;
+        o.set(h::STEP, f64::from(self.step.code()));
+        o.set(h::RAN, f64::from(self.ran));
         o.set(h::T_TOTAL_MS, t0.elapsed().as_secs_f64() * 1e3);
         o.set(h::T_BOARD_MS, t_board.as_secs_f64() * 1e3);
         o.set(h::T_LASER_MS, t_laser.as_secs_f64() * 1e3);
@@ -916,6 +984,7 @@ impl Engine {
     /// One collecting frame into the calibration's record; a failed write ends it.
     fn record_calib_frame(&mut self, ts_ns: i64, wh: (u32, u32), (gray, stride): (&[u8], usize), pose: Option<&Pose>, verdict: &str) {
         let Some(rec) = self.calib_rec.as_mut() else { return };
+        self.ran |= Row::CalibRecording.bit();
         let corners = self.tracker.corners.iter().zip(&self.tracker.ids).zip(&self.corner_sigma);
         let line = |image| FrameLine {
             ts_ns,
@@ -1011,6 +1080,8 @@ impl Engine {
                 self.next_calibration += 1;
                 self.k_base = k;
                 self.camera_model_changed("camera re-calibrated");
+                // this session's, whether or not the file below can be written
+                self.events |= ev::CALIBRATION_ADOPTED | ev::CALIBRATION_SOLVED;
                 self.record_calib_outcome(serde_json::json!({
                     "solved": true, "saved": saved.is_ok(), "fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy,
                     "dist": k.dist, "rms": rms, "sigma": sigma, "dropped": dropped,
@@ -1025,7 +1096,7 @@ impl Engine {
                         let outliers = if dropped > 0 { format!(", {dropped} poor views dropped") } else { String::new() };
                         format!("saved | fx {:.0} ±{:.1} cx {:.0} ±{:.1} rms {rms:.2}px{outliers}{record}", k.fx, sigma[0], k.cx, sigma[2])
                     }
-                    Err(e) => format!("solved (rms {rms:.2}px) but NOT saved: {e}{record}"),
+                    Err(e) => format!("solved (rms {rms:.2}px) and in use, but not kept for later: {e}{record}"),
                 };
                 self.events |= ev::MESSAGES;
                 // the shape the calibration measured is a first (or another)
@@ -1050,6 +1121,11 @@ impl Engine {
                     format!("not saved yet: {reason} — {} more targets", self.calib.guide().open())
                 };
                 self.events |= ev::MESSAGES;
+                // a set left while it solved waits, paused, for the user to
+                // come back to the step (T-3-leave-solving)
+                if !matches!(self.step, FlowStep::Calibrate | FlowStep::Expert) {
+                    self.calib.pause();
+                }
             }
             None => {}
         }
@@ -1302,55 +1378,73 @@ impl Engine {
     }
 
     fn emit_layers(&mut self, k: &Intrinsics, pose: Option<Pose>, vol: &Volume, classified: bool, stripe: Option<&BoardStripe>) {
+        // the guided steps draw what the matrix says; the draw settings are
+        // expert mode's
         let draw = self.cfg.draw;
+        let expert = self.step == FlowStep::Expert;
+        let col = self.column();
+        let show = |row: Row, setting: bool| col.allows(row) && (setting || !expert);
         let b = self.cfg.board;
-        if draw.corners {
+        let mut drawn = 0;
+        if show(Row::OverlayCorners, draw.corners) {
             self.pts.clear();
             self.pts.extend(self.tracker.corners.iter().map(|p| [p.x, p.y]));
             self.out.points(layer::CORNERS, &self.pts);
+            drawn |= Row::OverlayCorners.bit();
         }
         guidance_layers(&mut self.out, &self.calib, &self.cfg.board);
         if let Some(p) = pose {
             let (nx, ny, sq) = (b.squares_x as usize, b.squares_y as usize, b.square_mm as f64);
-            if draw.grid {
+            if show(Row::OverlayGrid, draw.grid) {
                 self.segs.clear();
                 overlay::board_grid(k, &p, nx, ny, sq, &mut self.segs);
                 self.out.segments(layer::GRID, &self.segs);
+                drawn |= Row::OverlayGrid.bit();
             }
-            self.segs.clear();
-            overlay::board_outline(k, &p, nx, ny, sq, &mut self.segs);
-            self.out.segments(layer::OUTLINE, &self.segs);
-            if draw.axes {
+            if show(Row::OverlayOutline, true) {
+                self.segs.clear();
+                overlay::board_outline(k, &p, nx, ny, sq, &mut self.segs);
+                self.out.segments(layer::OUTLINE, &self.segs);
+                drawn |= Row::OverlayOutline.bit();
+            }
+            if show(Row::OverlayAxes, draw.axes) {
                 let len = 0.5 * b.width_mm().min(b.height_mm());
                 for (kind, seg) in [layer::AXIS_X, layer::AXIS_Y, layer::AXIS_Z].into_iter().zip(overlay::axes(k, &p, len)) {
                     if let Some(s) = seg {
                         self.out.segments(kind, &[s]);
                     }
                 }
+                drawn |= Row::OverlayAxes.bit();
             }
-            if draw.volume {
+            if show(Row::OverlayVolume, draw.volume) {
                 self.segs.clear();
                 overlay::volume_edges(k, &p, vol, 4, &mut self.segs);
                 self.out.segments(layer::VOLUME, &self.segs);
+                drawn |= Row::OverlayVolume.bit();
             }
-            if draw.cloud && !self.preview.is_empty() {
+            if show(Row::OverlayCloud, draw.cloud) && !self.preview.is_empty() {
                 self.pts.clear();
                 overlay::project_points(k, &p, &self.preview, &mut self.pts);
                 self.out.points(layer::CLOUD, &self.pts);
+                drawn |= Row::OverlayCloud.bit();
             }
         }
-        let surface = self.surface.surface();
-        if classified {
-            self.out.points(layer::LASER_OUT, &self.pts_out);
-            self.out.points(layer::LASER_IN, &self.pts_in);
-        } else {
-            self.out.points(layer::LASER_RAW, &self.laser_px);
-            if let (Some(s), Some(p)) = (stripe, pose)
-                && let Some(seg) = overlay::segment(k, &p, surface.point(s.fit_a[0], s.fit_a[1]), surface.point(s.fit_b[0], s.fit_b[1]))
-            {
-                self.out.segments(layer::LASER_FIT, &[seg]);
+        if show(Row::OverlayLaser, true) {
+            let surface = self.surface.surface();
+            if classified {
+                self.out.points(layer::LASER_OUT, &self.pts_out);
+                self.out.points(layer::LASER_IN, &self.pts_in);
+            } else {
+                self.out.points(layer::LASER_RAW, &self.laser_px);
+                if let (Some(s), Some(p)) = (stripe, pose)
+                    && let Some(seg) = overlay::segment(k, &p, surface.point(s.fit_a[0], s.fit_a[1]), surface.point(s.fit_b[0], s.fit_b[1]))
+                {
+                    self.out.segments(layer::LASER_FIT, &[seg]);
+                }
             }
+            drawn |= Row::OverlayLaser.bit();
         }
+        self.ran |= drawn;
     }
 
     /// The scan's cloud, for tests that need points without rendering an
@@ -1390,6 +1484,22 @@ impl Engine {
                     format!("view not taken: fewer than {} sharp corners", self.calib.min_corners())
                 }
             }
+            cmd::LENS => {
+                self.lens_moving = arg == "moving";
+                format!("lens {arg}")
+            }
+            cmd::STEP => match FlowStep::parse(arg) {
+                Some(step) => {
+                    self.step = step;
+                    // leaving the step pauses its collection; a solve
+                    // running finishes (T-3-pause, T-3-leave-solving)
+                    if !matches!(step, FlowStep::Calibrate | FlowStep::Expert) {
+                        self.calib.pause();
+                    }
+                    format!("step {arg}")
+                }
+                None => format!("unknown step {arg:?}"),
+            },
             cmd::CALIB_SKIP => {
                 self.calib.skip();
                 self.calib_progress()
@@ -1668,6 +1778,7 @@ impl Engine {
         }
         let t0 = Instant::now();
         let res = self.write_session_laser();
+        self.mark(Row::Checkpoint);
         let took = t0.elapsed();
         self.checkpoint_due = Instant::now() + CHECKPOINT_INTERVAL.max(took * CHECKPOINT_DUTY);
         match res {
@@ -1871,11 +1982,34 @@ impl Engine {
         }
     }
 
-    /// Whether the laser detector runs: not while the camera calibration
-    /// collects or solves. The laser is off then, and what the detector
-    /// would find on the board's print is no stripe.
+    /// Whether the laser detector runs: in the steps the laser is used in,
+    /// and never while the camera calibration collects or solves (the laser
+    /// is off then, and what the detector finds on the print is no stripe).
     fn laser_detecting(&self) -> bool {
-        self.cfg.laser.enabled && !self.calib.collecting() && !self.calib.solving()
+        self.allows(Row::LaserDetector) && (self.step != FlowStep::Expert || self.cfg.laser.enabled)
+    }
+
+    /// The matrix column the engine is in: the step on screen and its
+    /// sub-state.
+    fn column(&self) -> Column {
+        let flags = Flags {
+            calib_collecting: self.calib.collecting(),
+            calib_solving: self.calib.solving(),
+            plane_active: self.plane_active,
+            scan_on: self.scan_on,
+            session_open: self.photos.is_some(),
+        };
+        Column::of(self.step, flags)
+    }
+
+    /// Whether `row` may run or draw now (docs/workflow.md, section 9).
+    fn allows(&self, row: Row) -> bool {
+        self.column().allows(row)
+    }
+
+    /// Report that `row` ran this frame (`h::RAN`).
+    fn mark(&mut self, row: Row) {
+        self.ran |= row.bit();
     }
 
     /// Whether a laser stripe was in view near `ts_ns`. Unknown — the

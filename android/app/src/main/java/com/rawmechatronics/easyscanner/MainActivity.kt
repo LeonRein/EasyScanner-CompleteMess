@@ -375,22 +375,22 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             }
         }
         if (r.events() and Ev.CALIBRATION_ADOPTED != 0) {
-            // as for a solve: the shape so far was seen through the old calibration
+            // a solve or an adopted file: the shape so far was seen through the old calibration
             main.post { session.newCalibration() }
         }
-        val saved = r.events() and (Ev.INTRINSICS_SAVED or Ev.PLANE_SAVED)
+        // a solve counts for this session whether or not its file could be
+        // written (workflow 4.3, Exit 1): the file is only a later start value
+        val solved = r.events() and Ev.CALIBRATION_SOLVED != 0
+        val saved = (r.events() and Ev.PLANE_SAVED) or (if (solved) Ev.INTRINSICS_SAVED else 0)
         if (saved != 0) {
-            val rms = r[if (saved and Ev.INTRINSICS_SAVED != 0) H.CALIB_RMS else H.PLANE_RMS]
+            val rms = r[if (solved) H.CALIB_RMS else H.PLANE_RMS]
+            val kept = r.events() and Ev.INTRINSICS_SAVED != 0
             main.post {
-                // the shape so far was seen through the old calibration: the core measures it again
-                if (saved and Ev.INTRINSICS_SAVED != 0) session.newCalibration()
                 // a calibration step is complete: say so, as the guided flow moves on to the next step
-                showNote(savedNote(saved, rms))
+                showNote(if (solved && !kept) getString(R.string.note_camera_not_kept) else savedNote(saved, rms))
                 // only the step that ran it moves on: a solve that lands while
                 // the user looks at another step leaves them there
-                if (wizard.step == Step.CALIBRATE && saved and Ev.INTRINSICS_SAVED != 0 ||
-                    wizard.step == Step.LASER && saved and Ev.PLANE_SAVED != 0
-                ) {
+                if (wizard.step == Step.CALIBRATE && solved || wizard.step == Step.LASER && saved and Ev.PLANE_SAVED != 0) {
                     wizard.completed(currentReadiness())
                 }
             }
@@ -647,6 +647,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun renderPanel() {
         if (expert) {
             stepBack.isEnabled = false
+            syncCoreStep(processor.results.latest(), null)
             panel.render(expertPanel())
         } else {
             renderWizard()
@@ -799,12 +800,24 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             .show()
     }
 
+    /**
+     * Tell the core which step is on screen: what runs and what is drawn
+     * follows it (docs/workflow.md, step × component matrix). Sent again
+     * whenever a frame shows the core on another step.
+     */
+    private fun syncCoreStep(r: FrameResult?, step: Step?) {
+        val code = step?.let { it.ordinal + 1 } ?: 0
+        if (r != null && r[H.STEP].toInt() == code) return
+        processor.command(Cmd.STEP, step?.name?.lowercase() ?: "expert")
+    }
+
     /** The guided panel for the step the wizard is on. */
     private fun renderWizard() {
         if (expert) return
         val r = processor.results.latest()
         val rd = readinessFrom(r)
         val step = wizard.update(rd)
+        syncCoreStep(r, step)
         stepBack.isEnabled = step != Step.BOARD && step != Step.DONE
         if (modeFor(step) != mode) {
             // setMode renders the panel itself, from a newer frame than r

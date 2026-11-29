@@ -151,12 +151,14 @@
     <string name="calib_blurred_first">The board is blurred: move closer or farther until it is sharp, as when you locked the focus.</string>
     <string name="calib_blurred">The board is blurred here: keep the distance of the first pose.</string>
     <string name="calib_hold_still">Hold the phone still.</string>
+    <string name="calib_lens_settling">Focus is settling. Hold on a moment.</string>
     <string name="calib_more_poses">%1$s A few more poses follow.</string>
     <string name="calib_start_over">Start over to try again.</string>
     <string name="act_skip_pose">Skip this pose</string>
     <string name="camera_solving">Computing the calibration…</string>
     <string name="camera_saved">Calibration saved</string>
     <string name="note_camera_saved">Camera calibrated and saved.</string>
+    <string name="note_camera_not_kept">Camera calibrated for this session, but it could not be stored for later.</string>
     <string name="note_camera_saved_rms">Camera calibrated and saved (error %1$.2f px; below 0.5 is good).</string>
     <string name="note_laser_saved">Laser plane calibrated and saved.</string>
     <string name="note_laser_saved_rms">Laser plane calibrated and saved (error %1$.2f mm).</string>
@@ -166,6 +168,7 @@
     <string name="camera_rejected_rms">Not saved: the views do not agree. Blurred views, or the board in Settings is not the printed one.</string>
     <string name="camera_rejected_implausible">Not saved: the result is not a plausible camera.</string>
     <string name="camera_rejected_focal">Not saved yet: the poses were too alike.</string>
+    <string name="camera_rejected_size">The camera changed its picture size; the poses start again.</string>
     <string name="camera_rejected_shape">Not saved yet: the board\'s shape is not measured well enough in one area.</string>
     <string name="camera_rejected_failed">Not saved: the calculation failed.</string>
 

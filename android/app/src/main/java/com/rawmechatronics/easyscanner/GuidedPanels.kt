@@ -219,7 +219,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 help = help,
                 progress = c?.let { calib.progress(it) },
                 status = c?.let { calib.status(it) } ?: status,
-                notice = c?.let { calib.notice(it) }
+                notice = c?.let { calib.notice(it, lensMoving = s.lens.locked && !s.lens.settled) }
                     ?: s.calibStopped?.let { Notice(it, Notice.Level.WARNING) },
                 topic = c?.targetIndex,
                 primary = c?.let { calib.primary(it, actions::calibration) }

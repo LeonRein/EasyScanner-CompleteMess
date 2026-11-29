@@ -150,7 +150,11 @@ pub mod h {
     /// Why the targets added since were needed: the rejection code of the
     /// last solve (`calib::Rejection::code`), 0 when none was rejected.
     pub const CALIB_RETRY_REASON: usize = 92;
-    pub const LEN: usize = 93;
+    /// The guided step the engine runs for (`workflow::Step` code; 0 expert).
+    pub const STEP: usize = 93;
+    /// The matrix rows that ran (or drew) this frame: `workflow::Row::bit`s.
+    pub const RAN: usize = 94;
+    pub const LEN: usize = 95;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -160,11 +164,14 @@ pub mod ev {
     pub const PLANE_SAVED: u32 = 4;
     /// take a photo keyframe now (the app requests a still)
     pub const PHOTO_DUE: u32 = 8;
-    /// a saved calibration became this session's (`cmd::ADOPT_SAVED`):
-    /// like `INTRINSICS_SAVED`, what was measured through the old one is redone
+    /// a calibration became this session's, solved or a saved one taken
+    /// (`cmd::ADOPT_SAVED`): what was measured through the old one is redone.
+    /// It does not depend on the file write (`INTRINSICS_SAVED`)
     pub const CALIBRATION_ADOPTED: u32 = 16;
     /// a calibration view was taken (the app confirms it with a haptic)
     pub const CALIB_CAPTURED: u32 = 32;
+    /// the camera calibration's solve was accepted (with `CALIBRATION_ADOPTED`)
+    pub const CALIBRATION_SOLVED: u32 = 64;
 }
 
 /// Values of `h::CALIB_PHASE`.

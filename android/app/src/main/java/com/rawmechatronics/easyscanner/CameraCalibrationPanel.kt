@@ -71,13 +71,18 @@ class CameraCalibrationPanel(private val ctx: Context) {
         ).joinToString("   ") { (ok, label) -> ctx.getString(if (ok) R.string.calib_check_ok else R.string.calib_check_todo, ctx.getString(label)) }
     }
 
-    /** The one thing that keeps the view from being taken, if any; [PanelView] holds it steady. */
-    fun notice(s: CalibrationStatus): Notice? = when {
+    /**
+     * The one thing that keeps the view from being taken, if any; [PanelView] holds it steady.
+     * [lensMoving]: the lens does not report stationary at its lock, so no view is taken.
+     */
+    fun notice(s: CalibrationStatus, lensMoving: Boolean = false): Notice? = when {
         !s.collecting -> null
         s.phase == CalibPhase.NO_BOARD -> Notice(ctx.getString(R.string.calib_no_board), Notice.Level.WARNING)
+        lensMoving -> Notice(ctx.getString(R.string.calib_lens_settling), Notice.Level.INFO)
         s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.SHARP) ->
             Notice(ctx.getString(if (s.firstTarget) R.string.calib_blurred_first else R.string.calib_blurred), Notice.Level.WARNING)
         s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.STILL) -> Notice(ctx.getString(R.string.calib_hold_still), Notice.Level.INFO)
+        s.retryReason == Calib.REJECT_SIZE_CHANGED -> Notice(rejectionText(s.retryReason), Notice.Level.INFO)
         s.retryReason != 0 -> Notice(ctx.getString(R.string.calib_more_poses, rejectionText(s.retryReason)), Notice.Level.INFO)
         else -> null
     }
@@ -113,6 +118,7 @@ class CameraCalibrationPanel(private val ctx: Context) {
             Calib.REJECT_IMPLAUSIBLE -> R.string.camera_rejected_implausible
             Calib.REJECT_FOCAL_UNCERTAIN -> R.string.camera_rejected_focal
             Calib.REJECT_SHAPE_UNCERTAIN -> R.string.camera_rejected_shape
+            Calib.REJECT_SIZE_CHANGED -> R.string.camera_rejected_size
             else -> R.string.camera_rejected_failed
         }
     )

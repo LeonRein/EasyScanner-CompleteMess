@@ -73,6 +73,9 @@ pub enum Rejection {
     /// worst height sigma (mm), where on the board it is (mm), and the
     /// poses that would help most.
     ShapeUncertain { rms: f64, sigma_mm: f64, at_mm: [f64; 2], next: Vec<Target> },
+    /// The camera delivered another frame size while views were held (it
+    /// refused the locked size after a resume): the views were dropped.
+    SizeChanged,
 }
 
 impl Rejection {
@@ -85,6 +88,7 @@ impl Rejection {
             Rejection::FocalUncertain { .. } => 4,
             Rejection::SolverFailed(_) => 5,
             Rejection::ShapeUncertain { .. } => 6,
+            Rejection::SizeChanged => 7,
         }
     }
 
@@ -95,7 +99,7 @@ impl Rejection {
             | Rejection::Implausible { rms, .. }
             | Rejection::FocalUncertain { rms, .. }
             | Rejection::ShapeUncertain { rms, .. } => Some(*rms),
-            Rejection::TooFewViews { .. } | Rejection::SolverFailed(_) => None,
+            Rejection::TooFewViews { .. } | Rejection::SolverFailed(_) | Rejection::SizeChanged => None,
         }
     }
 }
@@ -110,6 +114,7 @@ impl std::fmt::Display for Rejection {
             }
             Rejection::FocalUncertain { sigma, f: focal, .. } => write!(f, "focal length uncertain (±{sigma:.1} px of {focal:.0})"),
             Rejection::SolverFailed(e) => write!(f, "solver failed: {e}"),
+            Rejection::SizeChanged => write!(f, "the camera changed its picture size — the poses start again"),
             Rejection::ShapeUncertain { sigma_mm, at_mm, .. } => {
                 write!(f, "board shape uncertain (±{sigma_mm:.2} mm at {:.0}, {:.0} mm)", at_mm[0], at_mm[1])
             }

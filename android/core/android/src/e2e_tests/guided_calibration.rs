@@ -60,6 +60,8 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
         A2.squares_x, A2.squares_y, A2.square_mm, A2.marker_mm, A2.dict, sessions
     );
     configure(&mut e, guess, &extra);
+    // the guided flow: the app runs the core for the Calibrate step
+    e.command(cmd::STEP, "calibrate");
     e.command(cmd::CALIB_START, "");
 
     // the person starts over the middle of the board, roughly square-on

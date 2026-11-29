@@ -79,6 +79,8 @@ pub struct Frame<'a> {
     /// [`ImageMotion::REF_WIDTH`](scan_algo::image_motion::ImageMotion::REF_WIDTH));
     /// `None` until two frames saw the board.
     pub image_speed: Option<f64>,
+    /// The lens does not report stationary at its lock: no view is taken.
+    pub lens_moving: bool,
 }
 
 /// The fastest image motion (px/s at the reference width) a view is taken
@@ -238,9 +240,11 @@ impl LiveCalibrator {
             return Step::Idle;
         }
         if self.wh.is_some_and(|wh| wh != f.wh) {
-            // views of one solve share one resolution; the engine keeps the
-            // size while views are held, so this is a camera reopened anew
+            // views of one solve share one resolution; the app keeps the
+            // size while views are held, so the camera refused it after a
+            // resume: start over, and say why
             self.clear_views();
+            self.rejection = Some(Rejection::SizeChanged);
         }
         let sharp_count = f.sharp_corners.len();
         // the first view sets the distance of all others: when it looks
@@ -249,7 +253,7 @@ impl LiveCalibrator {
         let first_square_on = self.guide.range_mm().is_none() && self.guide.current().is_some_and(|t| t.tilt.is_square_on());
         let sharp = sharp_count >= self.min_corners && (!first_square_on || 5 * sharp_count >= 4 * f.measured_corners);
         let speed = f.image_speed.filter(|v| v.is_finite());
-        let still = speed.is_some_and(|v| v <= MAX_IMAGE_SPEED_PX_S);
+        let still = speed.is_some_and(|v| v <= MAX_IMAGE_SPEED_PX_S) && !f.lens_moving;
         let obs = f.pose.map(|(pose, k)| Observation { pose, k, still, sharp });
         let phase = self.guide.step(f.ts_ns, obs);
         match phase {

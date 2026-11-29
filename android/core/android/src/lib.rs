@@ -11,6 +11,7 @@ mod engine;
 mod frame_out;
 mod session_calib;
 mod surface;
+mod workflow;
 
 #[cfg(test)]
 mod e2e_tests;

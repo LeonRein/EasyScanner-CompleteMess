@@ -30,6 +30,7 @@ fn walk(c: &mut LiveCalibrator, t: &mut i64, sharp: usize, of: usize) -> usize {
             sharp_ids: &si,
             measured_corners: of,
             image_speed: Some(0.0),
+            lens_moving: false,
         };
         match c.step(&f) {
             Step::Guided(Phase::Capture) => taken += 1,
@@ -54,6 +55,7 @@ fn views_are_taken_only_at_the_targets_and_while_collecting() {
         sharp_ids: &si,
         measured_corners: 20,
         image_speed: Some(0.0),
+        lens_moving: false,
     };
     assert_eq!(c.step(&f), Step::Idle);
     assert_eq!(c.start(), Some(Start::Fresh));
@@ -84,6 +86,7 @@ fn the_first_view_waits_for_a_mostly_sharp_board() {
             sharp_ids: &si,
             measured_corners: 30,
             image_speed: Some(0.0),
+            lens_moving: false,
         };
         assert!(matches!(c.step(&f), Step::Guided(Phase::Holding { sharp: false, .. })));
     }
@@ -164,6 +167,7 @@ fn a_resumed_calibration_holds_the_pose_anew() {
         sharp_ids: &si,
         measured_corners: 20,
         image_speed: Some(0.0),
+        lens_moving: false,
     };
     // most of the hold, then a pause
     let mut t = 0;
@@ -197,6 +201,7 @@ fn a_frame_without_the_board_keeps_the_guidance_on_screen() {
         sharp_ids: &si,
         measured_corners: 20,
         image_speed: Some(0.0),
+        lens_moving: false,
     };
     let before = c.step(&seen);
     let (no_corners, no_ids) = (Vector::new(), Vector::new());
@@ -208,6 +213,7 @@ fn a_frame_without_the_board_keeps_the_guidance_on_screen() {
         sharp_ids: &no_ids,
         measured_corners: 0,
         image_speed: None,
+        lens_moving: false,
     };
     // one dropped detection: the same guidance
     assert_eq!(c.step(&lost(66_000_000)), before);
