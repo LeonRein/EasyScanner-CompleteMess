@@ -771,7 +771,7 @@ mod tests {
         let mut m = SurfaceMonitor::new(W, H, 3);
         let shape = warped();
         m.stand_in(MeasuredSurface { surface: shape.clone(), rms_px: 0.6, flat_rms_px: 1.0, height_sigma_mm: 0.1, covered_mm: None });
-        let mut run = |m: &mut SurfaceMonitor, t0: f64, rng: &mut Rng| {
+        let run = |m: &mut SurfaceMonitor, t0: f64, rng: &mut Rng| {
             let mut verdicts = Vec::new();
             let mut t = t0;
             for i in 0..40 {

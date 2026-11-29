@@ -163,7 +163,16 @@ pub mod h {
     pub const PLACE_CHECK: usize = 95;
     /// Views that check has taken, of `placement_check::VIEWS`.
     pub const PLACE_VIEWS: usize = 96;
-    pub const LEN: usize = 97;
+    /// The largest board square (mm) that gives enough sharp corners at the
+    /// calibration's distance, while it stopped for too few
+    /// (`calib::Rejection::TooFewCorners`, `T-3-too-few-corners`); NaN
+    /// otherwise.
+    pub const CALIB_MAX_SQUARE_MM: usize = 97;
+    /// About how many more poses the last rejected solve still needs,
+    /// counting down as poses are taken (`n·(σ/goal)² − n`); NaN before a
+    /// rejected solve and once one is saved.
+    pub const CALIB_MORE_POSES: usize = 98;
+    pub const LEN: usize = 99;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -203,6 +212,10 @@ pub mod calib_fit {
     pub const STILL: u32 = 8;
     /// Enough of its corners are sharp.
     pub const SHARP: u32 = 16;
+    /// Enough corners are in view to judge their sharpness: without it a
+    /// missing [`SHARP`] means a board too coarse for the picture (or too
+    /// little of it in view), not a blurred one.
+    pub const CORNERS: u32 = 32;
 }
 
 /// The state of a target in the `layer::CALIB_PLAN` layer.

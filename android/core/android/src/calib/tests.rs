@@ -220,3 +220,98 @@ fn a_frame_without_the_board_keeps_the_guidance_on_screen() {
     // the board gone for a while: said so
     assert_eq!(c.step(&lost(300_000_000)), Step::Guided(Phase::NoBoard));
 }
+
+// spec: T-3-too-few-corners
+#[test]
+fn a_board_too_coarse_for_the_picture_stops_after_three_views_until_continued() {
+    let mut c = LiveCalibrator::new(a2());
+    c.start();
+    let mut t = 0;
+    let n = c.guide().targets().len();
+    // ten sharp corners of ten in view: sharp, but far too few
+    assert_eq!(walk(&mut c, &mut t, 10, 10), EARLY_CHECK_VIEWS);
+    assert_eq!(c.state(), CalibState::Paused, "the views are kept");
+    assert_eq!(c.count(), EARLY_CHECK_VIEWS);
+    let Some(Rejection::TooFewCorners { corners, max_square_mm, .. }) = c.rejection().cloned() else {
+        panic!("{:?}", c.rejection());
+    };
+    assert_eq!(corners, 10);
+    // 7 squares across 1280 px at the 200 mm the views were held at, f 920 px
+    let expected = 200.0 * 1280.0 / (7.0 * 920.0);
+    assert!((max_square_mm - expected).abs() < 0.05 * expected, "{max_square_mm:.1} mm");
+    assert!(!c.exhausted());
+    // *Continue anyway*: the rest of the pass, and the check does not return
+    assert_eq!(c.start(), Some(Start::Resumed));
+    assert_eq!(walk(&mut c, &mut t, 10, 10), n - EARLY_CHECK_VIEWS);
+    assert!(c.guide().finished());
+}
+
+#[test]
+fn enough_sharp_corners_pass_the_early_check() {
+    let mut c = LiveCalibrator::new(a2());
+    c.start();
+    let mut t = 0;
+    let n = c.guide().targets().len();
+    assert_eq!(walk(&mut c, &mut t, EARLY_MIN_CORNERS, EARLY_MIN_CORNERS), n);
+    assert_eq!(c.rejection(), None);
+}
+
+#[test]
+fn a_hold_with_too_few_corners_in_view_is_told_apart_from_a_blurred_one() {
+    let mut c = LiveCalibrator::new(a2());
+    c.start();
+    let pose = target_pose(c.guide().current().unwrap(), 200.0, 0.0);
+    let cam = k();
+    let frame = |c: &mut LiveCalibrator, sharp: usize, of: usize| {
+        let (sc, si) = corners(sharp);
+        let f = Frame {
+            ts_ns: 0,
+            wh: (1280, 960),
+            pose: Some((&pose, &cam)),
+            sharp_corners: &sc,
+            sharp_ids: &si,
+            measured_corners: of,
+            image_speed: Some(0.0),
+            lens_moving: false,
+        };
+        c.step(&f);
+        c.few_corners()
+    };
+    // six corners in view, all sharp: too few, not blurred
+    assert!(frame(&mut c, 6, 6));
+    // twenty in view, six sharp: blurred
+    assert!(!frame(&mut c, 6, 20));
+}
+
+/// Leon's second calibration: the frames the phone called blurred while
+/// holding mostly had fewer than 8 corners in view at all.
+#[test]
+fn recorded_blurred_holds_are_mostly_too_few_corners() {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/field-calib/2026-11-29-a2-45mm-17cm.json");
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+    let holds = v["blurred_holds"].as_array().unwrap();
+    let mut c = LiveCalibrator::new(a2());
+    c.start();
+    let pose = target_pose(c.guide().current().unwrap(), 200.0, 0.0);
+    let cam = k();
+    let few = holds
+        .iter()
+        .filter(|h| {
+            let (measured, sharp) = (h[0].as_u64().unwrap() as usize, h[1].as_u64().unwrap() as usize);
+            let (sc, si) = corners(sharp);
+            let f = Frame {
+                ts_ns: 0,
+                wh: (1280, 960),
+                pose: Some((&pose, &cam)),
+                sharp_corners: &sc,
+                sharp_ids: &si,
+                measured_corners: measured,
+                image_speed: Some(0.0),
+                lens_moving: false,
+            };
+            c.step(&f);
+            c.few_corners()
+        })
+        .count();
+    assert!(10 * few >= 9 * holds.len(), "{few} of {} told too few corners", holds.len());
+}

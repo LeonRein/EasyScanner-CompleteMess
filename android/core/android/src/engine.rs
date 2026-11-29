@@ -43,7 +43,7 @@ use scan_algo::volume::Volume;
 use serde::Deserialize;
 
 use crate::board::{BoardTracker, PoseResult, corner_bbox, distance};
-use crate::calib::{CalibState, Calibration, Frame as CalibFrame, LiveCalibrator, Outcome, Start, Step};
+use crate::calib::{CalibState, Calibration, Frame as CalibFrame, LiveCalibrator, Outcome, Rejection, Start, Step};
 use crate::frame_out::{FrameOut, calib_fit, calib_phase, calib_target, ev, h, laser_state, layer, photo_state, plane_advice, scan_stop};
 use crate::session_calib::{SessionCalibration, SessionPlane};
 use crate::size_benchmark::{Detectors, SizeBenchmark};
@@ -1441,6 +1441,12 @@ impl Engine {
         o.set(h::CALIB_REJECTION, if self.calib.exhausted() { rejection } else { 0.0 });
         o.set(h::CALIB_RETRY_REASON, rejection);
         o.set(h::CALIB_EXHAUSTED, self.calib.exhausted() as u8 as f64);
+        let max_square_mm = match self.calib.rejection() {
+            Some(Rejection::TooFewCorners { max_square_mm, .. }) => *max_square_mm,
+            _ => f64::NAN,
+        };
+        o.set(h::CALIB_MAX_SQUARE_MM, max_square_mm);
+        o.set(h::CALIB_MORE_POSES, self.calib.more_poses().map_or(f64::NAN, |n| n as f64));
         o.set(h::CALIB_SHARP_CORNERS, self.sharp_corners.len() as f64);
         guidance_header(o, &self.calib, self.calib_step);
         o.set(h::VIEW_SPEED, self.view_speed.unwrap_or(f64::NAN));
@@ -2347,11 +2353,12 @@ fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>)
         Phase::Holding { progress, still, sharp } => {
             let bits = calib_fit::AIM | calib_fit::RANGE | calib_fit::TILT;
             let bits = bits | if still { calib_fit::STILL } else { 0 } | if sharp { calib_fit::SHARP } else { 0 };
+            let bits = bits | if calib.few_corners() { 0 } else { calib_fit::CORNERS };
             (calib_phase::HOLDING, bits, progress, RangeHint::Fine)
         }
         // taken: everything fitted, and the screen keeps saying so for the moment it shows
         Phase::Capture => {
-            let bits = calib_fit::AIM | calib_fit::RANGE | calib_fit::TILT | calib_fit::STILL | calib_fit::SHARP;
+            let bits = calib_fit::AIM | calib_fit::RANGE | calib_fit::TILT | calib_fit::STILL | calib_fit::SHARP | calib_fit::CORNERS;
             (calib_phase::CAPTURED, bits, 1.0, RangeHint::Fine)
         }
     };
