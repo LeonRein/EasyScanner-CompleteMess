@@ -32,11 +32,11 @@ data class AppSettings(
     val roiTracking: Boolean,
     val draw: Draw,
     val photos: Photos,
-    /** Stream each scan session's raw observations into its `recording.jsonl`. */
+    /** Stream each scan session's raw observations into its `recording.jsonl` (debug build only, P12). */
     val recordSessions: Boolean,
     /** The four tool modes instead of the guided steps. */
     val expertMode: Boolean,
-    /** The core's numbers over the camera picture. */
+    /** The core's numbers over the camera picture (debug build only, P12). */
     val debugOverlay: Boolean,
     /** Where sessions are kept; with [recordSessions], camera calibrations are recorded there too. */
     val sessionsRoot: String? = null,
@@ -63,6 +63,10 @@ data class AppSettings(
         /** Take photo keyframes during every scan. */
         val withScan: Boolean,
     )
+
+    /** The exposure Settings give expert mode: manual when asked for, else the camera's auto exposure. */
+    val expertExposure: ExposurePlan
+        get() = if (manualExposure) ExposurePlan.Manual(exposureUs * 1000L, iso) else ExposurePlan.Auto
 
     /** The core's `Config` JSON (`core/algo/src/config.rs`). */
     fun nativeConfig(camera: CameraInfo?): String = JSONObject().apply {
@@ -177,9 +181,11 @@ data class AppSettings(
                     maxTurnDegS = dbl("photo_max_turn", 8.0),
                     withScan = p.getBoolean("photos_with_scan", true),
                 ),
-                recordSessions = p.getBoolean("record_sessions", true),
-                expertMode = p.getBoolean("expert_mode", false),
-                debugOverlay = p.getBoolean(KEY_DEBUG_OVERLAY, false),
+                // a development aid (docs/workflow.md, P12): off unless asked for
+                recordSessions = DevAids.available && p.getBoolean("record_sessions", false),
+                // expert mode is a development aid: the release build has none (P12)
+                expertMode = DevAids.available && p.getBoolean("expert_mode", false),
+                debugOverlay = DevAids.available && p.getBoolean(KEY_DEBUG_OVERLAY, false),
                 sessionsRoot = ctx.getExternalFilesDir(null)?.let { File(it, "sessions").absolutePath },
             )
         }

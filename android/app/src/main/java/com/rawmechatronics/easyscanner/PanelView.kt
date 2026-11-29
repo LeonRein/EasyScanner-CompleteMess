@@ -30,11 +30,11 @@ class PanelView(
 
     private val ctx = b.root.context
     private var content: PanelContent? = null
-    private val notice = StableLine<Notice>()
+    private val notice = StableLine<Notice>(outranks = { a, b -> a.rank > b.rank })
 
     init {
-        b.primaryAction.setOnClickListener { content?.primary?.takeIf { it.enabled }?.run?.invoke() }
-        b.secondaryAction.setOnClickListener { content?.secondary?.takeIf { it.enabled }?.run?.invoke() }
+        b.primaryAction.setOnClickListener { content?.primary?.let(::press) }
+        b.secondaryAction.setOnClickListener { content?.secondary?.let(::press) }
         b.overflowButton.setOnClickListener { showOverflow(it) }
         b.helpButton.setOnClickListener { content?.help?.let { showHelp(it) } }
     }
@@ -57,7 +57,9 @@ class PanelView(
         b.status.showText(c.status)
         b.detail.showText(c.detail)
         renderProgress(c.progress)
-        renderNotice(notice.update(c.notice, clock()))
+        val shown = notice.update(c.notice, clock())
+        renderNotice(shown)
+        DevAids.panel(c, shown)
 
         b.primaryAction.showIf(c.primary != null)
         c.primary?.let { b.primaryAction.bind(it) }
@@ -82,7 +84,7 @@ class PanelView(
         val (icon, color) = when (s.kind) {
             BoardStatus.Kind.FOUND -> R.drawable.ic_check_circle to ContextCompat.getColor(ctx, R.color.status_ok)
             BoardStatus.Kind.MISMATCH -> R.drawable.ic_warning to attrColor(com.google.android.material.R.attr.colorError)
-            BoardStatus.Kind.NONE -> R.drawable.ic_info to attrColor(com.google.android.material.R.attr.colorOnSurfaceVariant)
+            BoardStatus.Kind.BLURRED, BoardStatus.Kind.NONE -> R.drawable.ic_info to attrColor(com.google.android.material.R.attr.colorOnSurfaceVariant)
         }
         if (chip.tag != s.kind) {
             chip.tag = s.kind
@@ -147,7 +149,7 @@ class PanelView(
         actions.forEachIndexed { i, a -> menu.menu.add(0, i, i, a.label).isEnabled = a.enabled }
         menu.setOnMenuItemClickListener { item ->
             // the panel may have moved on while the menu was open
-            content?.overflow?.getOrNull(item.itemId)?.takeIf { it.enabled }?.run?.invoke()
+            content?.overflow?.getOrNull(item.itemId)?.let(::press)
             true
         }
         menu.show()
@@ -160,6 +162,12 @@ class PanelView(
             .setMessage(text)
             .setPositiveButton(android.R.string.ok, null)
             .show()
+    }
+
+    private fun press(a: PanelAction) {
+        if (!a.enabled) return
+        DevAids.tap(a.label)
+        a.run()
     }
 
     private fun MaterialButton.bind(a: PanelAction) {

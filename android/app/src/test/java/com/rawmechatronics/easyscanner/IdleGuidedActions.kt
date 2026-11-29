@@ -9,7 +9,7 @@ internal object IdleGuidedActions : GuidedActions {
     override fun chooseBoard() = Unit
     override fun lockFocus(diopters: Float) = Unit
     override fun keepFocusLock() = Unit
-    override fun unlockFocus(confirm: Boolean) = Unit
+    override fun unlockFocus() = Unit
     override fun calibration(cmd: Cmd) = Unit
     override fun togglePlane() = Unit
     override fun forcePlane() = Unit

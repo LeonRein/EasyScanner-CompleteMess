@@ -36,7 +36,6 @@ const UNTESTABLE: &[(&str, &str)] = &[];
 const JOURNEY: &str = "needs the app driven on its real screen with a simulated camera (the journey harness)";
 const EXPOSURE: &str = "needs the app's per-step exposure control";
 const SCAN_SIZE: &str = "needs the app's scan-size benchmark at Start";
-const POSE_CHECKS: &str = "needs one pose-check function that both the panel and the overlay read";
 const CORE_TODO: &str = "a core test is still to be written";
 
 /// Rules whose test waits for a harness or a part of the app that is not
@@ -78,7 +77,6 @@ const AWAITING_DEVIATIONS: &[(usize, &str)] = &[
     (16, JOURNEY),
     (17, JOURNEY),
     (18, SCAN_SIZE),
-    (28, POSE_CHECKS),
 ];
 
 /// Every rule id of `doc`: the `T-…`, `I-…`, `L-…` ids in backticks and

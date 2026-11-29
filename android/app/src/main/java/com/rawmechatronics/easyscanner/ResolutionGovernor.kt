@@ -67,7 +67,7 @@ class ResolutionGovernor(
         reset(maxOf(index, ceiling), nowNs)
     }
 
-    /** Restart measuring at [i] (e.g. after the camera was reconfigured). */
+    /** Restart measuring at [i] (e.g. after the camera was reconfigured, or the scan's size was chosen). */
     fun reset(i: Int, nowNs: Long) {
         index = i.coerceIn(0, sizes.lastIndex)
         window.clear()
@@ -139,5 +139,39 @@ class ResolutionGovernor(
         const val WINDOW_NS = 1_000_000_000L
         const val UP_COOLDOWN_NS = 4_000_000_000L
         const val MEMORY_NS = 60_000_000_000L
+    }
+}
+
+/** The scan's detectors timed at one size (the core's size benchmark, `cmd::BENCHMARK`). */
+data class SizeTiming(val size: FrameSize, val ms: Double)
+
+/**
+ * The frame size locked for the session (docs/workflow.md, section 9,
+ * `frame_size`): it is the scan's size, so it is the largest at which the
+ * board and laser detectors together reach [TARGET_FPS]. The core times
+ * them once, when Start is tapped in step 3, largest size first until one
+ * fits. Pure logic.
+ */
+object ScanSize {
+    const val TARGET_FPS = 20
+
+    private const val BUDGET_MS = 1000.0 / TARGET_FPS
+
+    /**
+     * The index in [sizes] (largest first) to lock, from [timings]: the
+     * largest size measured within the budget. When none was (the benchmark
+     * ran out of time first), the largest size not measured whose time,
+     * scaled by pixel count from the smallest one measured, fits; else the
+     * smallest size. Null without any timing.
+     */
+    fun pick(sizes: List<FrameSize>, timings: List<SizeTiming>): Int? {
+        val measured = timings.filter { it.size in sizes && it.ms.isFinite() }
+        if (measured.isEmpty() || sizes.isEmpty()) return null
+        measured.filter { it.ms <= BUDGET_MS }.minOfOrNull { sizes.indexOf(it.size) }?.let { return it }
+        val slowest = measured.maxBy { sizes.indexOf(it.size) }
+        val from = sizes.indexOf(slowest.size)
+        val area = { s: FrameSize -> s.width.toDouble() * s.height }
+        return (from + 1..sizes.lastIndex).firstOrNull { slowest.ms * area(sizes[it]) / area(slowest.size) <= BUDGET_MS }
+            ?: sizes.lastIndex
     }
 }

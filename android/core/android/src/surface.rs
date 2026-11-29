@@ -7,6 +7,7 @@ use std::thread::JoinHandle;
 use scan_algo::board_surface::{BoardSurface, SurfaceFit, SurfaceView};
 use scan_algo::config::{self, BoardSpec, SurfaceCfg};
 use scan_algo::geom::Intrinsics;
+use scan_algo::placement_check::{PlacementCheck, PlacementFrame, PlacementState};
 use scan_algo::surface_monitor::{MeasuredSurface, SurfaceMonitor, SurfaceState, Verdict};
 
 /// The plane z = 0, for a disabled shape model.
@@ -17,6 +18,7 @@ pub struct SurfaceTracker {
     board: BoardSpec,
     monitor: SurfaceMonitor,
     job: Option<JoinHandle<Option<SurfaceFit>>>,
+    placement: PlacementCheck,
 }
 
 impl SurfaceTracker {
@@ -28,7 +30,8 @@ impl SurfaceTracker {
         if let Some(saved) = config::load_surface(dir, &board) {
             monitor.stand_in(saved);
         }
-        SurfaceTracker { cfg, board, monitor, job: None }
+        let placement = PlacementCheck::new(board.width_mm(), board.height_mm());
+        SurfaceTracker { cfg, board, monitor, job: None, placement }
     }
 
     /// The settings changed: a new board or degree starts over (from the
@@ -139,8 +142,46 @@ impl SurfaceTracker {
         out
     }
 
+    /// Check the shape anew: the scan's `place` was entered
+    /// (docs/workflow.md, `T-5-placed`). Without a shape model there is
+    /// nothing to check.
+    pub fn start_placement_check(&mut self) {
+        if self.cfg.enabled {
+            self.placement.start();
+        } else {
+            self.placement.stop();
+        }
+    }
+
+    /// `place` was left.
+    pub fn stop_placement_check(&mut self) {
+        self.placement.stop();
+    }
+
+    /// Where the check after placing stands, and the views it has taken.
+    pub fn placement(&self) -> (PlacementState, usize) {
+        (self.placement.state(), self.placement.views_taken())
+    }
+
+    /// Feed a frame in `place` to the check; `k` is the frame's camera
+    /// model. Returns what came of a verdict; a new shape is saved for the
+    /// board in `dir`.
+    pub fn check_placement(&mut self, dir: &Path, frame: &PlacementFrame, k: &Intrinsics) -> Option<Settled> {
+        let verdict = self.placement.frame(frame, &mut self.monitor, k)?;
+        if verdict.changed_shape() {
+            // a fit in flight was of views of the board as it lay before
+            self.job = None;
+        }
+        Some(self.saved(dir, verdict))
+    }
+
     fn settle(&mut self, dir: &Path, result: Option<SurfaceFit>) -> Settled {
         let verdict = self.monitor.accept(result);
+        self.saved(dir, verdict)
+    }
+
+    /// `verdict`, with the shape saved when it changed.
+    fn saved(&self, dir: &Path, verdict: Verdict) -> Settled {
         let saved = match (verdict.changed_shape(), self.monitor.measured()) {
             (true, Some(m)) => config::save_surface(dir, &self.board, m),
             _ => Ok(()),

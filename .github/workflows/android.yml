@@ -58,7 +58,13 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A label other than `full-e2e` (e.g. `journey`) starts a run that does
+  # nothing: it gets a group of its own, so it cannot cancel the PR's
+  # running build.
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}${{
+    github.event.action == 'labeled' && github.event.label.name != 'full-e2e'
+    && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -137,7 +143,10 @@ jobs:
           key: host
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p scan-algo --all-targets -- -D warnings
-      - run: cargo test --locked -p scan-algo
+      # with the debug build's recording writer (docs/workflow.md, P12) and
+      # the field tape's reader (docs/field-tape.md)
+      - run: cargo clippy --locked -p scan-algo --all-targets --all-features -- -D warnings
+      - run: cargo test --locked -p scan-algo --all-features
 
   # Fast: the engine's unit tests and the spec checks, without rendered frames
   engine-host-tests:
@@ -162,9 +171,13 @@ jobs:
           # the opencv crate's build script does not watch OpenCV's headers:
           # its generated bindings must not outlive a version bump
           key: engine-host-opencv-4.12.0
+      # both builds of the core (docs/workflow.md, P12): release without the
+      # development aids, debug with them (and the field tape's tests)
       - run: cargo clippy --locked -p easyscanner-core --all-targets -- -D warnings
+      - run: cargo clippy --locked -p easyscanner-core --all-targets --features recording,field-tape -- -D warnings
       # the test profile is optimised already; --release would build it all twice
       - run: cargo test --locked -p easyscanner-core -- --skip 'e2e_tests::'
+      - run: cargo test --locked -p easyscanner-core --features recording,field-tape -- --skip 'e2e_tests::'
 
   # Changed area (engine) and Full: rendered frames through the whole engine
   engine-e2e-tests:
@@ -197,9 +210,10 @@ jobs:
           FULL: ${{ needs.tier.outputs.full }}
         run: |
           if [ "$FULL" = true ]; then
-            cargo test --locked -p easyscanner-core e2e_tests::
+            cargo test --locked -p easyscanner-core --features field-tape e2e_tests::
           else
-            cargo test --locked -p easyscanner-core e2e_tests:: -- \
+            # with the field tape: the replay of the field corpus
+            cargo test --locked -p easyscanner-core --features field-tape e2e_tests:: -- \
               --skip ::full:: --skip e2e_tests::workflow:: --skip e2e_tests::guided_calibration::
           fi
       # report-only: expected failures, red only when one passes (a fixed
@@ -284,10 +298,12 @@ jobs:
           path: ~/robolectric-runtime
           key: ${{ steps.robolectric.outputs.cache-primary-key }}
 
+      # the release build's Kotlin is compiled too (its Rust core is not built
+      # here): it must compile without the debug build's development aids
       - name: Build APK and run unit tests
         env:
           PANELS: ${{ needs.tier.outputs.panels }}
-        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest -PrenderedPanels="$PANELS"
+        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest compileReleaseKotlin -x copyRustLibsRelease -PrenderedPanels="$PANELS"
 
       - name: Check the Rust core is packaged
         run: |

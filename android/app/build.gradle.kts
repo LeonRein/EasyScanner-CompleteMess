@@ -13,6 +13,16 @@ val rustApi = 29
 
 val rustAbis = (findProperty("easyscanner.abis") as String? ?: "arm64-v8a")
     .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+/**
+ * The Rust core's cargo features per build type. The development aids
+ * (Record sessions: calibration.jsonl, recording.jsonl, frame dumps; the
+ * field tape, docs/field-tape.md) exist only in the debug build
+ * (docs/workflow.md, P12): the release core is built without them.
+ */
+val rustVariants = mapOf(
+    "debug" to listOf("recording", "expert", "field-tape"),
+    "release" to emptyList(),
+)
 val abiTriples = mapOf(
     "arm64-v8a" to "aarch64-linux-android",
     "x86_64" to "x86_64-linux-android",
@@ -136,7 +146,10 @@ android {
         }
     }
 
-    sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs"))
+    // each build type packages its own core: only debug has the development recordings
+    rustVariants.keys.forEach { variant ->
+        sourceSets[variant].jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs/$variant"))
+    }
 }
 
 /** The OpenCV AAR itself, for the headers and per-ABI .so the Rust core links to. */
@@ -184,11 +197,15 @@ fun hostTag(): String {
     }
 }
 
-val cargoTasks = rustAbis.map { abi ->
+/** Where cargo builds the core for one build type: features differ, so the outputs must not share a directory. */
+fun rustTargetDir(variant: String) = coreDir.resolve("target/app-$variant")
+
+fun cargoTask(variant: String, abi: String): TaskProvider<Exec> {
     val triple = abiTriples[abi] ?: error("no Rust target for ABI $abi")
-    tasks.register<Exec>("cargoBuild-$abi") {
+    val features = rustVariants.getValue(variant)
+    return tasks.register<Exec>("cargoBuild-$variant-$abi") {
         group = "rust"
-        description = "Build the Rust core for $abi"
+        description = "Build the Rust core for $abi, $variant build"
         dependsOn(extractOpenCvPrefab)
         workingDir = coreDir
         inputs.files(fileTree(coreDir) {
@@ -196,8 +213,13 @@ val cargoTasks = rustAbis.map { abi ->
             exclude("target/**")
         })
         inputs.property("opencv", opencvVersion)
-        outputs.file(coreDir.resolve("target/$triple/release/libeasyscanner_core.so"))
-        commandLine("cargo", "build", "--release", "--target", triple, "-p", "easyscanner-core")
+        inputs.property("features", features)
+        outputs.file(rustTargetDir(variant).resolve("$triple/release/libeasyscanner_core.so"))
+        val featureArgs = if (features.isEmpty()) emptyList() else listOf("--features", features.joinToString(","))
+        commandLine(
+            listOf("cargo", "build", "--release", "--target", triple, "-p", "easyscanner-core") +
+                listOf("--target-dir", rustTargetDir(variant).absolutePath) + featureArgs,
+        )
         doFirst {
             val ndk = androidComponents.sdkComponents.ndkDirectory.get().asFile
             val tc = ndk.resolve("toolchains/llvm/prebuilt/${hostTag()}")
@@ -236,12 +258,16 @@ val cargoTasks = rustAbis.map { abi ->
     }
 }
 
-val copyRustLibs by tasks.registering(Copy::class) {
-    dependsOn(cargoTasks)
-    rustAbis.forEach { abi ->
-        from(coreDir.resolve("target/${abiTriples.getValue(abi)}/release/libeasyscanner_core.so")) { into(abi) }
+rustVariants.keys.forEach { variant ->
+    val name = variant.replaceFirstChar { it.uppercase() }
+    val builds = rustAbis.map { abi -> cargoTask(variant, abi) }
+    val copy = tasks.register<Copy>("copyRustLibs$name") {
+        dependsOn(builds)
+        rustAbis.forEach { abi ->
+            from(rustTargetDir(variant).resolve("${abiTriples.getValue(abi)}/release/libeasyscanner_core.so")) { into(abi) }
+        }
+        into(layout.buildDirectory.dir("rustJniLibs/$variant"))
     }
-    into(layout.buildDirectory.dir("rustJniLibs"))
+    // AGP creates pre<Variant>Build once the variants exist
+    tasks.matching { it.name == "pre${name}Build" }.configureEach { dependsOn(copy) }
 }
-
-tasks.named("preBuild") { dependsOn(copyRustLibs) }

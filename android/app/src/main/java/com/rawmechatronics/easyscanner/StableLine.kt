@@ -10,7 +10,9 @@ package com.rawmechatronics.easyscanner
  *   when its condition clears at once.
  * - It goes only after its condition has been gone for [clearMs]; another
  *   message replaces it only after that one has held for [appearMs] and the
- *   shown one has had its [minShowMs].
+ *   shown one has had its [minShowMs], unless the other one [outranks] it:
+ *   a more important message replaces a lesser one as soon as it has held
+ *   for [appearMs] (docs/workflow.md 4.3, the notice's precedence).
  *
  * Timing follows common guidance for transient indicators (≥ 500 ms to
  * avoid flicker; toasts 2–3 s; ARKit waits up to a second before removing
@@ -20,6 +22,8 @@ class StableLine<T : Any>(
     private val appearMs: Long = 600,
     private val minShowMs: Long = 2500,
     private val clearMs: Long = 800,
+    /** Whether the first message is more important than the second. */
+    private val outranks: (T, T) -> Boolean = { _, _ -> false },
 ) {
     /** The message on screen, and since when. */
     private var shown: T? = null
@@ -45,9 +49,11 @@ class StableLine<T : Any>(
         }
         val current = shown
         val readLongEnough = current == null || nowMs - shownSince >= minShowMs
-        val pendingHeld = pending != null && nowMs - pendingSince >= appearMs
+        val next = pending
+        val pendingHeld = next != null && nowMs - pendingSince >= appearMs
+        val more = next != null && current != null && outranks(next, current)
         when {
-            pendingHeld && readLongEnough -> {
+            pendingHeld && (readLongEnough || more) -> {
                 shown = pending
                 shownSince = nowMs
                 lastSeen = nowMs

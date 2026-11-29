@@ -275,7 +275,7 @@ pub struct SurfaceView {
 
 impl SurfaceView {
     /// Direction from the board centre toward the camera (board frame, unit).
-    fn direction(&self, centre: [f64; 2]) -> Option<V3> {
+    pub(crate) fn direction(&self, centre: [f64; 2]) -> Option<V3> {
         normalize(sub(self.pose.camera_position(), [centre[0], centre[1], 0.0]))
     }
 }

@@ -13,7 +13,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.experimental.categories.Category
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -87,27 +86,23 @@ class CalibrationScreenRulesTest {
     }
 
     // spec: P5
-    // deviation: §11.27
-    @Category(KnownDeviation::class)
     @Test
     fun anAcceptedSolveTicksCameraShapeAndGyroTogetherAndNamesTheShapeInWords() {
-        val after = collecting(H.CALIB_STATE to Calib.SAVED.toFloat(), H.SURFACE_STATE to FrameResult.Surface.VERIFIED.toFloat())
+        val after = collecting(H.CALIB_STATE to Calib.SAVED.toFloat(), H.SURFACE_STATE to FrameResult.Surface.VERIFIED.toFloat(), H.SURFACE_PV_MM to 2.4f)
         val status = panels.content(screen(Step.CALIBRATE, after, solved)).status.orEmpty()
         for (row in resultRows + str(R.string.check_shape)) {
             assertTrue("`$row` not ticked after the solve: $status", status.contains("✓ $row"))
         }
         assertFalse("a row left open after the solve: $status", status.contains("○"))
         // the shape's result in words: measured with its bend, or approximate
-        assertTrue("the board shape is not said in words: $status", Regex("""Board shape (measured|approximate)""").containsMatchIn(status))
+        assertTrue("the board shape is not said in words: $status", Regex("""Board shape measured, bends up to 2[.,]4 mm""").containsMatchIn(status))
     }
 
     // spec: P5
-    // deviation: §11.27
-    @Category(KnownDeviation::class)
     @Test
     fun laserAndScanShowTheBoardShapeLineOfTheCalibration() {
-        val after = collecting(H.CALIB_STATE to Calib.SAVED.toFloat(), H.SURFACE_STATE to FrameResult.Surface.VERIFIED.toFloat())
-        val shape = Regex("""Board shape [^✓○·]*""").find(panels.content(screen(Step.CALIBRATE, after, solved)).status.orEmpty())?.value?.trim()
+        val after = collecting(H.CALIB_STATE to Calib.SAVED.toFloat(), H.SURFACE_STATE to FrameResult.Surface.VERIFIED.toFloat(), H.SURFACE_PV_MM to 2.4f)
+        val shape = Regex("""Board shape (measured[^\n·]*|approximate)""").find(panels.content(screen(Step.CALIBRATE, after, solved)).status.orEmpty())?.value?.trim()
         assertNotNull("no board shape line in CALIBRATE", shape)
         for (step in listOf(Step.LASER, Step.SCAN)) {
             val p = panels.content(screen(step, after, solved.copy(planeReady = step == Step.SCAN)))
@@ -142,8 +137,6 @@ class CalibrationScreenRulesTest {
 
     /** What each cause says on its own, and that it outranks every cause after it. */
     // spec: T-3-solve-rejected, P9
-    // deviation: §11.26
-    @Category(KnownDeviation::class)
     @Test
     fun ofSeveralCausesTheHighestNoticeIsShown() {
         val order = Cause.entries
@@ -193,8 +186,6 @@ class CalibrationScreenRulesTest {
     }
 
     // spec: P9
-    // deviation: §11.25
-    @Category(KnownDeviation::class)
     @Test
     fun aHigherNoticeReplacesALowerOneAtOnce() {
         val p = Panel()
@@ -213,5 +204,19 @@ class CalibrationScreenRulesTest {
         // sharp again but moving: the blur notice stays its 2.5 s
         while (p.now < shownAt + 2_400) assertEquals("at ${p.now - shownAt} ms", blurred, p.show(33, Cause.MOVING))
         assertEquals(noticeFor(Cause.MOVING), p.show(1_000, Cause.MOVING))
+    }
+
+    /** The panel's ticks are the pose checks the overlay draws its rings from, in every phase. */
+    @Test
+    fun theTicksAndTheRingsReadOnePoseCheckState() {
+        val panel = CameraCalibrationPanel(ctx)
+        val ok = { id: Int -> ctx.getString(R.string.calib_check_ok, str(id)) }
+        for (fit in 0 until 32) for (phase in listOf(CalibPhase.ALIGNING, CalibPhase.HOLDING, CalibPhase.CAPTURED)) {
+            val s = CalibrationStatus.of(collecting(H.CALIB_FIT to fit.toFloat(), H.CALIB_PHASE to phase.toFloat()))
+            val status = panel.status(s).orEmpty()
+            val checks = s.poseChecks
+            assertEquals("square tick, fit $fit phase $phase: $status", checks.square, status.contains(ok(R.string.calib_check_square)))
+            assertEquals("tilt tick, fit $fit phase $phase: $status", checks.tilt, status.contains(ok(R.string.calib_check_tilt)))
+        }
     }
 }

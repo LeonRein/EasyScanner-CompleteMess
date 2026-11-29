@@ -199,6 +199,39 @@ impl<'a> YuvFrame<'a> {
         self.layout.y_stride
     }
 
+    /// Bytes of the frame as packed planar I420 (see [`Self::write_packed_planar`]).
+    pub fn packed_planar_len(&self) -> usize {
+        let (w, h) = (self.layout.width, self.layout.height);
+        w * h + 2 * (w / 2) * (h / 2)
+    }
+
+    /// Copy the frame into `out` as packed planar I420 (luma rows, then
+    /// the U plane, then the V plane, no padding): the same pixels whatever
+    /// row and pixel strides the camera used. `out` is replaced.
+    pub fn write_packed_planar(&self, out: &mut Vec<u8>) {
+        let l = &self.layout;
+        out.clear();
+        out.reserve(self.packed_planar_len());
+        for row in self.y.chunks(l.y_stride).take(l.height) {
+            out.extend_from_slice(&row[..l.width]);
+        }
+        for plane in [self.u, self.v] {
+            for y in 0..l.height / 2 {
+                let row = y * l.uv_stride;
+                out.extend((0..l.width / 2).map(|x| plane[row + x * l.uv_pixel_stride]));
+            }
+        }
+    }
+
+    /// A frame over packed planar I420 bytes (as [`Self::write_packed_planar`] writes them).
+    pub fn from_packed_planar(width: usize, height: usize, bytes: &'a [u8]) -> Result<Self, FrameError> {
+        let layout = YuvLayout::packed_planar(width, height);
+        let (y_len, uv_len) = (width * height, (width / 2) * (height / 2));
+        let (y, rest) = bytes.split_at(y_len.min(bytes.len()));
+        let (u, v) = rest.split_at(uv_len.min(rest.len()));
+        Self::new(layout, y, u, v)
+    }
+
     /// Full-range BT.601 (JFIF) RGB of one pixel. Coordinates past the
     /// frame's edge read its border pixel.
     pub fn rgb_at(&self, x: usize, y: usize) -> [u8; 3] {
@@ -208,6 +241,71 @@ impl<'a> YuvFrame<'a> {
         let ci = (y >> 1) * l.uv_stride + (x >> 1) * l.uv_pixel_stride;
         let (ar, ag, ab) = chroma_offsets(self.u[ci], self.v[ci]);
         [(yv + ar).clamp(0, 255) as u8, (yv + ag).clamp(0, 255) as u8, (yv + ab).clamp(0, 255) as u8]
+    }
+}
+
+impl YuvFrame<'_> {
+    /// A copy of this frame that owns its planes.
+    pub fn to_image(&self) -> YuvImage {
+        let l = &self.layout;
+        let mut y = Vec::with_capacity(l.width * l.height);
+        for row in 0..l.height {
+            y.extend_from_slice(&self.y[row * l.y_stride..row * l.y_stride + l.width]);
+        }
+        let (cw, ch) = (l.width / 2, l.height / 2);
+        let chroma = |plane: &[u8]| -> Vec<u8> {
+            (0..ch).flat_map(|row| (0..cw).map(move |col| plane[row * l.uv_stride + col * l.uv_pixel_stride])).collect()
+        };
+        YuvImage { layout: YuvLayout::packed_planar(l.width, l.height), y, u: chroma(self.u), v: chroma(self.v) }
+    }
+
+    /// This frame scaled to `width`×`height` (even, at least
+    /// [`YuvLayout::MIN_SIDE`]): luma bilinear, chroma nearest. For timing
+    /// the detectors at another size on a real picture, not for measuring.
+    pub fn resized(&self, width: usize, height: usize) -> YuvImage {
+        let l = &self.layout;
+        let (sx, sy) = (l.width as f64 / width as f64, l.height as f64 / height as f64);
+        let mut y = vec![0u8; width * height];
+        for (row, out) in y.chunks_exact_mut(width).enumerate() {
+            let fy = ((row as f64 + 0.5) * sy - 0.5).clamp(0.0, (l.height - 1) as f64);
+            let (y0, wy) = (fy as usize, fy.fract());
+            let y1 = (y0 + 1).min(l.height - 1);
+            let (r0, r1) = (&self.y[y0 * l.y_stride..], &self.y[y1 * l.y_stride..]);
+            for (col, px) in out.iter_mut().enumerate() {
+                let fx = ((col as f64 + 0.5) * sx - 0.5).clamp(0.0, (l.width - 1) as f64);
+                let (x0, wx) = (fx as usize, fx.fract());
+                let x1 = (x0 + 1).min(l.width - 1);
+                let top = f64::from(r0[x0]) * (1.0 - wx) + f64::from(r0[x1]) * wx;
+                let bottom = f64::from(r1[x0]) * (1.0 - wx) + f64::from(r1[x1]) * wx;
+                *px = (top * (1.0 - wy) + bottom * wy).round() as u8;
+            }
+        }
+        let (cw, ch) = (width / 2, height / 2);
+        let (mut u, mut v) = (vec![0u8; cw * ch], vec![0u8; cw * ch]);
+        for row in 0..ch {
+            let src_row = ((row * l.height / height).min(l.height / 2 - 1)) * l.uv_stride;
+            for col in 0..cw {
+                let i = src_row + (col * l.width / width).min(l.width / 2 - 1) * l.uv_pixel_stride;
+                u[row * cw + col] = self.u[i];
+                v[row * cw + col] = self.v[i];
+            }
+        }
+        YuvImage { layout: YuvLayout::packed_planar(width, height), y, u, v }
+    }
+}
+
+/// A frame that owns its planes, packed planar I420 ([`YuvFrame::resized`]).
+#[derive(Clone, Debug)]
+pub struct YuvImage {
+    layout: YuvLayout,
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+}
+
+impl YuvImage {
+    pub fn frame(&self) -> YuvFrame<'_> {
+        YuvFrame { layout: self.layout, y: &self.y, u: &self.u, v: &self.v }
     }
 }
 
@@ -830,6 +928,29 @@ fn keep_chains(pts: &mut Vec<[f32; 2]>, rows: bool, tol: &Tolerances, min_points
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_semi_planar_frame_copies_and_scales_to_planar() {
+        // 32×16 luma ramp left to right; NV12 chroma: U = column, V = row
+        let (w, h) = (32, 16);
+        let y: Vec<u8> = (0..w * h).map(|i| (i % w * 8) as u8).collect();
+        let uv: Vec<u8> = (0..h / 2).flat_map(|r| (0..w / 2).flat_map(move |c| [c as u8, r as u8])).collect();
+        let layout = YuvLayout { width: w, height: h, y_stride: w, uv_stride: w, uv_pixel_stride: 2 };
+        let f = YuvFrame::new(layout, &y, &uv, &uv[1..]).unwrap();
+        let copy = f.to_image();
+        let c = copy.frame();
+        assert_eq!((c.width(), c.height()), (w, h));
+        assert_eq!(c.rgb_at(5, 3), f.rgb_at(5, 3));
+        assert_eq!(c.rgb_at(31, 15), f.rgb_at(31, 15));
+        let big = f.resized(64, 32);
+        let b = big.frame();
+        assert_eq!((b.width(), b.height()), (64, 32));
+        // the ramp is kept, scaled: the middle stays in the middle
+        let mid = b.luma()[16 * 64 + 32];
+        assert!((i32::from(mid) - i32::from(y[8 * w + 16])).abs() <= 8, "{mid}");
+        // chroma follows the picture: the right-hand edge reads the right-hand column
+        assert_eq!(b.rgb_at(63, 0), f.rgb_at(31, 0));
+    }
 
     /// Planar I420 test image built from an RGB painter. Chroma is the mean
     /// of each 2x2 block (centred siting), like a camera ISP produces.

@@ -162,7 +162,23 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val STEP = 93
         /** The components that ran this frame (`frame_out::ran` bits). */
         const val RAN = 94
-        const val LEN = 95
+        /** The shape check after placing the object: a [Place] state, [Place.IDLE] outside the scan's `place`. */
+        const val PLACE_CHECK = 95
+        /** Views that check has taken, of [Place.VIEWS]. */
+        const val PLACE_VIEWS = 96
+        const val LEN = 97
+    }
+
+    /** States in [H.PLACE_CHECK], mirroring `scan_algo::placement_check::PlacementState`. */
+    object Place {
+        const val IDLE = 0
+        const val CHECKING = 1
+        const val CONFIRMED = 2
+        const val REPLACED = 3
+        const val TIMED_OUT = 4
+
+        /** Views the verdict is taken from (`placement_check::VIEWS`). */
+        const val VIEWS = 3
     }
 
     /** States in [H.GYRO_STATE], mirroring `scan_algo::fusion::GyroState`. */

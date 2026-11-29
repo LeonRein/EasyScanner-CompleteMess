@@ -137,7 +137,9 @@ pub mod h {
     pub const CALIB_AIM_Y: usize = 82;
     pub const CALIB_RING_PX: usize = 83;
     /// The tilt ball now and its target, in the frame's axes (sin of the
-    /// tilt; `calib_guide::ball`), and the radius of the target ring.
+    /// tilt; `calib_guide::ball`), and the radius of the target ring: the
+    /// tolerance that decides the tilt's fit now (entry, or the wider exit
+    /// while it fits), so the ball is inside it exactly while the tilt counts.
     pub const CALIB_BALL_X: usize = 84;
     pub const CALIB_BALL_Y: usize = 85;
     pub const CALIB_BALL_TARGET_X: usize = 86;
@@ -156,7 +158,12 @@ pub mod h {
     pub const STEP: usize = 93;
     /// The matrix rows that ran (or drew) this frame: `workflow::Row::bit`s.
     pub const RAN: usize = 94;
-    pub const LEN: usize = 95;
+    /// The shape check after placing the object (`T-5-placed`):
+    /// `placement_check::PlacementState` code, 0 outside the scan's `place`.
+    pub const PLACE_CHECK: usize = 95;
+    /// Views that check has taken, of `placement_check::VIEWS`.
+    pub const PLACE_VIEWS: usize = 96;
+    pub const LEN: usize = 97;
 }
 
 /// One-shot event bits in `h::EVENTS`.

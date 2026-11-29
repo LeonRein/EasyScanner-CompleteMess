@@ -21,6 +21,7 @@
 //!    └──── reset / start ◀─────────────────────────────────────────────┘
 //! ```
 
+#[cfg(feature = "recording")]
 pub mod record;
 mod solve;
 
