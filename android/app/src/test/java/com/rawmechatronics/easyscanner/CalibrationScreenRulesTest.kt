@@ -30,7 +30,7 @@ import org.robolectric.annotation.Config
 class CalibrationScreenRulesTest {
 
     private val ctx = ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.Theme_EasyScanner)
-    private val panels = GuidedPanels(ctx, NoGuidedActions)
+    private val panels = GuidedPanels(ctx, IdleGuidedActions)
     private val locked = LensState(diopters = 3.8f, settled = true, locked = true)
 
     private val beforeTheSolve = Readiness.NONE.copy(boardConfirmed = true, focusLocked = true)
@@ -213,24 +213,5 @@ class CalibrationScreenRulesTest {
         // sharp again but moving: the blur notice stays its 2.5 s
         while (p.now < shownAt + 2_400) assertEquals("at ${p.now - shownAt} ms", blurred, p.show(33, Cause.MOVING))
         assertEquals(noticeFor(Cause.MOVING), p.show(1_000, Cause.MOVING))
-    }
-
-    private object NoGuidedActions : GuidedActions {
-        override fun openStep(step: Step) = Unit
-        override fun confirmBoard() = Unit
-        override fun chooseBoard() = Unit
-        override fun lockFocus(diopters: Float) = Unit
-        override fun keepFocusLock() = Unit
-        override fun unlockFocus(confirm: Boolean) = Unit
-        override fun calibration(cmd: Cmd) = Unit
-        override fun togglePlane() = Unit
-        override fun forcePlane() = Unit
-        override fun toggleScan() = Unit
-        override fun finishScan() = Unit
-        override fun discardScan() = Unit
-        override fun snapPhoto() = Unit
-        override fun newScan() = Unit
-        override fun sharePly(uri: android.net.Uri) = Unit
-        override fun next() = Unit
     }
 }

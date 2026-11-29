@@ -1,6 +1,5 @@
 package com.rawmechatronics.easyscanner
 
-import android.net.Uri
 import androidx.appcompat.view.ContextThemeWrapper
 import com.rawmechatronics.easyscanner.FrameResult.H
 import org.junit.Assert.assertEquals
@@ -25,7 +24,7 @@ import org.robolectric.annotation.Config
 class GuidedPanelRulesTest {
 
     private val ctx = ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.Theme_EasyScanner)
-    private val panels = GuidedPanels(ctx, Inert)
+    private val panels = GuidedPanels(ctx, IdleGuidedActions)
     private val autofocus = LensState(diopters = 3.8f, settled = true, locked = false)
 
     private fun frame(vararg slots: Pair<Int, Float>) = FrameResult(H.LEN).apply {
@@ -128,24 +127,5 @@ class GuidedPanelRulesTest {
         assertEquals("no pose at the lock, so no distance", str(R.string.focus_locked), unmeasured.status)
         val shown = listOfNotNull(unmeasured.instruction, unmeasured.status, unmeasured.detail, unmeasured.notice?.text).joinToString(" ")
         assertFalse("a distance from the lens value: $shown", shown.contains(" cm"))
-    }
-
-    private object Inert : GuidedActions {
-        override fun openStep(step: Step) = Unit
-        override fun confirmBoard() = Unit
-        override fun chooseBoard() = Unit
-        override fun lockFocus(diopters: Float) = Unit
-        override fun keepFocusLock() = Unit
-        override fun unlockFocus(confirm: Boolean) = Unit
-        override fun calibration(cmd: Cmd) = Unit
-        override fun togglePlane() = Unit
-        override fun forcePlane() = Unit
-        override fun toggleScan() = Unit
-        override fun finishScan() = Unit
-        override fun discardScan() = Unit
-        override fun snapPhoto() = Unit
-        override fun newScan() = Unit
-        override fun sharePly(uri: Uri) = Unit
-        override fun next() = Unit
     }
 }
