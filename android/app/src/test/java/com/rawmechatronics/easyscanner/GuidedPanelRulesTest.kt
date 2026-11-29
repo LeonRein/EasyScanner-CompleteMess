@@ -138,7 +138,6 @@ class GuidedPanelRulesTest {
         override fun keepFocusLock() = Unit
         override fun unlockFocus(confirm: Boolean) = Unit
         override fun calibration(cmd: Cmd) = Unit
-        override fun measureShapeAgain() = Unit
         override fun togglePlane() = Unit
         override fun forcePlane() = Unit
         override fun toggleScan() = Unit
