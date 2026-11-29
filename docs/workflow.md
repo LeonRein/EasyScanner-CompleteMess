@@ -931,15 +931,25 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
     (`L-process-killed`).
 18. The governor does not pick the locked size for the scan's frame rate
     (section 9, `frame_size`).
-19. Corners with a partly hidden marker are used (P11).
+19. *(fixed)* Corners with a partly hidden marker are used (P11).
 20. Expert mode exists in the release build (`P12`, section 8).
-21. CI runs every test on every build; there are no tiers (section 10).
-22. The scan gate counts only ChArUco corners (`min_corners` 10), so an
+21. *(fixed)* CI runs every test on every build; there are no tiers (section 10).
+22. *(fixed)* The scan gate counts only ChArUco corners (`min_corners` 10), so an
     object in the board's middle blocks almost every frame
     (`T-5-pose-points`).
-23. `h::LASER_STATE` reports NONE (searching) where the laser detector is OFF.
+23. *(fixed)* `h::LASER_STATE` reports NONE (searching) where the laser detector is OFF.
     It must report OFF there, so the status never claims a search that does
     not run (P5).
-24. A step change stops collection, but the active flags stay set
+24. *(fixed)* A step change stops collection, but the active flags stay set
     (`PLANE_ACTIVE`, `SCAN_ON`), so collection resumes on return without
     *Resume* (`T-nav-leave-stops`).
+25. Notices have no precedence: a higher notice waits out the 2.5 s of a
+    lower one (4.3 Screen, P9).
+26. A rejected solve puts its reason only into the instruction, never into
+    the notice slot (4.3 Screen, `T-3-solve-rejected`).
+27. The board shape is shown only as *✓ Board shape*; the result in words
+    (*measured, bends up to x mm* / *approximate*) is missing in CALIBRATE,
+    LASER and SCAN (4.3 Screen, P5).
+28. The pose checks and the drawn rings read different states (the square
+    tick is AIM, the ring AIM and RANGE; while holding, the tilt ring follows
+    the raw TILT bit). Both must read one shared function (4.3 Screen).
