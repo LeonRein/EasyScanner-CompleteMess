@@ -19,6 +19,13 @@ document disagree, one of them is a bug.
 Every rule has an id (`P…` principle, `T-…` transition or exception, `I-…` invalidation,
 `L-…` lifecycle). A test names the id it checks.
 
+**Build variants (`P12`).** Every development aid exists only in the debug
+build: *Record sessions* (`recording.jsonl`, `calibration.jsonl`, raw frame
+dumps), the debug HUD, and any other recording or diagnostic mode. The
+release build has none of them: no setting, no menu entry, no code path that
+writes them. Where this document says *with Record sessions*, the cell is OFF
+in the release build.
+
 Expert mode (the tabs Viewfinder / Camera / Laser / Scan) is a development
 tool. It is specified only where it touches the guided flow (section 8).
 
@@ -753,16 +760,18 @@ Notes on the matrix:
     decision. Until then it is AUTO ≤ 4 ms.
   - An exposure change never invalidates anything (section 6): it changes
     neither K, nor the plane, nor the shape.
-- **`recording`** (*Record sessions*) is off by default. It is a development
-  aid, it costs about 1 MB per second of scan, and it lives in the session
-  directory, so deleting a scan in the Library deletes its recording. Whether
-  it should be on by default is Leon's open decision.
+- **`recording` and `calib_recording`** (*Record sessions*) exist only in the
+  debug build (`P12`), and are off by default there. They cost about 1 MB per
+  second of scan and live in the session directory, so deleting a scan in the
+  Library deletes its recording. In the release build both rows are OFF in
+  every column, and `T-5-disk-full` does not occur.
 - **`coach_line`** is the live hint under the picture. In SCAN.place it
   carries the shape check (`T-5-placed`). In
   CALIBRATE.collecting the target and the notice carry all the guidance, so
   there is no coach line there.
-- **The debug HUD** is not part of the guided flow. It follows its setting in
-  every step and is outside the matrix.
+- **The debug HUD** is not part of the guided flow, and exists only in the
+  debug build (`P12`). There it follows its setting in every step and is
+  outside the matrix.
 
 ## 10. Tests derived from this document
 
@@ -796,6 +805,9 @@ Notes on the matrix:
   the scan may close the session as *board moved* (`T-5-placed`,
   `T-5-occluded`). A board that is really moved still is
   (`T-5-board-moved`).
+- **Build variants (`P12`):** a test on the release variant checks that no
+  recording or debug setting, menu entry or HUD is reachable, and that a full
+  guided scan writes no `recording.jsonl`, `calibration.jsonl` or frame dump.
 - **Not testable automatically:** the readability of the screens for a real
   user (screenshots and a human reviewer), the lens sag with gravity, and the
   rolling-shutter shear under tremor beyond the simulated model.
@@ -826,7 +838,8 @@ document, and each gets a test named after the rule it breaks.
 7. After the solve the step shows separate shape and gyro phases with their
    own instructions. They go: the shape is part of the solve, a missing gyro
    fit is answered by targets, and the gyro is refit with the new K (4.3).
-8. Recording continues outside SCAN. *Record sessions* defaults to on.
+8. Recording continues outside SCAN. *Record sessions* defaults to on, and
+   it and the debug HUD exist in the release build (`P12`).
 9. An expert scan without a session keeps running after resume
    (`T-expert-leave`).
 10. A camera error does not checkpoint an open scan (`L-camera-error`).
