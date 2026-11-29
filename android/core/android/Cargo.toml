@@ -7,6 +7,17 @@ description = "EasyScanner native core: OpenCV ChArUco pose + calibration, the p
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The field tape (docs/field-tape.md): a recorder of real sessions at the
+# JNI boundary and the host tools that read, summarise and replay it. A
+# development aid: only debug builds of the app enable it, so release builds
+# contain none of its code.
+field-tape = ["scan-algo/tape"]
+
+[[bin]]
+name = "tape"
+required-features = ["field-tape"]
+
 [dependencies]
 scan-algo = { path = "../algo" }
 opencv = { version = "0.101.1", default-features = false, features = ["calib3d", "objdetect", "imgproc", "clang-runtime"] }

@@ -36,4 +36,6 @@ pub mod recording;
 pub mod rolling;
 pub mod stripe;
 pub mod surface_monitor;
+#[cfg(feature = "tape")]
+pub mod tape;
 pub mod volume;

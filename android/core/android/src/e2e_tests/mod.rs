@@ -24,6 +24,8 @@ use scan_algo::rolling::RowClock;
 mod camera;
 mod guided_calibration;
 mod hand;
+#[cfg(feature = "field-tape")]
+mod tape;
 
 use crate::board::make_board;
 use crate::engine::{Engine, cmd};
@@ -257,11 +259,15 @@ fn engine(name: &str, guess: Intrinsics) -> (Engine, PathBuf) {
 /// The test camera with `guess` as its estimate, plus `extra` top-level
 /// settings (`,"key":value…`).
 fn configure(e: &mut Engine, guess: Intrinsics, extra: &str) {
-    let cfg = format!(
+    e.configure(&configure_json(guess, extra)).unwrap();
+}
+
+/// The configuration [`configure`] gives the engine.
+fn configure_json(guess: Intrinsics, extra: &str) -> String {
+    format!(
         r#"{{"camera":{{"id":"test","guess":{{"fx":{},"fy":{},"cx":{},"cy":{},"dist":[0,0,0,0,0],"width":{},"height":{}}}}}{extra}}}"#,
         guess.fx, guess.fy, guess.cx, guess.cy, guess.width, guess.height
-    );
-    e.configure(&cfg).unwrap();
+    )
 }
 
 /// A spread of viewpoints: distances, tilts about both board axes, spins.

@@ -9,3 +9,9 @@ rayon = "1.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 log = "0.4"
+
+[features]
+# The field tape's format, reader and summary (docs/field-tape.md). Only the
+# engine's `field-tape` feature (debug builds of the app, host tools) turns
+# it on.
+tape = []
