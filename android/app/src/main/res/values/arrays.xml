@@ -57,12 +57,4 @@
         <item>green</item>
         <item>auto</item>
     </string-array>
-    <string-array name="short_exposure_labels">
-        <item>Auto, at most this long</item>
-        <item>Exactly this long</item>
-    </string-array>
-    <string-array name="short_exposure_values">
-        <item>capped</item>
-        <item>fixed</item>
-    </string-array>
 </resources>

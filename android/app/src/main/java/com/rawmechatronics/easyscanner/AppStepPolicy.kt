@@ -54,8 +54,13 @@ sealed interface ExposurePlan {
     /** Auto exposure whose exposure time never exceeds [maxNs]; the ISO rises instead. */
     data class Capped(val maxNs: Long) : ExposurePlan
 
-    /** Exactly [exposureNs]; the ISO follows the scene's brightness. */
-    data class Fixed(val exposureNs: Long) : ExposurePlan
+    /**
+     * Metered once by auto exposure capped at [maxNs], then held: exposure
+     * time and ISO stay as metered for the whole step, so the laser line's
+     * brightness does not drift when the line or a dark object comes into
+     * view (Leon's decision, 2026-11-29).
+     */
+    data class Locked(val maxNs: Long) : ExposurePlan
 
     /** Exposure time and ISO as Settings give them (expert mode only). */
     data class Manual(val exposureNs: Long, val iso: Int) : ExposurePlan
@@ -96,10 +101,7 @@ data class AppComponents(
  * Expert mode is outside the matrix (section 8): there [expert] answers,
  * from what the tools hold rather than from a step.
  */
-class AppStepPolicy(
-    /** Exposure in the laser steps (`SHORT` in the matrix): Leon's open decision, a setting. */
-    private val shortExposure: ExposurePlan,
-) {
+class AppStepPolicy {
     /**
      * The app's components in [state]; [photosOn]: photo keyframes are on
      * for scans, [holdsMeasurements]: the session holds calibration views,
@@ -112,7 +114,7 @@ class AppStepPolicy(
             afMode = if (state == FlowState.BOARD || state == FlowState.FOCUS) AfRule.CONTINUOUS else AfRule.LOCKED,
             exposure = when {
                 calibrating -> CALIBRATION_EXPOSURE
-                laserOrScan -> shortExposure
+                laserOrScan -> SHORT_EXPOSURE
                 else -> ExposurePlan.Auto
             },
             frameSize = frameSize(state, holdsMeasurements),
@@ -157,8 +159,8 @@ class AppStepPolicy(
         /** `AUTO ≤ 8 ms` while calibrating: corners blur less under hand motion. */
         val CALIBRATION_EXPOSURE = ExposurePlan.Capped(8_000_000L)
 
-        /** `SHORT` until Leon decides between a cap and a fixed 2–5 ms: auto, capped at 4 ms. */
-        val DEFAULT_SHORT_EXPOSURE = ExposurePlan.Capped(4_000_000L)
+        /** `SHORT` in the laser and scan steps: metered at most 4 ms long at the step's start, then held. */
+        val SHORT_EXPOSURE = ExposurePlan.Locked(4_000_000L)
 
         private val CALIBRATE = setOf(FlowState.CALIBRATE_IDLE, FlowState.CALIBRATE_COLLECTING, FlowState.CALIBRATE_SOLVING)
         private val LASER_AND_SCAN = setOf(

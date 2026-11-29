@@ -35,9 +35,10 @@ data class ExposureReading(
  *   scene. A scene bright enough for the cap at the lowest ISO goes back to
  *   the camera's auto exposure.
  *
- * A [ExposurePlan.Fixed] exposure is held the same way, at its value, also
- * below what auto exposure would pick. A camera without manual sensor
- * control always runs auto exposure.
+ * An [ExposurePlan.Locked] plan holds the first converged metering, at most
+ * at the cap, and never follows the scene: exposure and ISO stay put until
+ * [meterAgain] (the next step) or a dark board raises the cap. A camera
+ * without manual sensor control always runs auto exposure.
  *
  * Pure logic, no Android calls; one thread at a time.
  */
@@ -63,7 +64,7 @@ class ExposureControl(
         get() = held ?: ExposureRequest.Auto(compensation)
 
     /** Whether the frames' brightness is needed ([onLuma]). */
-    val needsLuma get() = held != null && plan !is ExposurePlan.Manual
+    val needsLuma get() = held != null && plan is ExposurePlan.Capped
 
     /** The exposure time a dark board may be given at most, the calibration's cap. */
     val maxRaisedNs get() = AppStepPolicy.CALIBRATION_EXPOSURE.maxNs
@@ -92,7 +93,8 @@ class ExposureControl(
         val target = when (val p = plan) {
             ExposurePlan.Auto, is ExposurePlan.Manual -> return false
             is ExposurePlan.Capped -> (raisedCapNs ?: p.maxNs).takeIf { r.exposureNs > it * OVER_CAP } ?: return false
-            is ExposurePlan.Fixed -> p.exposureNs
+            // the first metering is held, at most at the cap
+            is ExposurePlan.Locked -> minOf(r.exposureNs, raisedCapNs ?: p.maxNs)
         }
         val exposure = clampExposure(target)
         // the same light: exposure × gain stays as auto exposure metered it
@@ -134,13 +136,30 @@ class ExposureControl(
      * or the plan has no cap to raise.
      */
     fun raiseForDarkBoard(): Boolean {
-        val p = plan as? ExposurePlan.Capped ?: return false
-        val now = raisedCapNs ?: p.maxNs
+        val cap = when (val p = plan) {
+            is ExposurePlan.Capped -> p.maxNs
+            is ExposurePlan.Locked -> p.maxNs
+            else -> return false
+        }
+        val now = raisedCapNs ?: cap
         if (now >= maxRaisedNs) return false
         raisedCapNs = minOf(now * 2, maxRaisedNs)
         // meter anew against the raised cap
         release()
         return true
+    }
+
+    /**
+     * A new step begins under the same [ExposurePlan.Locked] plan: meter
+     * again from the camera's auto exposure, at the plan's own cap. True
+     * when the request changed.
+     */
+    fun meterAgain(): Boolean {
+        if (plan !is ExposurePlan.Locked) return false
+        val before = request
+        raisedCapNs = null
+        release()
+        return request != before
     }
 
     private fun release() {

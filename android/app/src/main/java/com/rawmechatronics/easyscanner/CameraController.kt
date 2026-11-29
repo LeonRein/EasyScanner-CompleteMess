@@ -424,6 +424,12 @@ class CameraController(
         wantsLuma = control.needsLuma
     }
 
+    /** A new step under the same held plan: meter once more, then hold again. */
+    fun meterExposureAgain() = handler.post {
+        if (exposure?.meterAgain() == true) session?.let { repeat(it) }
+        wantsLuma = exposure?.needsLuma == true
+    }
+
     /**
      * The mean brightness (0–255) of the analysis frame with this sensor
      * timestamp, while [wantsLuma]: a held exposure follows the scene with it.

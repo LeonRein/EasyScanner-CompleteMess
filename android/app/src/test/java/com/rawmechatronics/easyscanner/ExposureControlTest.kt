@@ -51,11 +51,57 @@ class ExposureControlTest {
     }
 
     @Test
-    fun aFixedExposureIsHeldAlsoBelowWhatAutoPicks() {
+    fun aLockedPlanHoldsItsFirstMeteringAndDoesNotFollowTheScene() {
         val c = control()
-        c.setPlan(ExposurePlan.Fixed(3_000_000L), 0)
-        assertTrue(c.onResult(ae(1.5, 100)))
-        assertEquals(ExposureRequest.Manual(3_000_000L, 50), c.request)
+        c.setPlan(ExposurePlan.Locked(4_000_000L), 0)
+        // not converged yet: nothing to hold
+        assertFalse(c.onResult(ExposureReading(2_500_000L, 300, aeConverged = false)))
+        assertEquals(ExposureRequest.Auto(0), c.request)
+        // within the cap: auto exposure's own values, held
+        assertTrue(c.onResult(ae(2.5, 300)))
+        assertEquals(ExposureRequest.Manual(2_500_000L, 300), c.request)
+        assertFalse(c.needsLuma)
+        // the laser line comes into view: nothing moves
+        val held = ExposureReading(2_500_000L, 300, aeConverged = false)
+        assertFalse(c.onLuma(200f, held))
+        assertFalse(c.onResult(ae(1.0, 100)))
+        assertEquals(ExposureRequest.Manual(2_500_000L, 300), c.request)
+    }
+
+    @Test
+    fun aLockedPlanPastTheCapHoldsTheCapWithTheGainRaised() {
+        val c = control()
+        c.setPlan(ExposurePlan.Locked(4_000_000L), 0)
+        assertTrue(c.onResult(ae(12.0, 200)))
+        assertEquals(ExposureRequest.Manual(4_000_000L, 600), c.request)
+    }
+
+    @Test
+    fun theNextStepMetersAgain() {
+        val c = control()
+        c.setPlan(ExposurePlan.Locked(4_000_000L), 0)
+        c.onResult(ae(2.5, 300))
+        // the same plan set again (another sub-state) keeps the hold
+        assertFalse(c.setPlan(ExposurePlan.Locked(4_000_000L), 0))
+        assertTrue(c.meterAgain())
+        assertEquals(ExposureRequest.Auto(0), c.request)
+        c.onResult(ae(3.5, 400))
+        assertEquals(ExposureRequest.Manual(3_500_000L, 400), c.request)
+        // only a held plan meters again
+        val capped = control()
+        capped.setPlan(ExposurePlan.Capped(4_000_000L), 0)
+        assertFalse(capped.meterAgain())
+    }
+
+    @Test
+    fun aDarkBoardUnderALockedExposureIsMeteredAgainWithMoreTime() {
+        val c = control()
+        c.setPlan(ExposurePlan.Locked(4_000_000L), 0)
+        c.onResult(ae(20.0, 400))
+        assertTrue(c.raiseForDarkBoard())
+        assertEquals(ExposureRequest.Auto(0), c.request)
+        c.onResult(ae(20.0, 400))
+        assertEquals(ExposureRequest.Manual(8_000_000L, 1000), c.request)
     }
 
     @Test

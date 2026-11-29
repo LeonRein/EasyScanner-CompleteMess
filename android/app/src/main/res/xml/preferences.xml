@@ -42,22 +42,6 @@
             android:max="100"
             app:min="0"
             app:showSeekBarValue="true" />
-        <ListPreference
-            android:key="short_exposure_mode"
-            android:title="Exposure in the laser and scan steps"
-            android:entries="@array/short_exposure_labels"
-            android:entryValues="@array/short_exposure_values"
-            android:defaultValue="capped"
-            app:useSimpleSummaryProvider="true" />
-        <SeekBarPreference
-            android:key="short_exposure_us"
-            android:title="Laser and scan exposure time (µs)"
-            android:summary="Short keeps the laser line sharp and bright against the board; the ISO rises instead"
-            android:defaultValue="4000"
-            android:max="8000"
-            app:min="1000"
-            app:seekBarIncrement="250"
-            app:showSeekBarValue="true" />
         <SeekBarPreference
             android:key="exposure_comp"
             android:title="Exposure compensation (auto exposure, steps)"

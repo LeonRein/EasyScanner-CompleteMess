@@ -8,7 +8,7 @@ import org.junit.Test
 
 /** The app's rows of the step × component matrix (docs/workflow.md, section 9). */
 class AppStepPolicyTest {
-    private val policy = AppStepPolicy(AppStepPolicy.DEFAULT_SHORT_EXPOSURE)
+    private val policy = AppStepPolicy()
 
     private fun at(state: FlowState, holds: Boolean = false, photos: Boolean = true) =
         policy.components(state, photosOn = photos, holdsMeasurements = holds)
@@ -30,15 +30,16 @@ class AppStepPolicyTest {
         assertEquals(ExposurePlan.Auto, at(FlowState.BOARD).exposure)
         assertEquals(ExposurePlan.Auto, at(FlowState.FOCUS).exposure)
         assertEquals(ExposurePlan.Capped(8_000_000L), at(FlowState.CALIBRATE_COLLECTING).exposure)
-        assertEquals(ExposurePlan.Capped(4_000_000L), at(FlowState.LASER_IDLE).exposure)
-        assertEquals(ExposurePlan.Capped(4_000_000L), at(FlowState.SCAN_RUNNING).exposure)
+        assertEquals(ExposurePlan.Locked(4_000_000L), at(FlowState.LASER_IDLE).exposure)
+        assertEquals(ExposurePlan.Locked(4_000_000L), at(FlowState.SCAN_RUNNING).exposure)
         assertEquals(ExposurePlan.Auto, at(FlowState.SAVED).exposure)
     }
 
     @Test
-    fun theShortExposureIsASetting() {
-        val fixed = AppStepPolicy(ExposurePlan.Fixed(3_000_000L))
-        assertEquals(ExposurePlan.Fixed(3_000_000L), fixed.components(FlowState.SCAN_PLACE, true, true).exposure)
+    fun theLaserAndScanSubStatesShareOneHeldExposure() {
+        // the same plan: switching sub-state keeps what was metered
+        assertEquals(at(FlowState.LASER_IDLE).exposure, at(FlowState.LASER_COLLECTING).exposure)
+        assertEquals(at(FlowState.SCAN_PLACE).exposure, at(FlowState.SCAN_RUNNING).exposure)
     }
 
     @Test

@@ -77,8 +77,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** The matrix says the frame size must not change now (read on the processing thread). */
     @Volatile private var frameSizeLocked = false
 
-    /** The app's rows of the step × component matrix, with the exposure Settings give the laser steps. */
-    private var policy = AppStepPolicy(AppStepPolicy.DEFAULT_SHORT_EXPOSURE)
+    /** The app's rows of the step × component matrix. */
+    private val policy = AppStepPolicy()
+    /** The guided step the held exposure was metered for: a new step meters again. */
+    private var exposureStep: Step? = null
 
     /** What [applyComponents] last handed to the camera and the gyro; null after the camera (re)opens. */
     private var applied: AppComponents? = null
@@ -325,7 +327,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val stake = atStake()
         var st = AppSettings.load(this)
         settings = st
-        policy = AppStepPolicy(st.shortExposure)
         before?.let { noteDroppedBySettings(it, st, stake) }
         applyInterface()
         // the camera service can refuse even the lookup (camera disabled by a policy, a service error)
@@ -409,7 +410,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun applySettingsLive() {
         val st = AppSettings.load(this)
         settings = st
-        policy = AppStepPolicy(st.shortExposure)
         camera.applySettings(st)
         processor.configure(st.nativeConfig(info))
     }
@@ -486,7 +486,14 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         b.overlay.calibTarget = c.calibTarget
         val last = applied
         applied = c
-        if (last?.exposure != c.exposure) camera.setExposurePlan(c.exposure)
+        val step = wizard.step.takeIf { !expert }
+        if (last?.exposure != c.exposure) {
+            camera.setExposurePlan(c.exposure)
+        } else if (c.exposure is ExposurePlan.Locked && step != exposureStep) {
+            // the laser and scan steps each meter once at their start, then hold
+            camera.meterExposureAgain()
+        }
+        exposureStep = step
         if (last?.gyroSensor != c.gyroSensor) {
             if (c.gyroSensor && inf.gyroClockShared) gyro.start() else gyro.stop()
         }
