@@ -196,6 +196,64 @@ pub fn volume_edges(k: &Intrinsics, pose: &Pose, vol: &Volume, pieces: usize, ou
     }
 }
 
+/// A flat board-frame polygon (corners in order, convex) as the pixel
+/// outline of its part in front of the camera and inside the lens's
+/// [`Field`], its edges in pieces that follow the lens's bend; empty when
+/// no part of it can be drawn. A filled patch whose corners were projected
+/// one by one would, with a corner beyond the distortion's fold, cut
+/// across the picture.
+pub fn polygon(k: &Intrinsics, pose: &Pose, corners: &[V3]) -> Vec<[f64; 2]> {
+    let cam: Vec<V3> = corners.iter().map(|&c| pose.to_cam(c)).collect();
+    let front = clip_convex(&cam, |p| p[2] - NEAR_MM);
+    let flat: Vec<V3> = front.iter().map(|p| [p[0] / p[2], p[1] / p[2], 0.0]).collect();
+    // the field's disc as a polygon inside it, its sides a tenth of a
+    // degree of arc short of the circle
+    let field = Field::of(k);
+    let mut inside = flat;
+    for i in 0..FIELD_SIDES {
+        let a = std::f64::consts::TAU * i as f64 / FIELD_SIDES as f64;
+        let (c, s) = (a.cos(), a.sin());
+        let apothem = field.radius * (std::f64::consts::PI / FIELD_SIDES as f64).cos();
+        inside = clip_convex(&inside, |p| apothem - (p[0] * c + p[1] * s));
+    }
+    if inside.len() < 3 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (i, a) in inside.iter().enumerate() {
+        let b = inside[(i + 1) % inside.len()];
+        let len_px = (b[0] - a[0]).hypot(b[1] - a[1]) * k.fx.max(k.fy);
+        let n = ((len_px / PIECE_PX).ceil() as usize).clamp(1, MAX_PIECES);
+        for j in 0..n {
+            let t = j as f64 / n as f64;
+            if let Some(p) = k.project([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), 1.0]) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Sides of the polygon [`polygon`] stands in for the field's disc with.
+const FIELD_SIDES: usize = 48;
+
+/// One Sutherland–Hodgman pass: the part of the convex polygon `poly`
+/// where `side` is not negative.
+fn clip_convex(poly: &[V3], side: impl Fn(V3) -> f64) -> Vec<V3> {
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for (i, &a) in poly.iter().enumerate() {
+        let b = poly[(i + 1) % poly.len()];
+        let (sa, sb) = (side(a), side(b));
+        if sa >= 0.0 {
+            out.push(a);
+        }
+        if (sa >= 0.0) != (sb >= 0.0) {
+            out.push(add(a, scale(sub(b, a), sa / (sa - sb))));
+        }
+    }
+    out
+}
+
 /// Project board-frame points (the cloud preview) that are in front of the
 /// camera.
 pub fn project_points(k: &Intrinsics, pose: &Pose, pts: &[[f32; 3]], out: &mut Vec<[f32; 2]>) {
@@ -257,6 +315,53 @@ mod tests {
         // the picture's corners are ~0.8 off axis; the turn is at ~1.2
         assert!(f.radius > 0.8 && f.radius < 1.2, "{f:?}");
         assert!((Field::of(&k()).radius - 1.15 * 400.0 / 800.0).abs() < 1e-9);
+    }
+
+    /// A patch far off to the side, beyond where the phone lens's
+    /// distortion turns over: its outer corners projected one by one fold
+    /// back into the picture, so a filled quad through them would cut
+    /// across it. The outline keeps to the field and to its own side.
+    #[test]
+    fn a_patch_beyond_the_fold_stays_on_its_side() {
+        let k = phone();
+        let pose = Pose { r: crate::geom::IDENTITY, t: [0.0, 0.0, 0.0] };
+        // at z = 100 mm: x/z from 0.9 to 1.6, the fold is at ~1.2
+        let patch = [[90.0, -20.0, 100.0], [160.0, -20.0, 100.0], [160.0, 20.0, 100.0], [90.0, 20.0, 100.0]];
+        let folded = k.project(patch[1]).unwrap();
+        let near = k.project(patch[0]).unwrap();
+        assert!(folded[0] < near[0], "the corner-by-corner projection folds back: {folded:?} left of {near:?}");
+        let outline = polygon(&k, &pose, &patch);
+        assert!(outline.len() >= 3);
+        let field = Field::of(&k);
+        for p in &outline {
+            let [x, y] = k.undistort(p[0], p[1]);
+            assert!(x.hypot(y) <= field.radius * 1.001, "{p:?} outside the field");
+            // right of where the patch starts: nothing folded back across
+            assert!(p[0] >= near[0] - 1.0, "{p:?} folded back toward the centre");
+        }
+    }
+
+    #[test]
+    fn a_patch_in_view_keeps_its_corners_and_one_behind_is_cut() {
+        let k = phone();
+        let pose = Pose { r: crate::geom::IDENTITY, t: [0.0, 0.0, 0.0] };
+        let patch = [[-20.0, -20.0, 300.0], [20.0, -20.0, 300.0], [20.0, 20.0, 300.0], [-20.0, 20.0, 300.0]];
+        let outline = polygon(&k, &pose, &patch);
+        for c in patch {
+            let q = k.project(c).unwrap();
+            assert!(outline.iter().any(|p| (p[0] - q[0]).hypot(p[1] - q[1]) < 1e-6), "corner {q:?} missing");
+        }
+        // half behind the camera: only the part in front is drawn
+        let across = [[-20.0, 10.0, -50.0], [20.0, 10.0, -50.0], [20.0, 10.0, 200.0], [-20.0, 10.0, 200.0]];
+        let cut = polygon(&k, &pose, &across);
+        assert!(!cut.is_empty());
+        let field = Field::of(&k);
+        assert!(cut.iter().all(|p| {
+            let [x, y] = k.undistort(p[0], p[1]);
+            x.hypot(y) <= field.radius * 1.001
+        }));
+        // wholly behind: nothing
+        assert!(polygon(&k, &pose, &patch.map(|c| [c[0], c[1], -c[2]])).is_empty());
     }
 
     /// An A2 board seen from 160 mm, tilted: most of its edges lie far

@@ -190,9 +190,14 @@ internal class FieldTape {
 
     private companion object {
         const val TAG = "EasyScanner"
-        const val PREF = "field_tape"
+        /**
+         * On unless turned off. A new key: the settings screen stored the
+         * old one's former default (off) on every phone that opened it.
+         */
+        const val PREF = "field_tape_recording"
 
-        fun enabled(act: AppCompatActivity) = PreferenceManager.getDefaultSharedPreferences(act).getBoolean(PREF, false)
+        fun enabled(act: AppCompatActivity) =
+            PreferenceManager.getDefaultSharedPreferences(act).getBoolean(PREF, act.resources.getBoolean(R.bool.field_tape_default))
 
         fun tapesRoot(act: AppCompatActivity) = File(act.filesDir, "tapes")
 

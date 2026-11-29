@@ -5,6 +5,7 @@
 
 use super::plan::Target;
 use crate::geom::{Intrinsics, M3, Pose, mat_mul, mat_vec, norm, rodrigues, scale, sub};
+use crate::overlay;
 
 /// The tilt ball: the board's normal (pointing into the table) in the
 /// camera's image axes. Square-on it is `[0, 0]`; tilting the phone so
@@ -18,14 +19,15 @@ pub fn ball(pose: &Pose) -> [f64; 2] {
 }
 
 /// The camera against one target, in one frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Alignment {
     /// The aimed point in the picture (px), also when it is outside it
     /// (then only its direction from the centre is meaningful).
     pub aim_px: [f64; 2],
-    /// The patch around the aimed point (px, corners in order), when all
-    /// four project.
-    pub patch_px: Option<[[f64; 2]; 4]>,
+    /// The outline of the patch around the aimed point (px, in order):
+    /// its part the lens model can draw (see [`overlay::polygon`]), empty
+    /// when none is.
+    pub patch_px: Vec<[f64; 2]>,
     /// The ring's radius (px): the patch's half side as it looks from the
     /// target distance. The ring is centred in the picture.
     pub ring_px: f64,
@@ -51,9 +53,8 @@ pub fn align(pose: &Pose, k: &Intrinsics, target: &Target, half_mm: f64, target_
     let range_mm = norm(aim_cam);
     let reference = target_range_mm.unwrap_or(range_mm).max(1.0);
     let aim_px = guide_pixel(k, aim_cam);
-    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-        .map(|(sx, sy)| k.project(pose.to_cam([ax + sx * half_mm, ay + sy * half_mm, 0.0])));
-    let patch_px = corners.iter().all(Option::is_some).then(|| corners.map(|c| c.unwrap_or_default()));
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(sx, sy)| [ax + sx * half_mm, ay + sy * half_mm, 0.0]);
+    let patch_px = overlay::polygon(k, pose, &corners);
     let f = 0.5 * (k.fx + k.fy);
     let ring_px = f * half_mm / reference;
     let centre = [0.5 * k.width, 0.5 * k.height];

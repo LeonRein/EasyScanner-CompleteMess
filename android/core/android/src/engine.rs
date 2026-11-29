@@ -2381,8 +2381,9 @@ fn guidance_layers(o: &mut FrameOut, calib: &LiveCalibrator, board: &BoardSpec) 
         return;
     }
     let g = calib.guide();
-    if let Some(patch) = g.alignment().and_then(|a| a.patch_px) {
-        o.points(layer::CALIB_PATCH, &patch.map(|p| [p[0] as f32, p[1] as f32]));
+    if let Some(a) = g.alignment().filter(|a| a.patch_px.len() >= 3) {
+        let patch: Vec<[f32; 2]> = a.patch_px.iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
+        o.points(layer::CALIB_PATCH, &patch);
     }
     let current = g.current_index();
     let (w, hgt) = (board.width_mm(), board.height_mm());

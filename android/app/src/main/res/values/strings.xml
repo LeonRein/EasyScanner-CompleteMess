@@ -126,7 +126,7 @@
     <string name="calib_check_tilt">Tilt</string>
     <string name="calib_no_board">Board not found: hold the phone over it again, about as far away as at the first pose.</string>
     <string name="calib_blurred_first">The board is blurred: move closer or farther until it is sharp, as when you locked the focus.</string>
-    <string name="calib_blurred">The board is blurred here: keep the distance of the first pose.</string>
+    <string name="calib_blurred">The board is blurred here: hold the phone still, or skip the pose if it stays blurred.</string>
     <string name="calib_hold_still">Hold the phone still.</string>
     <string name="calib_board_blurred">The board is blurred: hold the phone still.</string>
     <string name="calib_lens_settling">Focus is settling. Hold on a moment.</string>

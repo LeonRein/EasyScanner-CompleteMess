@@ -2,6 +2,7 @@ package com.rawmechatronics.easyscanner
 
 import android.net.Uri
 import com.rawmechatronics.easyscanner.FrameResult.Calib
+import com.rawmechatronics.easyscanner.FrameResult.CalibFit
 import com.rawmechatronics.easyscanner.FrameResult.CalibPhase
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.FrameResult.Place
@@ -199,6 +200,27 @@ abstract class PanelLayoutTest(device: String, widthDp: Int, heightDp: Int, whol
         assertEquals(ctx.getString(R.string.calib_board_blurred), blurred?.text)
         val gone = guided.content(screen(Step.CALIBRATE, calibrating, frame(*lost, H.N_MARKERS to 0f))).notice
         assertEquals(ctx.getString(R.string.calib_no_board), gone?.text)
+    }
+
+    // one state, one message: a blurred first pose is a distance that does not fit yet
+    @Test
+    fun aBlurredFirstPoseIsADistanceThatDoesNotFit() {
+        val holding = arrayOf(
+            *collecting,
+            H.CALIB_PHASE to CalibPhase.HOLDING.toFloat(),
+            H.CALIB_FIT to (CalibFit.AIM or CalibFit.RANGE or CalibFit.TILT or CalibFit.STILL).toFloat(),
+            H.CALIB_RANGE_HINT to 0f,
+        )
+        val distance = ctx.getString(R.string.calib_check_distance)
+        val first = guided.content(screen(Step.CALIBRATE, calibrating, frame(*holding, H.CALIB_RANGE_MM to Float.NaN)))
+        assertTrue(first.status, first.status.orEmpty().contains(ctx.getString(R.string.calib_check_todo, distance)))
+        assertEquals(ctx.getString(R.string.calib_blurred_first), first.notice?.text)
+        // later poses keep the first one's distance: it fits, and the notice does not blame it
+        val later = guided.content(screen(Step.CALIBRATE, calibrating, frame(*holding)))
+        assertTrue(later.status, later.status.orEmpty().contains(ctx.getString(R.string.calib_check_ok, distance)))
+        val text = later.notice?.text.orEmpty()
+        assertEquals(ctx.getString(R.string.calib_blurred), text)
+        assertFalse(text, text.contains("distance", ignoreCase = true))
     }
 
     @Test

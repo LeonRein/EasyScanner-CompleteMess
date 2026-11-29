@@ -30,7 +30,7 @@ class ReleaseBuildTest {
     fun settingsLeftByADebugInstallChangeNothing() {
         PreferenceManager.getDefaultSharedPreferences(ctx).edit()
             .putBoolean("expert_mode", true)
-            .putBoolean("record_sessions", true)
+            .putBoolean(AppSettings.KEY_RECORD_SESSIONS, true)
             .putBoolean(AppSettings.KEY_DEBUG_OVERLAY, true)
             .commit()
         val st = AppSettings.load(ctx)

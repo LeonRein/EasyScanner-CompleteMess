@@ -86,7 +86,9 @@ class CameraCalibrationPanel(private val ctx: Context) {
         s.phase == CalibPhase.NO_BOARD && boardBlurred -> Notice(ctx.getString(R.string.calib_board_blurred), Notice.Level.INFO, Rank.NO_BOARD)
         s.phase == CalibPhase.NO_BOARD -> Notice(ctx.getString(R.string.calib_no_board), Notice.Level.WARNING, Rank.NO_BOARD)
         lensMoving -> Notice(ctx.getString(R.string.calib_lens_settling), Notice.Level.INFO, Rank.LENS_SETTLING)
-        s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.SHARP) -> Notice(
+        // at the first pose the distance is what is wrong (its check says so);
+        // later ones keep its distance, so it is not
+        s.blurred -> Notice(
             ctx.getString(if (s.firstTarget) R.string.calib_blurred_first else R.string.calib_blurred),
             Notice.Level.WARNING,
             Rank.BLURRED,

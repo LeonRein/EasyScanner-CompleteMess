@@ -14,7 +14,7 @@ what the engine is given and says, and changes nothing the engine decides.
 
 ## Recording on the phone
 
-1. Settings → *Development (debug build)* → **Field tape** on (default off).
+1. Settings → *Development (debug build)* → **Field tape** (on by default in debug builds: every real test is a regression source).
    From the next return to the scanner, every session is recorded.
 2. Use the app as usual. When something goes wrong or looks odd, tap the
    **red flag** over the picture (*Mark problem*). The full frames of the

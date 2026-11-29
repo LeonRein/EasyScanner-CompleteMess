@@ -10,15 +10,15 @@
             android:summary="Show the frame rate, pose, calibration and laser numbers over the camera picture (also: long press the board status)"
             android:defaultValue="false" />
         <SwitchPreferenceCompat
-            android:key="record_sessions"
+            android:key="record_raw_data"
             android:title="Save raw scan data"
             android:summary="Keeps what the camera and gyro saw in recording.jsonl next to the scan, and every camera calibration in calibration.jsonl, so they can be re-run and tuned later. About 20–40 MB per minute of scanning."
-            android:defaultValue="false" />
+            android:defaultValue="true" />
         <SwitchPreferenceCompat
-            android:key="field_tape"
+            android:key="field_tape_recording"
             android:title="Field tape"
             android:summary="Records each session for a replay on a computer: what the app showed and the engine said, a thumbnail a second, and full frames around each mark. Tap the red flag over the picture to mark a problem; long-press it to save the tapes to Download/EasyScanner/tapes."
-            android:defaultValue="false" />
+            android:defaultValue="@bool/field_tape_default" />
     </PreferenceCategory>
 
     <!-- these act in expert mode only: the guided steps decide them themselves -->

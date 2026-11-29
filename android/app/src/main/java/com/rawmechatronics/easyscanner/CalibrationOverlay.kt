@@ -82,7 +82,8 @@ class CalibrationOverlay(private val dp: Float) {
     /** The ring's radius (frame px) last published, kept through frames without one. */
     private var ringPx = Float.NaN
     private val path = Path()
-    private val pts = FloatArray(8)
+    /** The patch's outline (frame px, then view px), grown to the longest one seen. */
+    private var pts = FloatArray(128)
     private val vec = FloatArray(4)
 
     /** When the last view was taken (uptime ms), for the flash. */
@@ -110,7 +111,8 @@ class CalibrationOverlay(private val dp: Float) {
             if (!status.collecting) ringPx = Float.NaN
             return
         }
-        val fits = status.phase == CalibPhase.HOLDING || status.phase == CalibPhase.CAPTURED
+        // green with every tick on the panel (a blurred first pose has no distance yet)
+        val fits = status.phase == CalibPhase.CAPTURED || (status.phase == CalibPhase.HOLDING && status.poseChecks.all)
         val fw = r[H.FRAME_W]
         val fh = r[H.FRAME_H]
         drawPatch(canvas, r, m, fits)
@@ -151,20 +153,25 @@ class CalibrationOverlay(private val dp: Float) {
         if (sinceCapture < CHECK_MS) drawCheck(canvas, cx, cy, if (radius.isNaN()) 96 * dp else radius)
     }
 
-    /** The target's patch of the board, as it lies on the board now. */
+    /**
+     * The target's patch of the board, as it lies on the board now: the
+     * outline of its part the lens model can draw (`overlay::polygon`), its
+     * edges in pieces that follow the lens's bend.
+     */
     private fun drawPatch(canvas: Canvas, r: FrameResult, m: Matrix, fits: Boolean) {
-        var found = false
+        var n = 0
         r.forEachLayer { kind, stride, count, offset ->
-            if (kind == Layer.CALIB_PATCH && stride == 2 && count == 4) {
-                System.arraycopy(r.data, offset, pts, 0, 8)
-                found = true
+            if (kind == Layer.CALIB_PATCH && stride == 2 && count >= 3) {
+                if (pts.size < 2 * count) pts = FloatArray(2 * count)
+                System.arraycopy(r.data, offset, pts, 0, 2 * count)
+                n = count
             }
         }
-        if (!found) return
-        m.mapPoints(pts)
+        if (n == 0) return
+        m.mapPoints(pts, 0, pts, 0, n)
         path.reset()
         path.moveTo(pts[0], pts[1])
-        for (i in 1 until 4) path.lineTo(pts[2 * i], pts[2 * i + 1])
+        for (i in 1 until n) path.lineTo(pts[2 * i], pts[2 * i + 1])
         path.close()
         val c = if (fits) green else blue
         patchFill.color = Color.argb(110, Color.red(c), Color.green(c), Color.blue(c))

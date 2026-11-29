@@ -58,9 +58,18 @@ data class CalibrationStatus(
     /**
      * The pose's three checks, the one state that both the panel's ticks and
      * the overlay's rings show (docs/workflow.md 4.3, Screen): neither turns
-     * green without the other.
+     * green without the other. The first pose takes any distance the board
+     * is sharp at, so there a blurred board is a distance that does not fit,
+     * as its notice says ([CameraCalibrationPanel.notice]).
      */
-    val poseChecks get() = PoseChecks(square = fits(CalibFit.AIM), distance = fits(CalibFit.RANGE), tilt = fits(CalibFit.TILT))
+    val poseChecks get() = PoseChecks(
+        square = fits(CalibFit.AIM),
+        distance = fits(CalibFit.RANGE) && !(firstTarget && blurred),
+        tilt = fits(CalibFit.TILT),
+    )
+
+    /** Everything fits but the corners are not sharp enough for a view. */
+    val blurred get() = phase == CalibPhase.HOLDING && !fits(CalibFit.SHARP)
 
     /** Targets done (taken or skipped). */
     val finished get() = Integer.bitCount(doneMask) + Integer.bitCount(skippedMask)
@@ -80,7 +89,9 @@ data class CalibrationStatus(
     enum class Action { START, PAUSE, WAIT, RESUME, START_OVER, START_AGAIN }
 
     /** Whether the target's square, distance and tilt fit now; see [poseChecks]. */
-    data class PoseChecks(val square: Boolean, val distance: Boolean, val tilt: Boolean)
+    data class PoseChecks(val square: Boolean, val distance: Boolean, val tilt: Boolean) {
+        val all get() = square && distance && tilt
+    }
 
     companion object {
         fun of(r: FrameResult): CalibrationStatus {
