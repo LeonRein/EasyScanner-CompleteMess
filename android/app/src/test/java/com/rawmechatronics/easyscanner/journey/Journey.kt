@@ -155,8 +155,12 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
             if (count > 0 && kind in LASER_LAYERS) laser = true
         }
         if (r[FrameResult.H.LASER_POINTS] > 0f) laser = true
+        // what the core itself says ran this frame (h::RAN)
+        val ran = r[FrameResult.H.RAN].toInt()
+        val wrong = NOT_WHILE_CALIBRATING.filter { (bit, _) -> ran and (1 shl bit) != 0 }.map { it.second }
         return listOfNotNull(
             if (laser) watcher.report(s.t, "laser-while-calibrating", true, "The laser detector ran (and drew) during the camera calibration") else null,
+            if (wrong.isNotEmpty()) watcher.report(s.t, "ran-while-calibrating", true, "Ran during the camera calibration: ${wrong.joinToString()}") else null,
         )
     }
 
@@ -306,12 +310,23 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
         /** The person gives up this long after the flow got stuck (s). */
         const val GIVE_UP_S = 30.0
         private val LASER_LAYERS = setOf(Layer.LASER_RAW, Layer.LASER_IN, Layer.LASER_OUT, Layer.LASER_FIT)
+        /**
+         * Rows of the step x component matrix that never run in the
+         * Calibrate step, by their bit in h::RAN (the order of `Row` in
+         * core/android/src/workflow.rs).
+         */
+        private val NOT_WHILE_CALIBRATING = listOf(
+            8 to "laser detector", 9 to "laser classification", 10 to "laser plane collector",
+            11 to "laser plane check", 12 to "point cloud", 13 to "photo session",
+            21 to "laser overlay", 22 to "cloud overlay",
+        )
         private val HEADER = listOf(
             "detected" to FrameResult.H.DETECTED, "corners" to FrameResult.H.N_CORNERS, "k_ok" to FrameResult.H.K_OK,
             "calib_state" to FrameResult.H.CALIB_STATE, "calib_count" to FrameResult.H.CALIB_COUNT,
             "calib_target" to FrameResult.H.CALIB_TARGET_INDEX, "calib_phase" to FrameResult.H.CALIB_PHASE,
             "surface_views" to FrameResult.H.SURFACE_VIEWS, "surface_state" to FrameResult.H.SURFACE_STATE,
             "laser_points" to FrameResult.H.LASER_POINTS, "cam_z" to FrameResult.H.CAM_Z,
+            "step" to FrameResult.H.STEP, "ran" to FrameResult.H.RAN,
         )
     }
 }
