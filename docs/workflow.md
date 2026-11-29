@@ -414,15 +414,19 @@ Each step lists, in order:
     dropped, and the notice says *The camera changed its picture size; the
     poses start again*. Settings that change the size (size cap, frame rate)
     take effect only where the size is ALLOWED, and say so when changed.
-  - `T-3-too-few-corners`: checked twice. Early: after the first three
-    views, when their median of sharp corners is below 15. Late: when the
-    focal estimate above exceeds the remaining rounds. Either way the step
-    stops before the pass gets long, keeps the views, and says *At this
+  - `T-3-too-few-corners`: checked once, after a solve, when the focal
+    estimate above exceeds the views the plan can still collect (rounds
+    included). There is no early check from corner counts: Leon's first
+    three views had 11, 11, 12 sharp corners in a session that reaches K at
+    15 views, and 9, 11, 11 in one that cannot, so only the solve's σ tells a
+    workable setup from a hopeless one. Holds with fewer than 8 corners
+    already get `T-3-few-corners`. The step then stops,
+    keeps the views, and says *At this
     distance the squares are too big for enough sharp corners. Print a board
     with squares of at most X mm, or focus farther away.* X = d · W / (7 · f),
     for W the frame width in pixels, so that 7 squares span the picture.
     Actions: *Open the Focus step* and *Other board*; *Continue anyway* keeps
-    collecting, and the early check does not come back.
+    collecting up to the plan's end.
   - `T-3-solve-rejected`:
     - σ(f), σ(height) or the gyro out of its gate brings the next best poses.
     - Too few views, the RMS, or an implausible K adds four poses tilted 35°.
@@ -1027,3 +1031,5 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
     turned on the table during the pass biases it (`T-3-board-moved`).
 32. The focal gate is a fixed 0.2 % of f; there is no estimate of the poses
     still needed and no too-few-corners stop (4.3, `T-3-too-few-corners`).
+33. A hold with fewer than 8 corners in view is shown as blurred; there is no
+    CORNERS check (`T-3-few-corners`).
