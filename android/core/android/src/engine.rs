@@ -971,9 +971,17 @@ impl Engine {
                     Err(e) => format!("solved (rms {rms:.2}px) but NOT saved: {e}{record}"),
                 };
                 self.events |= ev::MESSAGES;
-                // the shape the calibration measured is a first (or another) measurement
-                if let Some(settled) = surface.and_then(|fit| self.surface.propose(&self.dir, fit)) {
-                    self.surface_settled(settled);
+                // the shape the calibration measured is a first (or another)
+                // measurement; one too loose to use leaves it to the monitor
+                if let Some(fit) = surface {
+                    let sigma = fit.height_sigma_mm;
+                    match self.surface.propose(&self.dir, fit) {
+                        Some(settled) => self.surface_settled(settled),
+                        None => {
+                            self.msgs.surface =
+                                format!("board shape from the calibration too uncertain (±{sigma:.2} mm) — measuring it through the new K")
+                        }
+                    }
                 }
             }
             Some(Outcome::Rejected(reason)) => {

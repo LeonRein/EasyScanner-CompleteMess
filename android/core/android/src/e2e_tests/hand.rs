@@ -93,7 +93,8 @@ impl Person {
         read_s: 1.2,
         max_speed_mm_s: 150.0,
         max_turn_deg_s: 50.0,
-        gain: 2.6,
+        // slower to react, so correcting as hard would overshoot every time
+        gain: 1.4,
         lag_s: 0.2,
         tremor_deg: 0.15,
         drift_mm_s: 6.0,
@@ -229,13 +230,9 @@ impl Hand {
         if s.phase != calib_phase::ALIGNING {
             return ([0.0; 3], [0.0; 3]);
         }
-        let (v, w) = self.toward(s);
+        // the ball read mirrored at first: the phone tilts away from its ring
         let confused = s.target.is_some_and(|i| i % 2 == 1) && t - self.target.1 < p.read_s + p.wrong_way_s;
-        if confused {
-            // the ball read mirrored: the phone tilts away from its ring
-            return (v, scale(w, -1.0));
-        }
-        (v, w)
+        self.toward_tilting(s, if confused { -1.0 } else { 1.0 })
     }
 
     /// Move the phone back toward orientation `r` and position `c`.
@@ -251,12 +248,17 @@ impl Hand {
 
     /// Move so `s`'s patch goes to its ring and its ball to its ring.
     fn toward(&self, s: &Screen) -> (V3, V3) {
+        self.toward_tilting(s, 1.0)
+    }
+
+    /// [`Self::toward`], tilting `sense` (1, or −1 the wrong way round).
+    fn toward_tilting(&self, s: &Screen, sense: f64) -> (V3, V3) {
         let p = self.person;
         let Some(aim) = s.aim else { return ([0.0; 3], [0.0; 3]) };
         // tilt: turn so the ball rolls toward its ring; the ball is the
         // board's normal in the camera, which a turn ω moves by (−ω_y, ω_x)
         let e = [s.ball_target[0] - s.ball[0], s.ball_target[1] - s.ball[1]];
-        let w = limit([p.gain * e[1], -p.gain * e[0], 0.0], p.max_turn_deg_s.to_radians());
+        let w = limit(scale([p.gain * e[1], -p.gain * e[0], 0.0], sense), p.max_turn_deg_s.to_radians());
         // aim: slide so the patch moves to the ring; the ring's size tells
         // how many millimetres a pixel is at the board
         let mm_per_px = 45.0 / s.ring_px.max(1.0);

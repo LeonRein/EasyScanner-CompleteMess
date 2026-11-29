@@ -66,6 +66,7 @@ class ExpertPanels(private val ctx: Context, private val actions: ExpertActions)
                     progress = c?.let { calib.progress(it) },
                     status = c?.let { calib.status(it) },
                     notice = c?.let { calib.notice(it) },
+                    topic = c?.targetIndex,
                     detail = details,
                     primary = c?.let { calib.primary(it, actions::command) }
                         ?: startPause(false) { actions.command(Cmd.CALIB_START) },

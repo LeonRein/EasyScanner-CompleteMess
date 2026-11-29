@@ -14,6 +14,7 @@ import com.rawmechatronics.easyscanner.FrameResult.Layer
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -63,7 +64,7 @@ class CalibrationOverlay(private val dp: Float) {
     private val ball = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 12 * dp
+        textSize = 14 * dp
         textAlign = Paint.Align.CENTER
     }
     private val flash = Paint().apply { style = Paint.Style.FILL }
@@ -75,6 +76,7 @@ class CalibrationOverlay(private val dp: Float) {
         color = Color.WHITE
     }
     private val rect = RectF()
+    private val corners = FloatArray(4)
     private val path = Path()
     private val pts = FloatArray(8)
     private val vec = FloatArray(4)
@@ -117,7 +119,13 @@ class CalibrationOverlay(private val dp: Float) {
             canvas.drawArc(rect, -90f, 360f * status.hold, false, holdArc)
         }
         drawArrow(canvas, r, m, cx, cy, radius)
-        drawLevel(canvas, r, status, m, canvas.width.toFloat())
+        // the level sits in the picture's top-right corner, also where the
+        // picture does not fill the view
+        corners[0] = 0f; corners[1] = 0f; corners[2] = fw; corners[3] = fh
+        m.mapPoints(corners)
+        val right = min(canvas.width.toFloat(), max(corners[0], corners[2]))
+        val top = max(0f, min(corners[1], corners[3]))
+        drawLevel(canvas, r, status, m, right, top)
         if (sinceCapture < CHECK_MS) drawCheck(canvas, cx, cy, radius)
     }
 
@@ -152,13 +160,15 @@ class CalibrationOverlay(private val dp: Float) {
         m.mapPoints(vec, 0, vec, 0, 1)
         val (dx, dy) = vec[0] - cx to vec[1] - cy
         val dist = hypot(dx, dy)
-        if (dist < 2.5f * radius) return
+        if (dist < 1.8f * radius) return
         val a = atan2(dy, dx)
-        val tip = min(dist - radius * 0.5f, radius * 1.9f)
+        val tip = min(dist - radius * 0.3f, radius * 1.9f)
         val base = radius * 1.15f
         val (ux, uy) = cos(a) to sin(a)
         val (nx, ny) = -uy to ux
         val head = 16 * dp
+        // no room for a shaft: the square is next to the ring and in sight
+        if (tip - head * 1.6f < base) return
         path.reset()
         path.moveTo(cx + ux * tip, cy + uy * tip)
         path.lineTo(cx + ux * (tip - head * 1.6f) + nx * head, cy + uy * (tip - head * 1.6f) + ny * head)
@@ -177,10 +187,10 @@ class CalibrationOverlay(private val dp: Float) {
      * its ring is the target tilt. Directions go through [m] like the picture,
      * so "toward the top edge" on the level is toward the phone's top edge.
      */
-    private fun drawLevel(canvas: Canvas, r: FrameResult, status: CalibrationStatus, m: Matrix, viewWidth: Float) {
+    private fun drawLevel(canvas: Canvas, r: FrameResult, status: CalibrationStatus, m: Matrix, pictureRight: Float, pictureTop: Float) {
         val size = 92 * dp
-        val left = viewWidth - size - 12 * dp
-        val top = 64 * dp
+        val left = pictureRight - size - 12 * dp
+        val top = max(64 * dp, pictureTop + 12 * dp)
         rect.set(left, top, left + size, top + size + 18 * dp)
         canvas.drawRoundRect(rect, 14 * dp, 14 * dp, card)
         val cx = left + size / 2
@@ -192,14 +202,15 @@ class CalibrationOverlay(private val dp: Float) {
         val (tx, ty) = screenVector(m, r[H.CALIB_BALL_TARGET_X], r[H.CALIB_BALL_TARGET_Y], scale)
         val (bx, by) = screenVector(m, r[H.CALIB_BALL_X], r[H.CALIB_BALL_Y], scale)
         val tilted = status.fits(CalibFit.TILT)
-        val ringR = (r[H.CALIB_BALL_RING].takeUnless { it.isNaN() } ?: 0.1f) * scale
+        // never smaller than the ball, or a flat pose's ring hides under it
+        val ringR = max((r[H.CALIB_BALL_RING].takeUnless { it.isNaN() } ?: 0.1f) * scale, BALL_RADIUS * dp + 4 * dp)
         ring.color = if (tilted) green else Color.WHITE
         ring.pathEffect = if (tilted) null else dashed
         canvas.drawCircle(cx + tx, cy + ty, ringR, ring)
         val bLen = hypot(bx, by)
         val clamp = if (bLen > outer) outer / bLen else 1f
         ball.color = if (tilted) green else ballColor
-        canvas.drawCircle(cx + bx * clamp, cy + by * clamp, 7 * dp, ball)
+        canvas.drawCircle(cx + bx * clamp, cy + by * clamp, BALL_RADIUS * dp, ball)
         canvas.drawText(tiltLabel, cx, top + size + 12 * dp, label)
     }
 
@@ -232,6 +243,8 @@ class CalibrationOverlay(private val dp: Float) {
     companion object {
         /** The level's edge, as the sine of the tilt there (≈ 40°). */
         const val LEVEL_EDGE = 0.64f
+        /** The tilt ball's radius (dp). */
+        const val BALL_RADIUS = 7f
         const val FLASH_MS = 180L
         const val CHECK_MS = 700L
     }

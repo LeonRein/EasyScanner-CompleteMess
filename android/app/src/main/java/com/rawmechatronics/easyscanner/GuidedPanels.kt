@@ -208,12 +208,13 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             return PanelContent(
                 title = title,
                 instruction = c?.let { calib.instruction(it) }
-                    ?: ctx.getString(if (c?.state == Calib.REJECTED) R.string.instr_calibrate_rejected else R.string.instr_calibrate),
+                    ?: ctx.getString(R.string.instr_calibrate),
                 help = help,
                 progress = c?.let { calib.progress(it) },
                 status = c?.let { calib.status(it) } ?: status,
                 notice = c?.let { calib.notice(it) }
                     ?: s.calibStopped?.let { Notice(it, Notice.Level.WARNING) },
+                topic = c?.targetIndex,
                 primary = c?.let { calib.primary(it, actions::calibration) }
                     ?: PanelAction(ctx.getString(R.string.act_start), icon = R.drawable.ic_play_arrow) { actions.calibration(Cmd.CALIB_START) },
                 secondary = c?.let { calib.skip(it, actions::calibration) },
@@ -233,12 +234,12 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 overflow = listOf(again, remeasure),
             )
         }
-        // the camera is calibrated; the same movement finishes the board shape and the gyro,
-        // with nothing to press: the progress tells how far it is
+        // the camera is calibrated; the board shape, then the gyro, each with
+        // one thing to do and nothing to press: the progress tells how far it is
         val moving = s.frame?.viewMoving == true
         return PanelContent(
             title = title,
-            instruction = ctx.getString(R.string.instr_calibrate_finish),
+            instruction = ctx.getString(if (rd.shapeMeasured) R.string.instr_calibrate_gyro else R.string.instr_calibrate_finish),
             help = help,
             progress = if (rd.shapeMeasured) {
                 null
@@ -248,9 +249,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             },
             status = status,
             notice = when {
-                !rd.shapeMeasured && moving -> Notice(ctx.getString(R.string.hold_still), Notice.Level.WARNING)
                 !rd.shapeMeasured && s.shapeRechecking -> Notice(ctx.getString(R.string.shape_rechecking), Notice.Level.INFO)
-                !rd.gyroReady -> Notice(ctx.getString(R.string.motion_turn_phone), Notice.Level.INFO)
+                !rd.shapeMeasured && moving -> Notice(ctx.getString(R.string.hold_still), Notice.Level.INFO)
                 else -> null
             },
             primary = null,

@@ -76,8 +76,9 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         canvas.save()
         canvas.concat(m)
         r.forEachLayer { kind, stride, count, offset ->
-            // while calibrating, the target square says enough about the board
-            if (kind == Layer.GRID && status.collecting) return@forEachLayer
+            // while calibrating, the target square says enough about the board:
+            // no corners, grid, outline or axes
+            if (status.collecting && kind in CALIBRATION_HIDDEN) return@forEachLayer
             val paint = paints[kind] ?: return@forEachLayer
             val base = paint.strokeWidth
             paint.strokeWidth = base / s // widths are in screen pixels
@@ -88,5 +89,10 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         canvas.restore()
         // in view pixels: the ring and the level keep their size on any screen
         calib.draw(canvas, r, status, m, s, SystemClock.uptimeMillis())
+    }
+
+    private companion object {
+        /** Layers left out while the calibration collects views. */
+        val CALIBRATION_HIDDEN = setOf(Layer.CORNERS, Layer.GRID, Layer.OUTLINE, Layer.AXIS_X, Layer.AXIS_Y, Layer.AXIS_Z)
     }
 }

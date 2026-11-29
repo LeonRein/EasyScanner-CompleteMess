@@ -79,9 +79,12 @@
     <string name="distance_cm">%1$s cm</string>
     <string name="title_calibrate">Calibrate</string>
     <string name="instr_calibrate">Press Start. The screen then shows one pose at a time.</string>
-    <string name="instr_calibrate_finish">Camera done. Keep moving the phone over the board and holding it still now and then until the board shape and the gyro are done too.</string>
+    <string name="instr_calibrate_finish">Camera done. Now hold the phone still over the board for a second at a time, from a few slightly different angles, until the board shape is measured.</string>
+    <string name="instr_calibrate_gyro">Camera and board done. Now turn the phone slowly a little left and right, then forward and back, until the gyro is done.</string>
+    <string name="instr_calibrate_solving">Computing the calibration. This takes a few seconds; you can put the phone down.</string>
+    <string name="instr_calibrate_paused">Paused. Press Resume to go on with pose %1$d.</string>
     <string name="instr_calibrate_done">Camera, board shape and gyro are measured for this session.</string>
-    <string name="help_calibrate">One pass measures three things at the locked focus: the camera lens, the shape of the board as it lies now, and the gyro.\n\nAfter Start the screen shows one pose at a time, about 13 in all:\n• The blue square is a spot on the board. Move the phone until it sits in the white circle in the middle of the picture. Its size tells the distance: the square should fill the circle.\n• The ball shows how the phone is tilted against the board, like a marble that rolls to the lowered edge. Tilt the phone until the ball sits in its ring. The text says which edge to lower and by how much.\n• When everything fits, the circle turns green and fills up. Hold still until it is full: the phone vibrates and the next pose follows.\n\nThe first pose sets the distance for all others: hold the phone where the board is sharp, as when you locked the focus. A pose you cannot reach can be skipped; if the result needs it, a few more poses follow by themselves.\n\nThe camera and the board are measured in every session, because the board lies a little differently every time and the focus is locked anew.</string>
+    <string name="help_calibrate">One pass measures three things at the locked focus: the camera lens, the shape of the board as it lies now, and the gyro.\n\nAfter Start the screen shows one pose at a time, about 13 in all:\n• The blue square is a spot on the board. Move the phone until it covers the white circle in the middle of the picture. Its size tells the distance: the square just covers the circle.\n• The ball shows how the phone is tilted against the board, like a marble that rolls to the lowered edge. Tilt the phone until the ball sits in its ring. The text says which edge to lower and by how much.\n• When everything fits, the circle turns green and fills up. Hold still until it is full: the phone vibrates and the next pose follows.\n\nThe first pose sets the distance for all others: hold the phone where the board is sharp, as when you locked the focus. A pose you cannot reach can be skipped; if the result needs it, a few more poses follow by themselves.\n\nThe camera and the board are measured in every session, because the board lies a little differently every time and the focus is locked anew.</string>
     <string name="check_camera">Camera</string>
     <string name="check_shape">Board shape</string>
     <string name="check_gyro">Gyro</string>
@@ -127,9 +130,9 @@
 
     <!-- the guided camera calibration: one target pose at a time -->
     <string name="calib_progress">Pose %1$d of %2$d</string>
-    <string name="calib_instr_first">Hold the phone flat over the board, about as far away as when you locked the focus, and bring the blue square into the circle.</string>
-    <string name="calib_instr_flat">Hold the phone flat over the board and move it until the blue square sits in the circle.</string>
-    <string name="calib_instr_tilt">Lower the phone\'s %1$s about %2$d° toward the table, until the ball sits in its ring. Keep the blue square in the circle.</string>
+    <string name="calib_instr_first">Hold the phone flat over the board, about as far away as when you locked the focus, so that the blue square covers the circle.</string>
+    <string name="calib_instr_flat">Hold the phone flat over the board and move it until the blue square covers the circle.</string>
+    <string name="calib_instr_tilt">Lower the phone\'s %1$s about %2$d° toward the table, until the ball sits in its ring. Keep the blue square over the circle.</string>
     <string name="side_top">top edge</string>
     <string name="side_bottom">bottom edge</string>
     <string name="side_left">left edge</string>
@@ -138,18 +141,17 @@
     <string name="side_top_right">top-right corner</string>
     <string name="side_bottom_left">bottom-left corner</string>
     <string name="side_bottom_right">bottom-right corner</string>
-    <string name="calib_fits">Fits. Hold still until the ring is full.</string>
     <string name="calib_check_ok">✓ %1$s</string>
     <string name="calib_check_todo">○ %1$s</string>
     <string name="calib_check_square">Square</string>
     <string name="calib_check_distance">Distance</string>
+    <string name="calib_check_closer">Closer</string>
+    <string name="calib_check_farther">Farther</string>
     <string name="calib_check_tilt">Tilt</string>
     <string name="calib_no_board">Board not found: hold the phone over it again, about as far away as at the first pose.</string>
     <string name="calib_blurred_first">The board is blurred: move closer or farther until it is sharp, as when you locked the focus.</string>
     <string name="calib_blurred">The board is blurred here: keep the distance of the first pose.</string>
     <string name="calib_hold_still">Hold the phone still.</string>
-    <string name="calib_closer">Move a little closer to the board.</string>
-    <string name="calib_farther">Move a little farther from the board.</string>
     <string name="calib_more_poses">%1$s A few more poses follow.</string>
     <string name="calib_start_over">Start over to try again.</string>
     <string name="act_skip_pose">Skip this pose</string>
@@ -264,6 +266,5 @@
     <string name="laser_not_flat">The lines do not lie on one plane. Keep the board empty and vary the tilt, or tap Save now.</string>
     <string name="check_laser">Laser</string>
     <string name="check_motion">Motion</string>
-    <string name="instr_calibrate_rejected">Not saved yet. Do what the note below says.</string>
     <string name="instr_scan_paused">Paused. Resume to scan on, or Finish to save the scan.</string>
 </resources>

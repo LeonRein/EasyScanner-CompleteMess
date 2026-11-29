@@ -31,6 +31,11 @@ data class PanelContent(
     /** Something that needs the user's attention before going on. */
     val notice: Notice? = null,
     /**
+     * What the step is asking for now, e.g. the calibration's pose: when it
+     * changes, a notice still held about the last one is dropped at once.
+     */
+    val topic: Any? = null,
+    /**
      * The step's main action; none while the step runs by itself with
      * nothing for the user to press (its progress says what goes on).
      */

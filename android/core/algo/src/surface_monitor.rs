@@ -128,8 +128,12 @@ pub struct SurfaceMonitor {
 impl SurfaceMonitor {
     /// Seconds between fits.
     pub const REFIT_S: f64 = 2.0;
-    /// A fit must pin the height down to this (mm, one sigma) to be used.
-    pub const MAX_SIGMA_MM: f64 = 0.15;
+    /// A fit must pin the height down to this (mm, one sigma, worst over
+    /// the corners' area) to be used. The σ scales with the corners'
+    /// reprojection RMS, which is 0.1–0.3 px for a phone lens that the
+    /// k1/k2 model does not follow exactly; 0.25 mm keeps the shape well
+    /// inside the scan's own error at that RMS.
+    pub const MAX_SIGMA_MM: f64 = 0.25;
     /// Views fitting one shape worse than this (px RMS) do not show one
     /// placement of the board.
     pub const MAX_RMS_PX: f64 = 1.0;

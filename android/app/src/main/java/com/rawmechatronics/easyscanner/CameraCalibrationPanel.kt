@@ -23,6 +23,10 @@ class CameraCalibrationPanel(private val ctx: Context) {
 
     /** What the current target asks, in one sentence that only changes with the target. */
     fun instruction(s: CalibrationStatus): String? = when {
+        s.state == Calib.SOLVING -> ctx.getString(R.string.instr_calibrate_solving)
+        // why, and what now, at once in the instruction rather than in a delayed notice
+        s.state == Calib.REJECTED -> rejectionText(s.rejection) + " " + ctx.getString(R.string.calib_start_over)
+        s.state == Calib.PAUSED && s.finished > 0 -> ctx.getString(R.string.instr_calibrate_paused, (s.targetIndex ?: s.finished) + 1)
         s.state != Calib.COLLECTING || s.targetIndex == null -> null
         s.firstTarget -> ctx.getString(R.string.calib_instr_first)
         s.squareOn -> ctx.getString(R.string.calib_instr_flat)
@@ -39,31 +43,34 @@ class CameraCalibrationPanel(private val ctx: Context) {
         } else null
     }
 
-    /** Which of the target's three asks fit now: shown with the progress. */
+    /**
+     * Which of the target's three asks fit now, always the same three words
+     * in the same places, shown with the progress; a distance that does not
+     * fit says which way. While the pose is held all three are ticked and
+     * the filling ring says the rest.
+     */
     fun status(s: CalibrationStatus): String? {
         if (!s.collecting || s.targetIndex == null) return null
-        return when (s.phase) {
-            CalibPhase.HOLDING, CalibPhase.CAPTURED -> ctx.getString(R.string.calib_fits)
-            CalibPhase.ALIGNING -> listOf(
-                s.fits(CalibFit.AIM) to R.string.calib_check_square,
-                s.fits(CalibFit.RANGE) to R.string.calib_check_distance,
-                s.fits(CalibFit.TILT) to R.string.calib_check_tilt,
-            ).joinToString("   ") { (ok, label) -> ctx.getString(if (ok) R.string.calib_check_ok else R.string.calib_check_todo, ctx.getString(label)) }
-            else -> null
+        val held = s.phase == CalibPhase.HOLDING || s.phase == CalibPhase.CAPTURED
+        val distance = when {
+            held || s.fits(CalibFit.RANGE) || s.rangeHint == 0 -> R.string.calib_check_distance
+            s.rangeHint > 0 -> R.string.calib_check_closer
+            else -> R.string.calib_check_farther
         }
+        return listOf(
+            (held || s.fits(CalibFit.AIM)) to R.string.calib_check_square,
+            (held || s.fits(CalibFit.RANGE)) to distance,
+            (held || s.fits(CalibFit.TILT)) to R.string.calib_check_tilt,
+        ).joinToString("   ") { (ok, label) -> ctx.getString(if (ok) R.string.calib_check_ok else R.string.calib_check_todo, ctx.getString(label)) }
     }
 
     /** The one thing that keeps the view from being taken, if any; [PanelView] holds it steady. */
     fun notice(s: CalibrationStatus): Notice? = when {
-        s.state == Calib.REJECTED -> Notice(rejectionText(s.rejection) + " " + ctx.getString(R.string.calib_start_over), Notice.Level.WARNING)
         !s.collecting -> null
         s.phase == CalibPhase.NO_BOARD -> Notice(ctx.getString(R.string.calib_no_board), Notice.Level.WARNING)
         s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.SHARP) ->
             Notice(ctx.getString(if (s.firstTarget) R.string.calib_blurred_first else R.string.calib_blurred), Notice.Level.WARNING)
         s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.STILL) -> Notice(ctx.getString(R.string.calib_hold_still), Notice.Level.INFO)
-        // the distance is the one thing left: say which way
-        s.phase == CalibPhase.ALIGNING && s.fits(CalibFit.AIM) && s.fits(CalibFit.TILT) && s.rangeHint != 0 ->
-            Notice(ctx.getString(if (s.rangeHint > 0) R.string.calib_closer else R.string.calib_farther), Notice.Level.INFO)
         s.retryReason != 0 -> Notice(ctx.getString(R.string.calib_more_poses, rejectionText(s.retryReason)), Notice.Level.INFO)
         else -> null
     }

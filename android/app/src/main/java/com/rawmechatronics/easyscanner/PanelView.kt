@@ -40,6 +40,8 @@ class PanelView(
     }
 
     fun render(c: PanelContent) {
+        // a notice about the last pose must not stay into the next one
+        if (c.topic != content?.topic) notice.reset()
         content = c
         // the guided steps' header line; in expert mode the tool modes take
         // the title's place, and help moves into the overflow menu
