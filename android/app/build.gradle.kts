@@ -13,6 +13,16 @@ val rustApi = 29
 
 val rustAbis = (findProperty("easyscanner.abis") as String? ?: "arm64-v8a")
     .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+/**
+ * The Rust core's cargo features per build type. The development aids
+ * (Record sessions: calibration.jsonl, recording.jsonl, frame dumps; the
+ * field tape, docs/field-tape.md) exist only in the debug build
+ * (docs/workflow.md, P12): the release core is built without them.
+ */
+val rustVariants = mapOf(
+    "debug" to listOf("recording", "expert", "field-tape"),
+    "release" to emptyList(),
+)
 val abiTriples = mapOf(
     "arm64-v8a" to "aarch64-linux-android",
     "x86_64" to "x86_64-linux-android",
@@ -109,6 +119,10 @@ android {
         }
     }
 
+    // each build type packages its own core: only debug has the development recordings
+    rustVariants.keys.forEach { variant ->
+        sourceSets[variant].jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs/$variant"))
+    }
 }
 
 /** The OpenCV AAR itself, for the headers and per-ABI .so the Rust core links to. */
@@ -156,86 +170,77 @@ fun hostTag(): String {
     }
 }
 
-/**
- * The Rust core of one build type. Debug builds carry the development aids
- * (cargo feature `field-tape`, docs/field-tape.md); release builds contain
- * none of their code. Each build type has its own cargo target directory,
- * so switching between them does not rebuild the other.
- */
-class RustCore(val buildType: String, val features: List<String>) {
-    val targetDir: File = if (features.isEmpty()) coreDir.resolve("target") else coreDir.resolve("target/app-$buildType")
-    val jniLibsDir = layout.buildDirectory.dir("rustJniLibs/$buildType")
-    fun library(triple: String) = targetDir.resolve("$triple/release/libeasyscanner_core.so")
-}
+/** Where cargo builds the core for one build type: features differ, so the outputs must not share a directory. */
+fun rustTargetDir(variant: String) = coreDir.resolve("target/app-$variant")
 
-val rustCores = listOf(RustCore("debug", listOf("field-tape")), RustCore("release", emptyList()))
-
-android.sourceSets {
-    rustCores.forEach { core -> getByName(core.buildType).jniLibs.srcDir(core.jniLibsDir) }
-}
-
-rustCores.forEach { core ->
-    val variant = core.buildType.replaceFirstChar { it.uppercase() }
-    val cargoTasks = rustAbis.map { abi ->
-        val triple = abiTriples[abi] ?: error("no Rust target for ABI $abi")
-        tasks.register<Exec>("cargoBuild$variant-$abi") {
-            group = "rust"
-            description = "Build the Rust core for $abi (${core.buildType})"
-            dependsOn(extractOpenCvPrefab)
-            workingDir = coreDir
-            inputs.files(fileTree(coreDir) {
-                include("**/*.rs", "**/Cargo.toml", "Cargo.lock")
-                exclude("target/**")
-            })
-            inputs.property("opencv", opencvVersion)
-            inputs.property("features", core.features)
-            outputs.file(core.library(triple))
-            val featureArgs = if (core.features.isEmpty()) emptyList() else listOf("--features", core.features.joinToString(","))
-            commandLine(
-                listOf("cargo", "build", "--release", "--target", triple, "-p", "easyscanner-core", "--target-dir", core.targetDir.absolutePath) +
-                    featureArgs,
-            )
-            doFirst {
-                val ndk = androidComponents.sdkComponents.ndkDirectory.get().asFile
-                val tc = ndk.resolve("toolchains/llvm/prebuilt/${hostTag()}")
-                val win = hostTag().startsWith("windows")
-                val exe = if (win) ".exe" else ""
-                val clangTarget = "$triple$rustApi"
-                val libclang = localProps.getProperty("libclang.dir") ?: System.getenv("LIBCLANG_PATH")
-                    ?: throw GradleException(
-                        "libclang not found: set libclang.dir in local.properties or LIBCLANG_PATH (README → Toolchain)"
-                    )
-                val prefab = opencvPrefab.get().asFile
-                val envTriple = triple.replace('-', '_')
-                val cargoTriple = envTriple.uppercase()
-                // forward slashes: OPENCV_CLANG_ARGS is shell-split, backslashes would be escapes
-                fun p(f: File) = f.absolutePath.replace('\\', '/')
-                environment("CC_$envTriple", p(tc.resolve("bin/clang$exe")))
-                environment("CXX_$envTriple", p(tc.resolve("bin/clang++$exe")))
-                environment("AR_$envTriple", p(tc.resolve("bin/llvm-ar$exe")))
-                environment("CFLAGS_$envTriple", "--target=$clangTarget")
-                environment("CXXFLAGS_$envTriple", "--target=$clangTarget")
-                environment("CARGO_TARGET_${cargoTriple}_LINKER", p(tc.resolve("bin/clang$exe")))
-                environment("CARGO_TARGET_${cargoTriple}_RUSTFLAGS", "-C link-arg=--target=$clangTarget")
-                // the binding generator asks this compiler for its system include
-                // order; the NDK's target wrapper reports the Android one
-                environment("CLANG_PATH", p(tc.resolve(if (win) "bin/$clangTarget-clang++.cmd" else "bin/$clangTarget-clang++")))
-                environment("LIBCLANG_PATH", libclang)
-                environment("OPENCV_INCLUDE_PATHS", p(prefab.resolve("include")))
-                environment("OPENCV_LINK_PATHS", p(prefab.resolve("libs/android.$abi")))
-                environment("OPENCV_LINK_LIBS", "opencv_java4")
-                environment("OPENCV_DISABLE_PROBES", "pkg_config,cmake,vcpkg_cmake,vcpkg")
-                environment(
-                    "OPENCV_CLANG_ARGS",
-                    "--target=$clangTarget --sysroot=${p(tc.resolve("sysroot"))} -resource-dir ${p(tc.resolve("lib/clang").listFiles()!!.first())}",
+fun cargoTask(variant: String, abi: String): TaskProvider<Exec> {
+    val triple = abiTriples[abi] ?: error("no Rust target for ABI $abi")
+    val features = rustVariants.getValue(variant)
+    return tasks.register<Exec>("cargoBuild-$variant-$abi") {
+        group = "rust"
+        description = "Build the Rust core for $abi, $variant build"
+        dependsOn(extractOpenCvPrefab)
+        workingDir = coreDir
+        inputs.files(fileTree(coreDir) {
+            include("**/*.rs", "**/Cargo.toml", "Cargo.lock")
+            exclude("target/**")
+        })
+        inputs.property("opencv", opencvVersion)
+        inputs.property("features", features)
+        outputs.file(rustTargetDir(variant).resolve("$triple/release/libeasyscanner_core.so"))
+        val featureArgs = if (features.isEmpty()) emptyList() else listOf("--features", features.joinToString(","))
+        commandLine(
+            listOf("cargo", "build", "--release", "--target", triple, "-p", "easyscanner-core") +
+                listOf("--target-dir", rustTargetDir(variant).absolutePath) + featureArgs,
+        )
+        doFirst {
+            val ndk = androidComponents.sdkComponents.ndkDirectory.get().asFile
+            val tc = ndk.resolve("toolchains/llvm/prebuilt/${hostTag()}")
+            val win = hostTag().startsWith("windows")
+            val exe = if (win) ".exe" else ""
+            val clangTarget = "$triple$rustApi"
+            val libclang = localProps.getProperty("libclang.dir") ?: System.getenv("LIBCLANG_PATH")
+                ?: throw GradleException(
+                    "libclang not found: set libclang.dir in local.properties or LIBCLANG_PATH (README → Toolchain)"
                 )
-            }
+            val prefab = opencvPrefab.get().asFile
+            val envTriple = triple.replace('-', '_')
+            val cargoTriple = envTriple.uppercase()
+            // forward slashes: OPENCV_CLANG_ARGS is shell-split, backslashes would be escapes
+            fun p(f: File) = f.absolutePath.replace('\\', '/')
+            environment("CC_$envTriple", p(tc.resolve("bin/clang$exe")))
+            environment("CXX_$envTriple", p(tc.resolve("bin/clang++$exe")))
+            environment("AR_$envTriple", p(tc.resolve("bin/llvm-ar$exe")))
+            environment("CFLAGS_$envTriple", "--target=$clangTarget")
+            environment("CXXFLAGS_$envTriple", "--target=$clangTarget")
+            environment("CARGO_TARGET_${cargoTriple}_LINKER", p(tc.resolve("bin/clang$exe")))
+            environment("CARGO_TARGET_${cargoTriple}_RUSTFLAGS", "-C link-arg=--target=$clangTarget")
+            // the binding generator asks this compiler for its system include
+            // order; the NDK's target wrapper reports the Android one
+            environment("CLANG_PATH", p(tc.resolve(if (win) "bin/$clangTarget-clang++.cmd" else "bin/$clangTarget-clang++")))
+            environment("LIBCLANG_PATH", libclang)
+            environment("OPENCV_INCLUDE_PATHS", p(prefab.resolve("include")))
+            environment("OPENCV_LINK_PATHS", p(prefab.resolve("libs/android.$abi")))
+            environment("OPENCV_LINK_LIBS", "opencv_java4")
+            environment("OPENCV_DISABLE_PROBES", "pkg_config,cmake,vcpkg_cmake,vcpkg")
+            environment(
+                "OPENCV_CLANG_ARGS",
+                "--target=$clangTarget --sysroot=${p(tc.resolve("sysroot"))} -resource-dir ${p(tc.resolve("lib/clang").listFiles()!!.first())}",
+            )
         }
     }
-    val copyRustLibs = tasks.register<Copy>("copyRustLibs$variant") {
-        dependsOn(cargoTasks)
-        rustAbis.forEach { abi -> from(core.library(abiTriples.getValue(abi))) { into(abi) } }
-        into(core.jniLibsDir)
+}
+
+rustVariants.keys.forEach { variant ->
+    val name = variant.replaceFirstChar { it.uppercase() }
+    val builds = rustAbis.map { abi -> cargoTask(variant, abi) }
+    val copy = tasks.register<Copy>("copyRustLibs$name") {
+        dependsOn(builds)
+        rustAbis.forEach { abi ->
+            from(rustTargetDir(variant).resolve("${abiTriples.getValue(abi)}/release/libeasyscanner_core.so")) { into(abi) }
+        }
+        into(layout.buildDirectory.dir("rustJniLibs/$variant"))
     }
-    tasks.matching { it.name == "pre${variant}Build" }.configureEach { dependsOn(copyRustLibs) }
+    // AGP creates pre<Variant>Build once the variants exist
+    tasks.matching { it.name == "pre${name}Build" }.configureEach { dependsOn(copy) }
 }

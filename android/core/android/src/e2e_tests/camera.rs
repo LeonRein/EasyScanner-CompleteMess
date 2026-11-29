@@ -16,7 +16,8 @@ use opencv::imgproc;
 use opencv::prelude::*;
 use scan_algo::board_surface::BoardSurface;
 use scan_algo::config::BoardSpec;
-use scan_algo::geom::{Intrinsics, Pose};
+use scan_algo::geom::{Intrinsics, M3, Pose, V3, add, mat_mul, mat_t_vec, rotation_vector, scale, transpose};
+use scan_algo::imu::GyroSample;
 
 use scan_algo::rolling::RowClock;
 
@@ -366,5 +367,66 @@ impl Rng {
     /// A standard normal sample (sum of four uniforms, close enough for noise).
     fn gauss(&mut self) -> f64 {
         ((0..4).map(|_| self.uniform()).sum::<f64>() - 2.0) * 3f64.sqrt()
+    }
+}
+
+/// The phone's gyroscope: its axes turned against the camera's as on a
+/// phone (Android's sensor frame against the camera's), a small constant
+/// bias and white noise, sampled at 200 Hz on the camera's clock.
+pub(super) struct Gyro {
+    /// IMU→camera rotation: `rate_cam = cam_from_imu · rate_imu`.
+    pub cam_from_imu: M3,
+    bias: V3,
+    noise: f64,
+    /// Next sample (s).
+    next_s: f64,
+    rng: u64,
+}
+
+impl Gyro {
+    const RATE_HZ: f64 = 200.0;
+
+    /// A phone's back camera held in portrait: image right is the device's
+    /// down, image down its left, the view axis out of its back.
+    pub fn phone(start_s: f64) -> Gyro {
+        Gyro {
+            cam_from_imu: [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            // 0.2 °/s of residual bias, 0.06 °/s of noise per sample
+            bias: [0.0035, -0.002, 0.003],
+            noise: 0.001,
+            next_s: start_s,
+            rng: 0x9e37_79b9_7f4a_7c15,
+        }
+    }
+
+    /// The `cam_from_imu` setting for the engine, as the app reports it.
+    pub fn mount_json(&self) -> String {
+        format!(r#","cam_from_imu":{:?}"#, self.cam_from_imu)
+    }
+
+    /// The samples up to `until_s`, of a camera at `pose_at(t)` (board →
+    /// camera); `t0_ns` is the camera clock at 0 s.
+    pub fn samples(&mut self, pose_at: impl Fn(f64) -> Pose, until_s: f64, t0_ns: i64) -> Vec<GyroSample> {
+        let mut out = Vec::new();
+        while self.next_s <= until_s {
+            let (t, h) = (self.next_s, 1e-4);
+            // R(t + h) = exp(−ω·h)·R(t), ω in the camera frame
+            let turn = mat_mul(&pose_at(t + 0.5 * h).r, &transpose(&pose_at(t - 0.5 * h).r));
+            let rate_cam = scale(rotation_vector(&turn), -1.0 / h);
+            let noise = [self.gauss(), self.gauss(), self.gauss()];
+            let rate = add(add(mat_t_vec(&self.cam_from_imu, rate_cam), self.bias), scale(noise, self.noise));
+            out.push(GyroSample { t_ns: t0_ns + (t * 1e9) as i64, rate });
+            self.next_s += 1.0 / Self::RATE_HZ;
+        }
+        out
+    }
+
+    fn gauss(&mut self) -> f64 {
+        let mut uniform = || {
+            self.rng = self.rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.rng >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        };
+        let (a, b) = (uniform(), uniform());
+        (-2.0 * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos()
     }
 }

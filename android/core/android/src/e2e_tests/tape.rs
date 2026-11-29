@@ -25,7 +25,7 @@ fn record_session(root: &Path) -> std::path::PathBuf {
     // a saved file the replay must start from
     fs::write(engine_dir.join("note.json"), "{\"saved\":true}").unwrap();
     let mut b = Bridge::new(engine_dir).unwrap();
-    b.configure(&configure_json(k, "")).unwrap();
+    b.configure(&configure_json(k, "", "")).unwrap();
     let settings = r#"{"app":{"build":"e2e"},"settings":{"pre_s":10,"post_s":10,"thumb_every_s":0.2}}"#;
     let dir = b.tap().start(&root.join("tapes"), settings).unwrap();
     b.tap().note(r#"{"type":"step","step":"CALIBRATE"}"#).unwrap();
@@ -119,7 +119,7 @@ fn a_tape_started_late_says_so_and_a_full_clip_budget_marks_without_pixels() {
     let engine_dir = root.join("engine");
     fs::create_dir_all(&engine_dir).unwrap();
     let mut b = Bridge::new(engine_dir).unwrap();
-    b.configure(&configure_json(k, "")).unwrap();
+    b.configure(&configure_json(k, "", "")).unwrap();
     let r = Renderer::new();
     let yuv = r.render(&k, &pose(500.0, 0.1, 0.1, 0.0, [0.0, 0.0]), None);
     let clock = |ts| RowClock { start_ns: ts, readout_ns: 0, exposure_ns: 0, height: yuv.h as f64 };

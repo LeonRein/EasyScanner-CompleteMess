@@ -4,16 +4,23 @@
 //! focal-uncertainty gates.
 //!
 //! The views also measure the board's shape (`scan_algo::board_surface`):
-//! a printed board is rarely flat, and a K solved for a flat one absorbs
-//! the warp. So the shape is fitted from the solve's poses, and K solved
-//! again with the corners where the shape puts them.
+//! a printed board is rarely flat, a K solved for a flat one absorbs the
+//! warp, and a warp seen through the wrong K is wrong. So the flat solve
+//! only starts one bundle adjustment of the camera, the shape and every
+//! view's pose together ([`board_surface::fit_with_camera`]), whose joint
+//! covariance says how well each is known. When the camera or the shape
+//! is not known well enough, the same covariance picks the poses that help
+//! most ([`next_view`]), and they are asked for next.
 
 use opencv::calib3d;
 use opencv::core::{self, Mat, Point2f, Point3f, Size, TermCriteria, Vector};
 use opencv::prelude::*;
-use scan_algo::board_surface::{self, BoardSurface, SurfaceFit, SurfaceView};
+use scan_algo::board_surface::{self, BoardSurface, CameraFit, MIN_DEGREE, SurfaceFit, SurfaceView};
+use scan_algo::calib_guide::next_view::{self, Goal, NextPoses, Optimism, Viewing, Want};
+use scan_algo::calib_guide::{PlanCfg, Target};
 use scan_algo::config::{BoardSpec, intrinsics_plausible};
 use scan_algo::geom::{Intrinsics, Pose};
+use scan_algo::surface_monitor::SurfaceMonitor;
 
 use crate::board::{make_board, pose_from};
 
@@ -41,9 +48,12 @@ pub struct Calibration {
     pub sigma: [f64; 4],
     /// Views dropped as outliers before the final solve.
     pub dropped: usize,
-    /// The board's shape measured with it, when asked for and the views
-    /// determined one.
+    /// The board's shape measured with it, when asked for: the highest
+    /// degree the views determine, else the best determined one (see
+    /// [`SurfaceFit::height_sigma_mm`]).
     pub surface: Option<SurfaceFit>,
+    /// `k` was held fixed: only the shape was measured.
+    pub k_fixed: bool,
 }
 
 /// Why a solve's result was not saved.
@@ -56,10 +66,21 @@ pub enum Rejection {
     HighRms { rms: f64, limit: f64 },
     /// The solved K is no camera a phone has.
     Implausible { rms: f64, k: Intrinsics },
-    /// The views fit, but do not pin the focal length down.
-    FocalUncertain { rms: f64, sigma: f64, f: f64 },
+    /// The views fit, but do not pin the focal length down; `next` are the
+    /// poses that would help most.
+    FocalUncertain { rms: f64, sigma: f64, f: f64, next: NextPoses },
     /// OpenCV failed, or the solver thread died.
     SolverFailed(String),
+    /// K is good, but the views do not pin the board's shape down: the
+    /// worst height sigma (mm), where on the board it is (mm), and the
+    /// poses that would help most.
+    ShapeUncertain { rms: f64, sigma_mm: f64, at_mm: [f64; 2], next: NextPoses },
+    /// The camera delivered another frame size while views were held (it
+    /// refused the locked size after a resume): the views were dropped.
+    SizeChanged,
+    /// K and the shape pass, but the phone's gyro is not fitted yet: the
+    /// tilted poses that would help most follow.
+    GyroUnfitted { rms: f64, next: NextPoses },
 }
 
 impl Rejection {
@@ -71,14 +92,21 @@ impl Rejection {
             Rejection::Implausible { .. } => 3,
             Rejection::FocalUncertain { .. } => 4,
             Rejection::SolverFailed(_) => 5,
+            Rejection::ShapeUncertain { .. } => 6,
+            Rejection::SizeChanged => 7,
+            Rejection::GyroUnfitted { .. } => 8,
         }
     }
 
     /// The solve's reprojection RMS, when it got that far.
     pub fn rms(&self) -> Option<f64> {
         match self {
-            Rejection::HighRms { rms, .. } | Rejection::Implausible { rms, .. } | Rejection::FocalUncertain { rms, .. } => Some(*rms),
-            Rejection::TooFewViews { .. } | Rejection::SolverFailed(_) => None,
+            Rejection::HighRms { rms, .. }
+            | Rejection::Implausible { rms, .. }
+            | Rejection::FocalUncertain { rms, .. }
+            | Rejection::ShapeUncertain { rms, .. }
+            | Rejection::GyroUnfitted { rms, .. } => Some(*rms),
+            Rejection::TooFewViews { .. } | Rejection::SolverFailed(_) | Rejection::SizeChanged => None,
         }
     }
 }
@@ -93,6 +121,11 @@ impl std::fmt::Display for Rejection {
             }
             Rejection::FocalUncertain { sigma, f: focal, .. } => write!(f, "focal length uncertain (±{sigma:.1} px of {focal:.0})"),
             Rejection::SolverFailed(e) => write!(f, "solver failed: {e}"),
+            Rejection::GyroUnfitted { .. } => write!(f, "the gyro is not calibrated yet — it needs the phone turned more"),
+            Rejection::SizeChanged => write!(f, "the camera changed its picture size — the poses start again"),
+            Rejection::ShapeUncertain { sigma_mm, at_mm, .. } => {
+                write!(f, "board shape uncertain (±{sigma_mm:.2} mm at {:.0}, {:.0} mm)", at_mm[0], at_mm[1])
+            }
         }
     }
 }
@@ -109,18 +142,42 @@ pub struct ViewCorners {
     pub ids: Vec<i32>,
 }
 
+/// How the views were planned, for planning more.
+#[derive(Clone)]
+pub struct Planning {
+    /// The distance the views were taken at (mm).
+    pub range_mm: f64,
+    pub cfg: PlanCfg,
+    /// The poses already taken, not to be asked for again.
+    pub taken: Vec<Target>,
+    /// How far short of their predictions the rounds so far fell.
+    pub optimism: Optimism,
+}
+
 /// What a solve needs from the views, and whether it measures the shape.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Limits {
     pub min_corners: usize,
     pub min_views: usize,
+    /// Measure the board's shape, with height terms up to this degree.
     pub surface_degree: Option<u8>,
+    /// A shape the views do not determine rejects the solve (more views
+    /// follow); otherwise K is saved and the shape left undetermined.
+    pub surface_required: bool,
+    /// How the views were planned; without it no poses are proposed.
+    pub planning: Option<Planning>,
+    /// Hold the camera at this calibration and measure only the board's
+    /// shape (`T-3-remeasure`).
+    pub fixed_k: Option<Intrinsics>,
+    /// The phone's gyro is not fitted yet: a solve in its other gates is
+    /// rejected for tilted poses (the fit needs the phone turned).
+    pub gyro_required: bool,
 }
 
 /// Solve K from `views`, behind the RMS, plausibility and focal
 /// uncertainty gates.
 pub fn solve(spec: BoardSpec, views: &[ViewCorners], (w, h): (u32, u32), seed: Intrinsics, limits: Limits) -> opencv::Result<Outcome> {
-    let Limits { min_corners, min_views, surface_degree } = limits;
+    let Limits { min_corners, min_views, surface_degree, surface_required, planning, fixed_k, gyro_required } = limits;
     let board = make_board(&spec)?;
     let mut obj_all: Vector<Vector<Point3f>> = Vector::new();
     let mut img_all: Vector<Vector<Point2f>> = Vector::new();
@@ -148,6 +205,9 @@ pub fn solve(spec: BoardSpec, views: &[ViewCorners], (w, h): (u32, u32), seed: I
     // the distortion starts from zero, as it always did
     let seed = Intrinsics { dist: [0.0; 5], ..seed };
     let size = Size::new(w as i32, h as i32);
+    if let Some(k) = fixed_k {
+        return remeasure(&spec, k, surface_degree.unwrap_or(MIN_DEGREE), &obj_all, &img_all, planning.as_ref(), surface_required);
+    }
     let mut solved = calibrate(&obj_all, &img_all, size, &seed)?;
 
     // views far worse than the rest (blurred, a misdetected corner): drop
@@ -160,24 +220,21 @@ pub fn solve(spec: BoardSpec, views: &[ViewCorners], (w, h): (u32, u32), seed: I
         solved = calibrate(&obj_all, &img_all, size, &solved.k)?;
     }
 
-    // the board's shape from the solve's poses, then K again with the
-    // corners on that shape; kept when it fits the views better. The shape
-    // seen through a K that absorbed part of the warp is off by that part
-    // (up to ~0.5 mm from close partial views): it only keeps the warp out
-    // of K. The board is measured again through the saved K.
-    let mut surface = None;
-    if let Some(degree) = surface_degree
-        && let Some(fit) = measure_surface(&spec, degree, &solved, &obj_all, &img_all)?
-    {
-        let warped = on_surface(&obj_all, &fit.surface);
-        let again = calibrate(&warped, &img_all, size, &solved.k)?;
-        if again.rms < solved.rms {
-            // the shape once more, seen through the K it gave
-            surface = measure_surface(&spec, degree, &again, &obj_all, &img_all)?.or(Some(fit));
-            solved = again;
+    // the camera, the board's shape and the poses at once, starting from
+    // the flat solve; without a shape model, the flat solve is the result
+    let joint = surface_degree.and_then(|degree| joint_fit(&spec, degree, &solved, &obj_all, &img_all, false));
+    // a shape the views leave open inflates the camera's uncertainty in
+    // the joint fit; when no more views are asked for it, the camera of the
+    // flat solve is saved and the shape left to the views that follow
+    let shape_open = joint.as_ref().is_some_and(|j| !determined(j.surface.height_sigma_mm));
+    let (out, rms, sigma) = match &joint {
+        Some(j) if surface_required || !shape_open => {
+            let k = Intrinsics { dist: [j.k.dist[0], j.k.dist[1], 0.0, 0.0, 0.0], ..j.k };
+            (k, j.surface.rms_px, [j.k_sigma[0], j.k_sigma[1], j.k_sigma[2], j.k_sigma[3]])
         }
-    }
-    let Solved { k: out, rms, sigma, .. } = solved;
+        _ => (solved.k, solved.rms, solved.sigma),
+    };
+    let surface = joint.as_ref().map(|j| j.surface.clone());
 
     let limit = MAX_RMS_PX * (w as f64 / 1920.0).max(1.0);
     if !rms.is_finite() || rms > limit {
@@ -186,10 +243,70 @@ pub fn solve(spec: BoardSpec, views: &[ViewCorners], (w, h): (u32, u32), seed: I
     if !intrinsics_plausible(&out) {
         return Ok(Outcome::Rejected(Rejection::Implausible { rms, k: out }));
     }
+    // what is not known well enough yet, and the poses that help most
+    let next = |want: fn(Optimism) -> Want| match (&joint, &planning, solved.poses.last()) {
+        (Some(j), Some(plan), Some(last)) => {
+            let viewing = Viewing { range_mm: plan.range_mm, spin_deg: Viewing::spin_of(last), area_mm: covered(&obj_all) };
+            next_view::next_targets(j, &spec, &plan.cfg, &viewing, &GOAL, &plan.taken, want(plan.optimism), NEXT_POSES)
+        }
+        _ => NextPoses::default(),
+    };
     if !(sigma[0] <= MAX_FOCAL_SIGMA_REL * out.fx && sigma[1] <= MAX_FOCAL_SIGMA_REL * out.fy) {
-        return Ok(Outcome::Rejected(Rejection::FocalUncertain { rms, sigma: sigma[0].max(sigma[1]), f: out.fx }));
+        return Ok(Outcome::Rejected(Rejection::FocalUncertain { rms, sigma: sigma[0].max(sigma[1]), f: out.fx, next: next(Want::Goal) }));
     }
-    Ok(Outcome::Solved(Box::new(Calibration { k: out, rms, sigma, dropped, surface })))
+    if surface_required {
+        let (sigma_mm, at_mm) = surface
+            .as_ref()
+            .map_or((f64::INFINITY, [0.5 * spec.width_mm(), 0.5 * spec.height_mm()]), |f| (f.height_sigma_mm, f.least_certain_mm));
+        if !determined(sigma_mm) {
+            return Ok(Outcome::Rejected(Rejection::ShapeUncertain { rms, sigma_mm, at_mm, next: next(Want::Goal) }));
+        }
+    }
+    if gyro_required {
+        return Ok(Outcome::Rejected(Rejection::GyroUnfitted { rms, next: next(|_| Want::Turns) }));
+    }
+    Ok(Outcome::Solved(Box::new(Calibration { k: out, rms, sigma, dropped, surface, k_fixed: false })))
+}
+
+/// The board's shape through the camera `k` held fixed (`T-3-remeasure`):
+/// each view posed through `k`, then the shape and the poses fitted
+/// together, behind the shape's gate, with the next best poses for it.
+fn remeasure(
+    spec: &BoardSpec,
+    k: Intrinsics,
+    degree: u8,
+    obj: &Vector<Vector<Point3f>>,
+    img: &Vector<Vector<Point2f>>,
+    planning: Option<&Planning>,
+    surface_required: bool,
+) -> opencv::Result<Outcome> {
+    let km = Mat::from_slice_2d(&[[k.fx, 0.0, k.cx], [0.0, k.fy, k.cy], [0.0, 0.0, 1.0]])?;
+    let d = Mat::from_slice(&k.dist)?;
+    let mut poses = Vec::with_capacity(obj.len());
+    for (o, i) in obj.iter().zip(img.iter()) {
+        let (mut r, mut t) = (Mat::default(), Mat::default());
+        if !calib3d::solve_pnp(&o, &i, &km, &d, &mut r, &mut t, false, calib3d::SOLVEPNP_ITERATIVE)? {
+            return Ok(Outcome::Rejected(Rejection::SolverFailed("a view could not be posed".into())));
+        }
+        poses.push(pose_from(&r, &t)?);
+    }
+    let solved = Solved { k, rms: f64::NAN, sigma: [0.0; 4], view_errors: Vec::new(), poses };
+    let Some(fit) = joint_fit(spec, degree, &solved, obj, img, true) else {
+        return Ok(Outcome::Rejected(Rejection::SolverFailed("the shape fit failed".into())));
+    };
+    let rms = fit.surface.rms_px;
+    if !determined(fit.surface.height_sigma_mm) && surface_required {
+        let next = match (planning, solved.poses.last()) {
+            (Some(plan), Some(last)) => {
+                let viewing = Viewing { range_mm: plan.range_mm, spin_deg: Viewing::spin_of(last), area_mm: covered(obj) };
+                next_view::next_targets(&fit, spec, &plan.cfg, &viewing, &GOAL, &plan.taken, Want::Goal(plan.optimism), NEXT_POSES)
+            }
+            _ => NextPoses::default(),
+        };
+        let (sigma_mm, at_mm) = (fit.surface.height_sigma_mm, fit.surface.least_certain_mm);
+        return Ok(Outcome::Rejected(Rejection::ShapeUncertain { rms, sigma_mm, at_mm, next }));
+    }
+    Ok(Outcome::Solved(Box::new(Calibration { k, rms, sigma: [0.0; 4], dropped: 0, surface: Some(fit.surface), k_fixed: true })))
 }
 
 /// One `calibrateCamera` result.
@@ -266,14 +383,30 @@ fn calibrate(obj: &Vector<Vector<Point3f>>, img: &Vector<Vector<Point2f>>, size:
     Ok(Solved { k, rms, sigma, view_errors, poses })
 }
 
-/// The board's shape from a solve's views and poses, when they determine it.
-fn measure_surface(
+/// A shape this well determined is used (see [`SurfaceMonitor::MAX_SIGMA_MM`]).
+fn determined(sigma_mm: f64) -> bool {
+    sigma_mm.is_finite() && sigma_mm <= SurfaceMonitor::MAX_SIGMA_MM
+}
+
+/// What a calibration must reach before it is saved: the focal lengths
+/// as [`MAX_FOCAL_SIGMA_REL`], the shape as [`SurfaceMonitor::MAX_SIGMA_MM`].
+const GOAL: Goal = Goal { max_height_sigma_mm: SurfaceMonitor::MAX_SIGMA_MM, max_focal_sigma_rel: MAX_FOCAL_SIGMA_REL };
+/// Poses asked for after a solve that fell short.
+const NEXT_POSES: usize = 2;
+
+/// The joint fit of the camera, the board's shape and the poses from the
+/// flat solve's views: with height terms up to `degree`, or the highest
+/// degree below it whose shape the views determine (a few close partial
+/// views pin a bowl or a twist down where they cannot pin finer waves);
+/// when none is, the best determined one.
+fn joint_fit(
     spec: &BoardSpec,
     degree: u8,
     solved: &Solved,
     obj: &Vector<Vector<Point3f>>,
     img: &Vector<Vector<Point2f>>,
-) -> opencv::Result<Option<SurfaceFit>> {
+    camera_fixed: bool,
+) -> Option<CameraFit> {
     let views: Vec<SurfaceView> = obj
         .iter()
         .zip(img.iter())
@@ -285,12 +418,35 @@ fn measure_surface(
         })
         .collect();
     let (bw, bh) = (spec.width_mm(), spec.height_mm());
-    Ok(board_surface::fit(&solved.k, &BoardSurface::for_board(bw, bh, degree), &views, bw, bh))
+    let mut best: Option<CameraFit> = None;
+    for d in (MIN_DEGREE..=degree.max(MIN_DEGREE)).rev() {
+        let start = BoardSurface::for_board(bw, bh, d);
+        let fit = if camera_fixed {
+            board_surface::fit_with_fixed_camera(&solved.k, &start, &views, bw, bh)
+        } else {
+            board_surface::fit_with_camera(&solved.k, &start, &views, bw, bh)
+        };
+        let Some(fit) = fit else { continue };
+        if determined(fit.surface.height_sigma_mm) {
+            return Some(fit);
+        }
+        if best.as_ref().is_none_or(|b| fit.surface.height_sigma_mm < b.surface.height_sigma_mm) {
+            best = Some(fit);
+        }
+    }
+    best
 }
 
-/// The views' board points moved onto `surface`.
-fn on_surface(obj: &Vector<Vector<Point3f>>, surface: &BoardSurface) -> Vector<Vector<Point3f>> {
-    obj.iter().map(|o| o.iter().map(|p| Point3f::new(p.x, p.y, surface.height(f64::from(p.x), f64::from(p.y)) as f32)).collect()).collect()
+/// The part of the board the views' corners cover (mm, min and max corner).
+fn covered(obj: &Vector<Vector<Point3f>>) -> [[f64; 2]; 2] {
+    let mut area = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+    for p in obj.iter().flat_map(|o| o.into_iter()) {
+        for (a, v) in [f64::from(p.x), f64::from(p.y)].into_iter().enumerate() {
+            area[0][a] = area[0][a].min(v);
+            area[1][a] = area[1][a].max(v);
+        }
+    }
+    area
 }
 
 #[cfg(test)]

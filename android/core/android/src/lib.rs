@@ -11,9 +11,11 @@ mod calib;
 mod engine;
 mod frame_out;
 mod session_calib;
+mod size_benchmark;
 mod surface;
 #[cfg(feature = "field-tape")]
 pub mod tape;
+mod workflow;
 
 #[cfg(test)]
 mod e2e_tests;

@@ -10,7 +10,6 @@ import android.view.ViewGroup
 import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceManager
 import org.json.JSONObject
 import java.io.File
@@ -24,7 +23,7 @@ import java.io.File
  * Everything here runs on the main thread; the core is reached through
  * [FrameProcessor.withCore].
  */
-internal class FieldTapeTools : DevTools {
+internal class FieldTape {
     private val main = Handler(Looper.getMainLooper())
     private var activity: AppCompatActivity? = null
     private var processor: FrameProcessor? = null
@@ -38,14 +37,14 @@ internal class FieldTapeTools : DevTools {
     private var lastPanel: String? = null
     private var lastNotice: Notice? = null
 
-    override fun attach(activity: AppCompatActivity, processor: FrameProcessor, topActions: ViewGroup) {
+    fun attach(activity: AppCompatActivity, processor: FrameProcessor, topActions: ViewGroup) {
         this.activity = activity
         this.processor = processor
         this.topActions = topActions
         if (enabled(activity)) start()
     }
 
-    override fun detach() {
+    fun detach() {
         finish("the scanner screen closed")
         removeButton()
         activity = null
@@ -53,7 +52,7 @@ internal class FieldTapeTools : DevTools {
         topActions = null
     }
 
-    override fun lifecycle(state: String) {
+    fun lifecycle(state: String) {
         // the switch may have changed in the settings meanwhile
         val act = activity
         if (state == "resume" && act != null && enabled(act) != (running != null || starting)) {
@@ -62,13 +61,13 @@ internal class FieldTapeTools : DevTools {
         note(JSONObject().put("type", "lifecycle").put("state", state))
     }
 
-    override fun step(name: String) {
+    fun step(name: String) {
         if (name == lastStep) return
         lastStep = name
         note(JSONObject().put("type", "step").put("step", name))
     }
 
-    override fun panel(content: PanelContent, notice: Notice?) {
+    fun panel(content: PanelContent, notice: Notice?) {
         if (running == null) return
         val key = listOf(content.title, content.instruction, content.status, content.primary?.label).joinToString("\u0000")
         if (key != lastPanel) {
@@ -90,11 +89,7 @@ internal class FieldTapeTools : DevTools {
         }
     }
 
-    override fun tap(label: String) = note(JSONObject().put("type", "tap").put("label", label))
-
-    override fun addSettings(fragment: PreferenceFragmentCompat) {
-        fragment.addPreferencesFromResource(R.xml.dev_preferences)
-    }
+    fun tap(label: String) = note(JSONObject().put("type", "tap").put("label", label))
 
     private fun start() {
         val act = activity ?: return

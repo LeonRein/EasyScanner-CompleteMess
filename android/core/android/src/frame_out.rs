@@ -109,7 +109,9 @@ pub mod h {
     /// What fits of the current target: `calib_fit` bits.
     pub const CALIB_FIT: usize = 72;
     /// How fast the board's corners move in the image (px/s at 1920 px
-    /// wide; NaN when unknown), and the fastest a measuring view may move
+    /// wide), from the gyro's turn rate where no corner is in view (a
+    /// board blurred away reads as moving); NaN when neither is known. With
+    /// it the fastest a measuring view may move
     /// (`gate::ViewGateCfg`): the camera calibration and the board-shape
     /// views wait for the phone to be held still.
     pub const VIEW_SPEED: usize = 73;
@@ -150,7 +152,16 @@ pub mod h {
     /// Why the targets added since were needed: the rejection code of the
     /// last solve (`calib::Rejection::code`), 0 when none was rejected.
     pub const CALIB_RETRY_REASON: usize = 92;
-    pub const LEN: usize = 93;
+    /// The guided step the engine runs for (`workflow::Step` code; 0 expert).
+    pub const STEP: usize = 93;
+    /// The matrix rows that ran (or drew) this frame: `workflow::Row::bit`s.
+    pub const RAN: usize = 94;
+    /// The shape check after placing the object (`T-5-placed`):
+    /// `placement_check::PlacementState` code, 0 outside the scan's `place`.
+    pub const PLACE_CHECK: usize = 95;
+    /// Views that check has taken, of `placement_check::VIEWS`.
+    pub const PLACE_VIEWS: usize = 96;
+    pub const LEN: usize = 97;
 }
 
 /// One-shot event bits in `h::EVENTS`.
@@ -160,11 +171,14 @@ pub mod ev {
     pub const PLANE_SAVED: u32 = 4;
     /// take a photo keyframe now (the app requests a still)
     pub const PHOTO_DUE: u32 = 8;
-    /// a saved calibration became this session's (`cmd::ADOPT_SAVED`):
-    /// like `INTRINSICS_SAVED`, what was measured through the old one is redone
+    /// a calibration became this session's, solved or a saved one taken
+    /// (`cmd::ADOPT_SAVED`): what was measured through the old one is redone.
+    /// It does not depend on the file write (`INTRINSICS_SAVED`)
     pub const CALIBRATION_ADOPTED: u32 = 16;
     /// a calibration view was taken (the app confirms it with a haptic)
     pub const CALIB_CAPTURED: u32 = 32;
+    /// the camera calibration's solve was accepted (with `CALIBRATION_ADOPTED`)
+    pub const CALIBRATION_SOLVED: u32 = 64;
 }
 
 /// Values of `h::CALIB_PHASE`.
@@ -199,7 +213,8 @@ pub mod calib_target {
 
 /// Values of `h::LASER_STATE`.
 pub mod laser_state {
-    /// stripe detection is switched off in the settings
+    /// stripe detection does not run: this step has no laser detector
+    /// (docs/workflow.md, section 9), or expert mode switched it off
     pub const OFF: f64 = 0.0;
     /// on, but no stripe in this frame
     pub const NONE: f64 = 1.0;

@@ -4,9 +4,11 @@
 //! The views come from [`scan_algo::calib_guide`]: the user is shown one
 //! target pose at a time and the view is taken when it is held there,
 //! still and sharp. When every target is done (or skipped), the set is
-//! solved. A rejected solve adds a few steeper targets and goes on
-//! collecting by itself, up to [`MAX_EXTRA_ROUNDS`] times; only then does
-//! the calibration stop and ask for a fresh start.
+//! solved, the camera and the board's shape together. A solve that does
+//! not pin either down adds the targets that help most (the solve picks
+//! them from its covariance; a few steeper ones after other rejections) and
+//! goes on collecting by itself, up to [`MAX_EXTRA_ROUNDS`] times; only
+//! then does the calibration stop and ask for a fresh start.
 //!
 //! ```text
 //!            start                 every target done or skipped
@@ -19,6 +21,7 @@
 //!    └──── reset / start ◀─────────────────────────────────────────────┘
 //! ```
 
+#[cfg(feature = "recording")]
 pub mod record;
 mod solve;
 
@@ -26,12 +29,13 @@ use std::thread::JoinHandle;
 
 use opencv::core::{Point2f, Vector};
 use opencv::prelude::*;
-use scan_algo::calib_guide::{Guide, GuideCfg, Observation, Phase, PlanCfg};
+use scan_algo::calib_guide::next_view::{NextPoses, Optimism};
+use scan_algo::calib_guide::{Guide, GuideCfg, Observation, Phase, PlanCfg, TargetState};
 use scan_algo::config::BoardSpec;
 use scan_algo::geom::{Intrinsics, Pose};
 
 pub use solve::{Calibration, Outcome, Rejection};
-use solve::{Limits, ViewCorners};
+use solve::{Limits, Planning, ViewCorners};
 
 /// Where the calibration is, as the app reads it from `h::CALIB_STATE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,10 +59,13 @@ pub enum Start {
 }
 
 /// Rejected solves that add targets before the calibration gives up.
-pub const MAX_EXTRA_ROUNDS: usize = 2;
+pub const MAX_EXTRA_ROUNDS: usize = 4;
 /// Fewest views a solve is tried with: fewer cannot pin K and the
 /// distortion down from partial views.
 pub const MIN_VIEWS: usize = 8;
+/// Views a shape-only pass needs at least (`start_remeasure`): the five
+/// square-on targets, one of them skipped.
+pub const REMEASURE_MIN_VIEWS: usize = 4;
 
 /// One frame offered to the calibration while it collects.
 pub struct Frame<'a> {
@@ -77,6 +84,8 @@ pub struct Frame<'a> {
     /// [`ImageMotion::REF_WIDTH`](scan_algo::image_motion::ImageMotion::REF_WIDTH));
     /// `None` until two frames saw the board.
     pub image_speed: Option<f64>,
+    /// The lens does not report stationary at its lock: no view is taken.
+    pub lens_moving: bool,
 }
 
 /// The fastest image motion (px/s at the reference width) a view is taken
@@ -97,6 +106,8 @@ pub enum Step {
 
 pub struct LiveCalibrator {
     spec: BoardSpec,
+    /// A shape-only pass through this camera (`start_remeasure`).
+    fixed_k: Option<Intrinsics>,
     min_corners: usize,
     state: CalibState,
     guide: Guide,
@@ -108,12 +119,19 @@ pub struct LiveCalibrator {
     /// The stillest frame of the hold so far, with its speed: the view
     /// taken when the hold is full.
     stillest: Option<(f64, ViewCorners)>,
+    /// The shortfall predicted for the poses asked for last, to learn
+    /// [`Self::optimism`] from once their views are solved.
+    predicted: Option<f64>,
+    /// How far the rounds fell short of their predictions: learnt over the
+    /// calibrator's life, as it is the person's hand and the phone's camera.
+    optimism: Optimism,
 }
 
 impl LiveCalibrator {
     pub fn new(spec: BoardSpec) -> Self {
         LiveCalibrator {
             spec,
+            fixed_k: None,
             min_corners: 8,
             state: CalibState::Idle,
             guide: new_guide(spec),
@@ -123,6 +141,8 @@ impl LiveCalibrator {
             rejection: None,
             last_rms: None,
             stillest: None,
+            predicted: None,
+            optimism: Optimism::PRIOR,
         }
     }
 
@@ -188,12 +208,30 @@ impl LiveCalibrator {
                 Start::Resumed
             }
             _ => {
+                self.fixed_k = None;
                 self.clear_views();
                 Start::Fresh
             }
         };
         self.state = CalibState::Collecting;
         Some(how)
+    }
+
+    /// Measure the board's shape again with the camera held at `k`: the
+    /// square-on targets, then the next best poses for the shape
+    /// (`T-3-remeasure`). Drops any views collected so far.
+    pub fn start_remeasure(&mut self, k: Intrinsics) -> Option<Start> {
+        if self.state == CalibState::Solving {
+            return None;
+        }
+        self.fixed_k = Some(k);
+        self.clear_views();
+        self.state = CalibState::Collecting;
+        Some(Start::Fresh)
+    }
+
+    fn min_views(&self) -> usize {
+        if self.fixed_k.is_some() { REMEASURE_MIN_VIEWS } else { MIN_VIEWS }
     }
 
     /// Stop collecting and keep the views, for a later `start`.
@@ -209,6 +247,7 @@ impl LiveCalibrator {
     /// its own.
     pub fn reset(&mut self) {
         self.job = None;
+        self.fixed_k = None;
         self.clear_views();
         self.state = CalibState::Idle;
         self.last_rms = None;
@@ -220,6 +259,10 @@ impl LiveCalibrator {
         self.wh = None;
         self.guide = new_guide(self.spec);
         self.rejection = None;
+        self.predicted = None;
+        if self.fixed_k.is_some() {
+            self.guide.keep_square_on();
+        }
     }
 
     /// The user cannot reach the current target: go on with the next.
@@ -236,9 +279,11 @@ impl LiveCalibrator {
             return Step::Idle;
         }
         if self.wh.is_some_and(|wh| wh != f.wh) {
-            // views of one solve share one resolution; the engine keeps the
-            // size while views are held, so this is a camera reopened anew
+            // views of one solve share one resolution; the app keeps the
+            // size while views are held, so the camera refused it after a
+            // resume: start over, and say why
             self.clear_views();
+            self.rejection = Some(Rejection::SizeChanged);
         }
         let sharp_count = f.sharp_corners.len();
         // the first view sets the distance of all others: when it looks
@@ -247,7 +292,7 @@ impl LiveCalibrator {
         let first_square_on = self.guide.range_mm().is_none() && self.guide.current().is_some_and(|t| t.tilt.is_square_on());
         let sharp = sharp_count >= self.min_corners && (!first_square_on || 5 * sharp_count >= 4 * f.measured_corners);
         let speed = f.image_speed.filter(|v| v.is_finite());
-        let still = speed.is_some_and(|v| v <= MAX_IMAGE_SPEED_PX_S);
+        let still = speed.is_some_and(|v| v <= MAX_IMAGE_SPEED_PX_S) && !f.lens_moving;
         let obs = f.pose.map(|(pose, k)| Observation { pose, k, still, sharp });
         let phase = self.guide.step(f.ts_ns, obs);
         match phase {
@@ -288,19 +333,49 @@ impl LiveCalibrator {
     }
 
     /// Start the background solve once every target is done or skipped.
-    /// With a `surface_degree` the board's shape is measured along.
-    pub fn maybe_solve(&mut self, seed: Intrinsics, surface_degree: Option<u8>) -> bool {
+    /// With a `surface_degree` the board's shape is measured along; while
+    /// rounds of targets are left, a shape the views do not determine asks
+    /// for more of them, like a K they do not. `gyro_open`: the phone has
+    /// a gyro that is not fitted yet; while rounds are left, a solve in its
+    /// other gates asks for tilted poses (turning the phone is what the
+    /// fit needs).
+    pub fn maybe_solve(&mut self, seed: Intrinsics, surface_degree: Option<u8>, gyro_open: bool) -> bool {
         if self.state != CalibState::Collecting || !self.guide.finished() {
             return false;
         }
-        let Some(wh) = self.wh.filter(|_| self.views.len() >= MIN_VIEWS) else {
+        let min_views = self.min_views();
+        let Some(wh) = self.wh.filter(|_| self.views.len() >= min_views) else {
             // too few views to try: the skipped targets are needed after all
-            self.rejected(Rejection::TooFewViews { usable: self.views.len(), needed: MIN_VIEWS });
+            self.rejected(Rejection::TooFewViews { usable: self.views.len(), needed: min_views });
             return false;
         };
         self.state = CalibState::Solving;
         let views: Vec<ViewCorners> = self.views.iter().map(|v| ViewCorners { corners: v.corners.clone(), ids: v.ids.clone() }).collect();
-        let limits = Limits { min_corners: self.min_corners, min_views: MIN_VIEWS, surface_degree };
+        let surface_required = surface_degree.is_some() && self.guide.extra_rounds() < MAX_EXTRA_ROUNDS;
+        let planning = self.guide.range_mm().map(|range_mm| Planning {
+            range_mm,
+            cfg: *self.guide.plan_cfg(),
+            taken: self.guide.targets().filter(|(_, s)| *s == TargetState::Done).map(|(t, _)| *t).collect(),
+            optimism: self.optimism,
+        });
+        if let Some(k) = self.fixed_k.filter(|k| (k.width, k.height) != (f64::from(wh.0), f64::from(wh.1))) {
+            // K holds only at the size it was measured at
+            log::warn!("shape pass at {wh:?} through a calibration at {}x{}", k.width, k.height);
+            self.state = CalibState::Collecting;
+            self.clear_views();
+            self.rejection = Some(Rejection::SizeChanged);
+            return false;
+        }
+        let gyro_required = gyro_open && self.fixed_k.is_none() && self.guide.extra_rounds() < MAX_EXTRA_ROUNDS;
+        let limits = Limits {
+            min_corners: self.min_corners,
+            min_views,
+            surface_degree,
+            surface_required,
+            planning,
+            fixed_k: self.fixed_k,
+            gyro_required,
+        };
         let spec = self.spec;
         self.job = Some(std::thread::spawn(move || {
             solve::solve(spec, &views, wh, seed, limits).unwrap_or_else(|e| Outcome::Rejected(Rejection::SolverFailed(e.to_string())))
@@ -313,11 +388,27 @@ impl LiveCalibrator {
     fn rejected(&mut self, r: Rejection) {
         self.last_rms = r.rms().or(self.last_rms);
         let too_few = matches!(r, Rejection::TooFewViews { .. });
+        // the poses the solve found would help most, if it could tell
+        let next = match &r {
+            Rejection::FocalUncertain { next, .. } | Rejection::ShapeUncertain { next, .. } | Rejection::GyroUnfitted { next, .. } => {
+                next.clone()
+            }
+            _ => NextPoses::default(),
+        };
+        // the round just solved, against what was predicted for it
+        if let Some(predicted) = self.predicted.take().filter(|_| next.open > 0.0) {
+            self.optimism = self.optimism.learnt(predicted, next.open);
+        }
         self.rejection = Some(r);
         if too_few && self.guide.reopen_skipped() > 0 {
             self.state = CalibState::Collecting;
         } else if self.guide.extra_rounds() < MAX_EXTRA_ROUNDS {
-            self.guide.add_targets();
+            if next.targets.is_empty() {
+                self.guide.add_targets();
+            } else {
+                self.predicted = Some(next.predicted);
+                self.guide.add_planned(next.targets);
+            }
             self.state = CalibState::Collecting;
         } else {
             self.state = CalibState::Rejected;

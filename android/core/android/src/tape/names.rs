@@ -4,10 +4,12 @@
 use std::collections::BTreeMap;
 
 use scan_algo::fusion::GyroState;
+use scan_algo::placement_check::PlacementState;
 use scan_algo::surface_monitor::SurfaceState;
 
 use crate::engine::cmd;
 use crate::frame_out::{calib_fit, calib_phase, ev, h, laser_state, photo_state, plane_advice, scan_stop};
+use crate::workflow::Step;
 
 /// `(name, value)` pairs of constants in `module`, named as in the source.
 macro_rules! named {
@@ -35,7 +37,8 @@ pub fn slots() -> BTreeMap<String, usize> {
         CALIB_FIT, VIEW_SPEED, VIEW_SPEED_MAX, FOREIGN_MARKERS, PLANE_CHECK_MM, PLANE_ADVICE,
         CALIB_SHARP_CORNERS, CALIB_HOLD, CALIB_RANGE_HINT, CALIB_AIM_X, CALIB_AIM_Y, CALIB_RING_PX,
         CALIB_BALL_X, CALIB_BALL_Y, CALIB_BALL_TARGET_X, CALIB_BALL_TARGET_Y, CALIB_BALL_RING, CALIB_TILT_DEG,
-        CALIB_TILT_TOWARD_DEG, CALIB_RANGE_MM, CALIB_RETRY_REASON,
+        CALIB_TILT_TOWARD_DEG, CALIB_RANGE_MM, CALIB_RETRY_REASON, STEP, RAN, PLACE_CHECK,
+        PLACE_VIEWS,
     )
     .into_iter()
     .map(|(n, i)| (n.to_string(), i))
@@ -48,7 +51,8 @@ pub fn commands() -> BTreeMap<String, i32> {
         CALIB_START, CALIB_STOP, CALIB_CAPTURE, CALIB_RESET, PLANE_START, PLANE_STOP,
         PLANE_FORCE, SCAN_START, SCAN_STOP, CLOUD_CLEAR, EXPORT_PLY, FORGET_INTRINSICS,
         FORGET_PLANE, PHOTOS_START, PHOTOS_STOP, PHOTO_SNAP, PHOTO_ADD, PHOTO_FAILED,
-        CHECKPOINT, PHOTOS_OFF, FORGET_SURFACE, ADOPT_SAVED, CALIB_SKIP,
+        CHECKPOINT, PHOTOS_OFF, FORGET_SURFACE, ADOPT_SAVED, CALIB_SKIP, STEP,
+        LENS, CALIB_REMEASURE, BENCHMARK,
     )
     .into_iter()
     .map(|(n, c)| (n.to_string(), c))
@@ -59,6 +63,7 @@ pub fn commands() -> BTreeMap<String, i32> {
 pub fn events() -> BTreeMap<String, u32> {
     named!(ev:
         MESSAGES, INTRINSICS_SAVED, PLANE_SAVED, PHOTO_DUE, CALIBRATION_ADOPTED, CALIB_CAPTURED,
+        CALIBRATION_SOLVED,
     )
     .into_iter()
     .map(|(n, b)| (n.to_string(), b))
@@ -72,8 +77,14 @@ pub fn labels() -> BTreeMap<String, BTreeMap<String, String>> {
     }
     let gyro =
         [GyroState::Absent, GyroState::Calibrating, GyroState::PlatformMount, GyroState::FittedMount].map(|s| (gyro_name(s), s as i32));
-    let surface = [SurfaceState::Unmeasured, SurfaceState::Measuring, SurfaceState::Verified, SurfaceState::Replaced]
-        .map(|s| (surface_name(s), s as i32));
+    let surface =
+        [SurfaceState::Unmeasured, SurfaceState::Measuring, SurfaceState::Verified, SurfaceState::Replaced, SurfaceState::Approximate]
+            .map(|s| (surface_name(s), s as i32));
+    let place =
+        [PlacementState::Idle, PlacementState::Checking, PlacementState::Confirmed, PlacementState::Replaced, PlacementState::TimedOut]
+            .map(|s| (placement_name(s), s as i32));
+    let steps = [Step::Expert, Step::Board, Step::Focus, Step::Calibrate, Step::Laser, Step::Scan, Step::Saved]
+        .map(|s| (step_name(s), i32::from(s.code())));
     BTreeMap::from([
         (
             "SCAN_STOP_REASON".to_string(),
@@ -91,6 +102,8 @@ pub fn labels() -> BTreeMap<String, BTreeMap<String, String>> {
         ),
         ("GYRO_STATE".to_string(), table(gyro)),
         ("SURFACE_STATE".to_string(), table(surface)),
+        ("PLACE_CHECK".to_string(), table(place)),
+        ("STEP".to_string(), table(steps)),
     ])
 }
 
@@ -109,6 +122,29 @@ fn surface_name(s: SurfaceState) -> &'static str {
         SurfaceState::Measuring => "MEASURING",
         SurfaceState::Verified => "VERIFIED",
         SurfaceState::Replaced => "REPLACED",
+        SurfaceState::Approximate => "APPROXIMATE",
+    }
+}
+
+fn placement_name(s: PlacementState) -> &'static str {
+    match s {
+        PlacementState::Idle => "IDLE",
+        PlacementState::Checking => "CHECKING",
+        PlacementState::Confirmed => "CONFIRMED",
+        PlacementState::Replaced => "REPLACED",
+        PlacementState::TimedOut => "TIMED_OUT",
+    }
+}
+
+fn step_name(s: Step) -> &'static str {
+    match s {
+        Step::Expert => "EXPERT",
+        Step::Board => "BOARD",
+        Step::Focus => "FOCUS",
+        Step::Calibrate => "CALIBRATE",
+        Step::Laser => "LASER",
+        Step::Scan => "SCAN",
+        Step::Saved => "SAVED",
     }
 }
 
@@ -130,5 +166,6 @@ mod tests {
         assert_eq!(events().values().collect::<BTreeSet<_>>().len(), events().len());
         assert_eq!(labels()["CALIB_FIT"]["4"], "tilt");
         assert_eq!(labels()["GYRO_STATE"]["3"], "fitted mount");
+        assert_eq!(labels()["STEP"]["3"], "calibrate");
     }
 }

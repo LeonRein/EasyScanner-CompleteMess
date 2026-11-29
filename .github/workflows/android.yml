@@ -59,7 +59,9 @@ jobs:
           workspaces: android/core
           key: host
       - run: cargo fmt --all -- --check
-      # --all-features: the field tape's reader (feature tape) is tested too
+      - run: cargo clippy --locked -p scan-algo --all-targets -- -D warnings
+      # with the debug build's recording writer (docs/workflow.md, P12) and
+      # the field tape's reader (docs/field-tape.md)
       - run: cargo clippy --locked -p scan-algo --all-targets --all-features -- -D warnings
       - run: cargo test --locked -p scan-algo --all-features
 
@@ -137,12 +139,14 @@ jobs:
           # its generated bindings must not outlive a version bump
           key: engine-host-opencv-${{ env.OPENCV_VERSION }}
 
-      # without the field tape (release builds of the app) and with it (debug builds)
+      # both builds of the core (docs/workflow.md, P12): release without the
+      # development aids, debug with them
       - run: cargo clippy --locked -p easyscanner-core --all-targets -- -D warnings
-      - run: cargo clippy --locked -p easyscanner-core --all-targets --features field-tape -- -D warnings
+      - run: cargo clippy --locked -p easyscanner-core --all-targets --features recording,field-tape -- -D warnings
       # the test profile is optimised already; --release would build it all twice.
       # With the field tape: its tests, and the replay of the field corpus.
-      - run: cargo test --locked -p easyscanner-core --features field-tape
+      - run: cargo test --locked -p easyscanner-core
+      - run: cargo test --locked -p easyscanner-core --features recording,field-tape
 
   apk:
     name: APK (arm64-v8a)

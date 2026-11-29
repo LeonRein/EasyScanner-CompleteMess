@@ -27,9 +27,9 @@ class StatusText(private val ctx: Context) {
      * Camera, board shape and gyro: what the calibration step still needs, on
      * one line. The counts are the progress bar's: each number shows once.
      */
-    fun calibrationChecks(rd: Readiness, motion: MotionCorrection.State): String = checks(
+    fun calibrationChecks(rd: Readiness, motion: MotionCorrection.State, shapeApproximate: Boolean = false): String = checks(
         rd.calibrated to ctx.getString(R.string.check_camera),
-        rd.shapeMeasured to ctx.getString(R.string.check_shape),
+        rd.shapeMeasured to ctx.getString(if (shapeApproximate) R.string.check_shape_approximate else R.string.check_shape),
         rd.gyroReady to gyroCheck(motion),
     )
 

@@ -275,7 +275,7 @@ pub struct SurfaceView {
 
 impl SurfaceView {
     /// Direction from the board centre toward the camera (board frame, unit).
-    fn direction(&self, centre: [f64; 2]) -> Option<V3> {
+    pub(crate) fn direction(&self, centre: [f64; 2]) -> Option<V3> {
         normalize(sub(self.pose.camera_position(), [centre[0], centre[1], 0.0]))
     }
 }
@@ -293,14 +293,28 @@ pub struct SurfaceFit {
     /// Largest standard deviation of the fitted height over the part of the
     /// board the corners cover (mm): how well the views pin the shape down.
     pub height_sigma_mm: f64,
+    /// Where on the board (mm) that largest deviation is: the place more
+    /// views help most.
+    pub least_certain_mm: [f64; 2],
+    /// The part of the board the corners cover (mm, low and high corner):
+    /// outside it the polynomial is extrapolated.
+    pub covered_mm: [[f64; 2]; 2],
 }
 
-/// What [`fit`] solves for.
+/// What [`Bundle::solve`] solves for, besides the views' poses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Unknowns {
     Poses,
     PosesAndSurface,
+    /// The surface and the camera's [`CAMERA_TERMS`] together: neither can
+    /// be known without the other (a K solved for a flat board absorbs the
+    /// warp, and a warp seen through the wrong K is wrong).
+    PosesSurfaceAndCamera,
 }
+
+/// The camera terms a joint fit solves for, in this order: the k1/k2 model
+/// the calibration uses (OpenCV's ZERO_TANGENT_DIST | FIX_K3).
+pub const CAMERA_TERMS: usize = 6;
 
 /// Estimate the board's shape (the terms of `start`) jointly with the
 /// views' poses by Levenberg–Marquardt on the corners' reprojection error,
@@ -312,8 +326,152 @@ pub fn fit(k: &Intrinsics, start: &BoardSurface, views: &[SurfaceView], width_mm
     }
     let flat = Bundle::solve(k, &start.with_coeffs(vec![0.0; start.coeffs.len()])?, views, Unknowns::Poses)?;
     let full = Bundle::solve(k, start, views, Unknowns::PosesAndSurface)?;
-    let height_sigma_mm = full.height_sigma(width_mm, height_mm)?;
-    Some(SurfaceFit { rms_px: full.rms(), flat_rms_px: flat.rms(), height_sigma_mm, poses: full.poses, surface: full.surface })
+    full.surface_fit(flat.rms(), width_mm, height_mm)
+}
+
+/// The views' poses refined through `k` on `surface` (each view on its
+/// own): the poses a new camera model gives the same corners. `None` when
+/// the refinement fails.
+pub fn refine_poses(k: &Intrinsics, surface: &BoardSurface, views: &[SurfaceView]) -> Option<Vec<Pose>> {
+    if views.is_empty() {
+        return Some(Vec::new());
+    }
+    Some(Bundle::solve(k, surface, views, Unknowns::Poses)?.poses)
+}
+
+/// A camera and the board's shape estimated together ([`fit_with_camera`]),
+/// or the shape through a camera held fixed ([`fit_with_fixed_camera`]).
+#[derive(Clone, Debug)]
+pub struct CameraFit {
+    /// The camera, with `k` (fx, fy, cx, cy, k1, k2) re-estimated unless
+    /// it was held fixed.
+    pub k: Intrinsics,
+    /// The camera was solved for: [`Self::information`] holds its terms.
+    pub camera_solved: bool,
+    /// Standard deviations of fx, fy, cx, cy (px) and k1, k2, from the
+    /// joint covariance: they include what the shape leaves open.
+    pub k_sigma: [f64; CAMERA_TERMS],
+    /// The shape, its poses and fit; its height sigma includes what the
+    /// camera leaves open.
+    pub surface: SurfaceFit,
+    /// The global terms' information (inverse covariance): the surface's
+    /// terms, then the camera's, the views' poses eliminated. More views
+    /// add theirs ([`view_information`]).
+    pub information: Vec<Vec<f64>>,
+    /// The corners' reprojection variance (px²).
+    pub variance: f64,
+}
+
+impl CameraFit {
+    /// The covariance of the global terms with `extra` information added
+    /// (that of planned views), `None` when singular.
+    pub fn covariance_with(&self, extra: &[Vec<Vec<f64>>]) -> Option<Vec<Vec<f64>>> {
+        let mut info = self.information.clone();
+        for e in extra {
+            assert_eq!(e.len(), info.len(), "information of another set of terms");
+            for (row, er) in info.iter_mut().zip(e) {
+                for (v, ev) in row.iter_mut().zip(er) {
+                    *v += ev;
+                }
+            }
+        }
+        determined(invert(&info)?)
+    }
+
+    /// The camera terms' standard deviations from a covariance of the
+    /// global terms (see [`Self::k_sigma`]).
+    pub fn camera_sigma_of(&self, cov: &[Vec<f64>]) -> [f64; CAMERA_TERMS] {
+        if !self.camera_solved {
+            return [0.0; CAMERA_TERMS];
+        }
+        let p = self.surface.surface.coeffs.len();
+        std::array::from_fn(|i| cov[p + i][p + i].max(0.0).sqrt())
+    }
+
+    /// Largest height sigma (mm) over the samples `at` (board mm) from a
+    /// covariance of the global terms, and where it is.
+    pub fn height_sigma_of(&self, cov: &[Vec<f64>], at: impl Iterator<Item = [f64; 2]>) -> (f64, [f64; 2]) {
+        let p = self.surface.surface.coeffs.len();
+        let mut basis = Vec::new();
+        let mut worst = (0.0, [0.0; 2]);
+        for [x, y] in at {
+            self.surface.surface.basis(x, y, &mut basis);
+            let q: f64 = (0..p).map(|i| (0..p).map(|j| basis[i] * cov[i][j] * basis[j]).sum::<f64>()).sum();
+            let sigma = q.max(0.0).sqrt();
+            if sigma > worst.0 {
+                worst = (sigma, [x, y]);
+            }
+        }
+        worst
+    }
+}
+
+/// `cov` when it is a usable covariance: a near-singular information
+/// matrix inverts to round-off, which can show as zero or negative
+/// variances that would read as perfectly known terms.
+fn determined(cov: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
+    cov.iter().enumerate().all(|(i, row)| row.iter().all(|v| v.is_finite()) && row[i] > 0.0).then_some(cov)
+}
+
+/// The information (see [`CameraFit::information`]) one more view would add
+/// to `fit`: the board corners `xy` (mm) seen from `pose`, its own pose
+/// eliminated, at the fit's reprojection variance. `None` when a corner
+/// does not project.
+pub fn view_information(fit: &CameraFit, pose: Pose, xy: &[[f64; 2]]) -> Option<Vec<Vec<f64>>> {
+    let px = xy.iter().map(|&[x, y]| fit.k.project(pose.to_cam(fit.surface.surface.point(x, y)))).collect::<Option<Vec<_>>>()?;
+    let view = [SurfaceView { xy: xy.to_vec(), px, pose }];
+    let unknowns = if fit.camera_solved { Unknowns::PosesSurfaceAndCamera } else { Unknowns::PosesAndSurface };
+    let b = Bundle::at(&fit.k, &fit.surface.surface, &view, unknowns)?;
+    let ne = b.normal()?;
+    let (s, _) = schur(&ne, b.globals(), 0.0)?;
+    Some(s.into_iter().map(|row| row.into_iter().map(|v| v / fit.variance).collect()).collect())
+}
+
+/// One bundle adjustment over the views for the camera (fx, fy, cx, cy,
+/// k1, k2, starting from `k`), the board's shape (the terms of `start`)
+/// and every view's pose at once, with the uncertainty of each from the
+/// joint covariance. The views' poses must already fit `k` roughly (a
+/// flat-board calibration). `None` with fewer than 3 views or when the
+/// problem is singular.
+pub fn fit_with_camera(k: &Intrinsics, start: &BoardSurface, views: &[SurfaceView], width_mm: f64, height_mm: f64) -> Option<CameraFit> {
+    if views.len() < 3 {
+        return None;
+    }
+    let flat = Bundle::solve(k, &start.with_coeffs(vec![0.0; start.coeffs.len()])?, views, Unknowns::Poses)?;
+    let full = Bundle::solve(k, start, views, Unknowns::PosesSurfaceAndCamera)?;
+    let k_sigma = full.camera_sigma()?;
+    let variance = full.variance();
+    let information = full.schur.as_ref()?.iter().map(|row| row.iter().map(|v| v / variance).collect()).collect();
+    let k = full.k;
+    Some(CameraFit { k, camera_solved: true, k_sigma, surface: full.surface_fit(flat.rms(), width_mm, height_mm)?, information, variance })
+}
+
+/// [`fit_with_camera`] with the camera `k` held fixed: the board's shape
+/// and the poses only, with the shape's uncertainty and information in
+/// the same form, so that the next best views are planned alike.
+pub fn fit_with_fixed_camera(
+    k: &Intrinsics,
+    start: &BoardSurface,
+    views: &[SurfaceView],
+    width_mm: f64,
+    height_mm: f64,
+) -> Option<CameraFit> {
+    if views.len() < 3 {
+        return None;
+    }
+    let flat = Bundle::solve(k, &start.with_coeffs(vec![0.0; start.coeffs.len()])?, views, Unknowns::Poses)?;
+    let full = Bundle::solve(k, start, views, Unknowns::PosesAndSurface)?;
+    let variance = full.variance();
+    let information = full.schur.as_ref()?.iter().map(|row| row.iter().map(|v| v / variance).collect()).collect();
+    let k = full.k;
+    Some(CameraFit {
+        k,
+        camera_solved: false,
+        k_sigma: [0.0; CAMERA_TERMS],
+        surface: full.surface_fit(flat.rms(), width_mm, height_mm)?,
+        information,
+        variance,
+    })
 }
 
 /// Refine one pose against the board's surface: the corners' nominal
@@ -329,54 +487,64 @@ pub fn refine_pose(k: &Intrinsics, surface: &BoardSurface, xy: &[[f64; 2]], px: 
     Some((b.poses[0], rms))
 }
 
-/// Normal equations of one LM step, split as poses | surface terms.
+/// Normal equations of one LM step, split as poses | global terms (the
+/// surface's, then the camera's when it is solved for).
 struct Normal {
-    /// Per view: `JpᵀJp` (6×6), `JpᵀJs` (6×P), `Jpᵀr` (6).
+    /// Per view: `JpᵀJp` (6×6), `JpᵀJg` (6×G), `Jpᵀr` (6).
     u: Vec<[[f64; 6]; 6]>,
     w: Vec<Vec<[f64; 6]>>,
     gp: Vec<[f64; 6]>,
-    /// `JsᵀJs` (P×P), `Jsᵀr` (P).
+    /// `JgᵀJg` (G×G), `Jgᵀr` (G).
     v: Vec<Vec<f64>>,
     gs: Vec<f64>,
 }
 
-/// The joint pose and surface problem at one estimate.
+/// The joint pose, surface (and camera) problem at one estimate.
 struct Bundle<'a> {
-    k: &'a Intrinsics,
+    k: Intrinsics,
     views: &'a [SurfaceView],
     surface: BoardSurface,
     poses: Vec<Pose>,
     cost: f64,
     n_residuals: usize,
-    /// The undamped `JsᵀJs` Schur complement at the solution, for the
-    /// surface's covariance.
+    /// Surface terms solved for, and whether the camera's are too.
+    p: usize,
+    camera: bool,
+    /// The undamped Schur complement of the global terms at the solution,
+    /// for their covariance.
     schur: Option<Vec<Vec<f64>>>,
 }
 
 impl<'a> Bundle<'a> {
     const ITERATIONS: usize = 30;
 
-    fn solve(k: &'a Intrinsics, surface: &BoardSurface, views: &'a [SurfaceView], unknowns: Unknowns) -> Option<Bundle<'a>> {
+    /// The problem at the views' own poses, not solved.
+    fn at(k: &Intrinsics, surface: &BoardSurface, views: &'a [SurfaceView], unknowns: Unknowns) -> Option<Bundle<'a>> {
         let poses: Vec<Pose> = views.iter().map(|v| v.pose).collect();
-        let (initial, n_residuals) = cost(k, surface, views, &poses)?;
-        let mut b = Bundle { k, views, surface: surface.clone(), poses, cost: initial, n_residuals, schur: None };
-        let p = match unknowns {
-            Unknowns::Poses => 0,
-            Unknowns::PosesAndSurface => b.surface.coeffs.len(),
+        let (cost, n_residuals) = cost(k, surface, views, &poses)?;
+        let (p, camera) = match unknowns {
+            Unknowns::Poses => (0, false),
+            Unknowns::PosesAndSurface => (surface.coeffs.len(), false),
+            Unknowns::PosesSurfaceAndCamera => (surface.coeffs.len(), true),
         };
+        Some(Bundle { k: *k, views, surface: surface.clone(), poses, cost, n_residuals, p, camera, schur: None })
+    }
+
+    fn solve(k: &Intrinsics, surface: &BoardSurface, views: &'a [SurfaceView], unknowns: Unknowns) -> Option<Bundle<'a>> {
+        let mut b = Bundle::at(k, surface, views, unknowns)?;
         let mut lambda = 1e-3;
         for _ in 0..Self::ITERATIONS {
-            let ne = b.normal(p)?;
+            let ne = b.normal()?;
             let mut improved = false;
             for _ in 0..8 {
-                let Some((poses, surface)) = b.step(&ne, p, lambda) else {
+                let Some((poses, surface, k)) = b.step(&ne, lambda) else {
                     lambda *= 10.0;
                     continue;
                 };
-                match cost(k, &surface, views, &poses) {
+                match cost(&k, &surface, b.views, &poses) {
                     Some((c, _)) if c < b.cost => {
                         let converged = b.cost - c < 1e-10 * b.cost.max(1e-12);
-                        (b.poses, b.surface, b.cost) = (poses, surface, c);
+                        (b.poses, b.surface, b.k, b.cost) = (poses, surface, k, c);
                         lambda = (lambda * 0.3).max(1e-9);
                         improved = !converged;
                         break;
@@ -388,27 +556,67 @@ impl<'a> Bundle<'a> {
                 break;
             }
         }
-        if p > 0 {
-            let ne = b.normal(p)?;
-            b.schur = Some(schur(&ne, p, 0.0)?.0);
+        if b.globals() > 0 {
+            let ne = b.normal()?;
+            b.schur = Some(schur(&ne, b.globals(), 0.0)?.0);
         }
         Some(b)
+    }
+
+    /// Number of global terms.
+    fn globals(&self) -> usize {
+        self.p + if self.camera { CAMERA_TERMS } else { 0 }
     }
 
     fn rms(&self) -> f64 {
         (self.cost / (self.n_residuals / 2).max(1) as f64).sqrt()
     }
 
+    /// The residuals' variance (px²), from the cost and the degrees of freedom.
+    fn variance(&self) -> f64 {
+        let dof = self.n_residuals.saturating_sub(6 * self.poses.len() + self.globals()).max(1);
+        self.cost / dof as f64
+    }
+
+    /// The covariance of the global terms: the Schur complement's inverse
+    /// scaled by the residual variance.
+    fn covariance(&self) -> Option<Vec<Vec<f64>>> {
+        let cov = determined(invert(self.schur.as_ref()?)?)?;
+        let var = self.variance();
+        Some(cov.into_iter().map(|row| row.into_iter().map(|c| c * var).collect()).collect())
+    }
+
+    /// The camera terms' standard deviations (see [`CameraFit::k_sigma`]).
+    fn camera_sigma(&self) -> Option<[f64; CAMERA_TERMS]> {
+        if !self.camera {
+            return None;
+        }
+        let cov = self.covariance()?;
+        Some(std::array::from_fn(|i| cov[self.p + i][self.p + i].max(0.0).sqrt()))
+    }
+
+    /// The fit's shape, poses and how well they are determined.
+    fn surface_fit(self, flat_rms_px: f64, width_mm: f64, height_mm: f64) -> Option<SurfaceFit> {
+        let (height_sigma_mm, least_certain_mm, covered_mm) = self.height_sigma(width_mm, height_mm)?;
+        Some(SurfaceFit {
+            rms_px: self.rms(),
+            flat_rms_px,
+            height_sigma_mm,
+            least_certain_mm,
+            covered_mm,
+            poses: self.poses,
+            surface: self.surface,
+        })
+    }
+
     /// Largest σ of the surface height over the part of the board the
-    /// views' corners cover (within `width_mm` × `height_mm`), from the
-    /// Schur complement's inverse scaled by the residual variance. The
-    /// heights are only ever used at the corners, so the margin outside the
-    /// grid, where the polynomial is extrapolated, does not count.
-    fn height_sigma(&self, width_mm: f64, height_mm: f64) -> Option<f64> {
-        let s = self.schur.as_ref()?;
-        let cov = invert(s)?;
-        let dof = self.n_residuals.saturating_sub(6 * self.poses.len() + s.len()).max(1);
-        let var = self.cost / dof as f64;
+    /// views' corners cover (within `width_mm` × `height_mm`), where it is
+    /// and that part, from the surface terms' block of the covariance (which, in a
+    /// joint fit, includes what the camera leaves open). The heights are
+    /// only ever used at the corners, so the margin outside the grid, where
+    /// the polynomial is extrapolated, does not count.
+    fn height_sigma(&self, width_mm: f64, height_mm: f64) -> Option<(f64, [f64; 2], [[f64; 2]; 2])> {
+        let cov = self.covariance()?;
         let (mut lo, mut hi) = ([width_mm, height_mm], [0.0f64, 0.0f64]);
         for p in self.views.iter().flat_map(|v| &v.xy) {
             for a in 0..2 {
@@ -420,25 +628,30 @@ impl<'a> Bundle<'a> {
             return None;
         }
         let mut basis = Vec::new();
-        let mut worst: f64 = 0.0;
+        let mut worst = (0.0, [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])]);
         for (x, y) in grid(hi[0] - lo[0], hi[1] - lo[1]).map(|(x, y)| (x + lo[0], y + lo[1])) {
             self.surface.basis(x, y, &mut basis);
-            let q: f64 = (0..basis.len()).map(|i| (0..basis.len()).map(|j| basis[i] * cov[i][j] * basis[j]).sum::<f64>()).sum();
-            worst = worst.max((var * q.max(0.0)).sqrt());
+            let q: f64 = (0..self.p).map(|i| (0..self.p).map(|j| basis[i] * cov[i][j] * basis[j]).sum::<f64>()).sum();
+            let sigma = q.max(0.0).sqrt();
+            if sigma > worst.0 {
+                worst = (sigma, [x, y]);
+            }
         }
-        Some(worst)
+        Some((worst.0, worst.1, [lo, hi]))
     }
 
-    /// Accumulate `JᵀJ` and `Jᵀr` for the poses and the first `p` surface terms.
-    fn normal(&self, p: usize) -> Option<Normal> {
+    /// Accumulate `JᵀJ` and `Jᵀr` for the poses and the global terms.
+    fn normal(&self) -> Option<Normal> {
+        let (p, g) = (self.p, self.globals());
         let mut ne = Normal {
             u: vec![[[0.0; 6]; 6]; self.views.len()],
-            w: vec![vec![[0.0; 6]; p]; self.views.len()],
+            w: vec![vec![[0.0; 6]; g]; self.views.len()],
             gp: vec![[0.0; 6]; self.views.len()],
-            v: vec![vec![0.0; p]; p],
-            gs: vec![0.0; p],
+            v: vec![vec![0.0; g]; g],
+            gs: vec![0.0; g],
         };
         let mut basis = Vec::new();
+        let mut jg: Vec<[f64; 2]> = Vec::with_capacity(g);
         for (vi, (view, pose)) in self.views.iter().zip(&self.poses).enumerate() {
             let normal_col = [pose.r[0][2], pose.r[1][2], pose.r[2][2]];
             for (xy, px) in view.xy.iter().zip(&view.px) {
@@ -447,7 +660,7 @@ impl<'a> Bundle<'a> {
                 let xc = add(rx, pose.t);
                 let q = self.k.project(xc)?;
                 let res = [q[0] - px[0], q[1] - px[1]];
-                let jp = projection_jacobian(self.k, xc, q)?;
+                let jp = projection_jacobian(&self.k, xc, q)?;
                 // ∂xc/∂ω = −[R·X]ₓ for R ← exp(ω)·R, ∂xc/∂τ = I
                 let mut jpose = [[0.0; 6]; 2];
                 for (row, jrow) in jp.iter().zip(jpose.iter_mut()) {
@@ -457,20 +670,24 @@ impl<'a> Bundle<'a> {
                 }
                 // ∂xc/∂cₖ = R·e_z·bₖ(x, y)
                 self.surface.basis(xy[0], xy[1], &mut basis);
-                let js: Vec<[f64; 2]> = basis[..p].iter().map(|b| [dot(jp[0], normal_col) * b, dot(jp[1], normal_col) * b]).collect();
+                jg.clear();
+                jg.extend(basis[..p].iter().map(|b| [dot(jp[0], normal_col) * b, dot(jp[1], normal_col) * b]));
+                if self.camera {
+                    jg.extend(camera_jacobian(&self.k, xc));
+                }
                 for r in 0..2 {
                     for a in 0..6 {
                         ne.gp[vi][a] += jpose[r][a] * res[r];
                         for c in 0..6 {
                             ne.u[vi][a][c] += jpose[r][a] * jpose[r][c];
                         }
-                        for (s, jsk) in js.iter().enumerate() {
+                        for (s, jsk) in jg.iter().enumerate() {
                             ne.w[vi][s][a] += jpose[r][a] * jsk[r];
                         }
                     }
-                    for (s, jsk) in js.iter().enumerate() {
+                    for (s, jsk) in jg.iter().enumerate() {
                         ne.gs[s] += jsk[r] * res[r];
-                        for (t, jst) in js.iter().enumerate() {
+                        for (t, jst) in jg.iter().enumerate() {
                             ne.v[s][t] += jsk[r] * jst[r];
                         }
                     }
@@ -480,19 +697,20 @@ impl<'a> Bundle<'a> {
         Some(ne)
     }
 
-    /// The damped LM step: new poses and surface.
-    fn step(&self, ne: &Normal, p: usize, lambda: f64) -> Option<(Vec<Pose>, BoardSurface)> {
-        let ds = if p > 0 {
-            let (s, rhs) = schur(ne, p, lambda)?;
+    /// The damped LM step: new poses, surface and camera.
+    fn step(&self, ne: &Normal, lambda: f64) -> Option<(Vec<Pose>, BoardSurface, Intrinsics)> {
+        let g = self.globals();
+        let dg = if g > 0 {
+            let (s, rhs) = schur(ne, g, lambda)?;
             solve_dense(s, rhs)?
         } else {
             Vec::new()
         };
         let mut poses = Vec::with_capacity(self.poses.len());
         for (vi, pose) in self.poses.iter().enumerate() {
-            // δp = −U⁻¹·(g + W·δs)
+            // δp = −U⁻¹·(g + W·δg)
             let mut rhs: Vec<f64> = (0..6).map(|a| -ne.gp[vi][a]).collect();
-            for (s, d) in ds.iter().enumerate() {
+            for (s, d) in dg.iter().enumerate() {
                 for (a, r) in rhs.iter_mut().enumerate() {
                     *r -= ne.w[vi][s][a] * d;
                 }
@@ -500,9 +718,27 @@ impl<'a> Bundle<'a> {
             let dp = solve_dense(damped(&ne.u[vi], lambda), rhs)?;
             poses.push(Pose { r: mat_mul(&rodrigues([dp[0], dp[1], dp[2]]), &pose.r), t: add(pose.t, [dp[3], dp[4], dp[5]]) });
         }
-        let coeffs: Vec<f64> = self.surface.coeffs.iter().enumerate().map(|(i, c)| c + ds.get(i).copied().unwrap_or(0.0)).collect();
-        Some((poses, self.surface.with_coeffs(coeffs)?))
+        let coeffs: Vec<f64> = self.surface.coeffs.iter().enumerate().map(|(i, c)| c + if i < self.p { dg[i] } else { 0.0 }).collect();
+        let mut k = self.k;
+        if self.camera {
+            let d = &dg[self.p..];
+            (k.fx, k.fy, k.cx, k.cy) = (k.fx + d[0], k.fy + d[1], k.cx + d[2], k.cy + d[3]);
+            (k.dist[0], k.dist[1]) = (k.dist[0] + d[4], k.dist[1] + d[5]);
+        }
+        Some((poses, self.surface.with_coeffs(coeffs)?, k))
     }
+}
+
+/// `∂(u, v)/∂(fx, fy, cx, cy, k1, k2)` of the projection of the camera
+/// point `xc` (the tangential and k3 terms held).
+fn camera_jacobian(k: &Intrinsics, xc: V3) -> [[f64; 2]; CAMERA_TERMS] {
+    let (x, y) = (xc[0] / xc[2], xc[1] / xc[2]);
+    let r2 = x * x + y * y;
+    let [k1, k2, p1, p2, k3] = k.dist;
+    let radial = 1.0 + r2 * (k1 + r2 * (k2 + r2 * k3));
+    let xd = x * radial + 2.0 * p1 * x * y + p2 * (r2 + 2.0 * x * x);
+    let yd = y * radial + p1 * (r2 + 2.0 * y * y) + 2.0 * p2 * x * y;
+    [[xd, 0.0], [0.0, yd], [1.0, 0.0], [0.0, 1.0], [k.fx * x * r2, k.fy * y * r2], [k.fx * x * r2 * r2, k.fy * y * r2 * r2]]
 }
 
 /// `U + λ·diag(U)` as a dense matrix.
@@ -749,6 +985,31 @@ pub(crate) mod tests {
         let noise = 0.15 * std::f64::consts::SQRT_2;
         assert!(fit.rms_px < 1.1 * noise && fit.flat_rms_px > 1.5 * fit.rms_px, "rms {:.3} flat {:.3}", fit.rms_px, fit.flat_rms_px);
         assert!(fit.height_sigma_mm < 0.1, "sigma {:.3}", fit.height_sigma_mm);
+    }
+
+    /// The camera and the shape at once: started from a K that absorbed
+    /// part of the warp (focal length 1 % off, as a flat-board solve of a
+    /// bowed sheet gives), the joint fit finds both, and its covariance
+    /// says how well.
+    #[test]
+    fn the_camera_and_the_shape_are_measured_together() {
+        let truth = warped();
+        let v = views(&truth, 0.15);
+        let start = Intrinsics { fx: k().fx * 1.01, fy: k().fy * 1.01, cx: k().cx + 4.0, dist: [0.03, -0.05, 0.0, 0.0, 0.0], ..k() };
+        let fit = fit_with_camera(&start, &BoardSurface::for_board(W, H, 3), &v, W, H).unwrap();
+        let (got, want) = (fit.k, k());
+        assert!((got.fx / want.fx - 1.0).abs() < 0.001 && (got.fy / want.fy - 1.0).abs() < 0.001, "fx {:.1} fy {:.1}", got.fx, got.fy);
+        assert!((got.cx - want.cx).abs() < 1.0 && (got.cy - want.cy).abs() < 1.0, "cx {:.1} cy {:.1}", got.cx, got.cy);
+        assert!((got.dist[0] - want.dist[0]).abs() < 0.01 && (got.dist[1] - want.dist[1]).abs() < 0.03, "{:?}", got.dist);
+        let err = fit.surface.surface.max_difference(&truth, W, H);
+        assert!(err < 0.15, "shape off by {err:.3} mm");
+        // the errors lie within a few of their sigmas
+        assert!((got.fx - want.fx).abs() < 4.0 * fit.k_sigma[0].max(0.1), "fx {:.2} ± {:.2}", got.fx, fit.k_sigma[0]);
+        assert!(fit.surface.height_sigma_mm > 0.0 && fit.surface.height_sigma_mm < 0.15, "sigma {:.3}", fit.surface.height_sigma_mm);
+        // the information of one more view only lowers the uncertainty
+        let more = view_information(&fit, view_pose(60.0, 100.0, 420.0), &corners()).unwrap();
+        let (before, after) = (fit.covariance_with(&[]).unwrap(), fit.covariance_with(&[more]).unwrap());
+        assert!(fit.camera_sigma_of(&after)[0] < fit.camera_sigma_of(&before)[0]);
     }
 
     #[test]

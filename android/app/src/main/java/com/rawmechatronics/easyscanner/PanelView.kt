@@ -59,7 +59,7 @@ class PanelView(
         renderProgress(c.progress)
         val shown = notice.update(c.notice, clock())
         renderNotice(shown)
-        devTools.panel(c, shown)
+        DevAids.panel(c, shown)
 
         b.primaryAction.showIf(c.primary != null)
         c.primary?.let { b.primaryAction.bind(it) }
@@ -166,7 +166,7 @@ class PanelView(
 
     private fun press(a: PanelAction) {
         if (!a.enabled) return
-        devTools.tap(a.label)
+        DevAids.tap(a.label)
         a.run()
     }
 

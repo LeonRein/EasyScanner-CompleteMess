@@ -19,6 +19,7 @@ struct Watch {
 
 /// The engine states the timeline follows.
 const WATCHED: &[Watch] = &[
+    Watch { slot: "STEP", settle_ms: 0.0 },
     Watch { slot: "DETECTED", settle_ms: 500.0 },
     Watch { slot: "K_OK", settle_ms: 0.0 },
     Watch { slot: "CALIB_ACTIVE", settle_ms: 0.0 },
@@ -33,6 +34,7 @@ const WATCHED: &[Watch] = &[
     Watch { slot: "PLANE_ACTIVE", settle_ms: 0.0 },
     Watch { slot: "PLANE_OK", settle_ms: 0.0 },
     Watch { slot: "PLANE_ADVICE", settle_ms: 0.0 },
+    Watch { slot: "PLACE_CHECK", settle_ms: 0.0 },
     Watch { slot: "SCAN_ON", settle_ms: 0.0 },
     Watch { slot: "SCAN_STOP_REASON", settle_ms: 0.0 },
 ];
