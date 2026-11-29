@@ -35,6 +35,7 @@ mod hand;
 mod sim_jni;
 #[cfg(feature = "field-tape")]
 mod tape;
+#[cfg(test)]
 mod workflow;
 
 use crate::board::make_board;
