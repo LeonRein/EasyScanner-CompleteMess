@@ -128,6 +128,10 @@ pub(crate) struct Rig {
     scene: Scene,
     /// Rig time (s) up to which gyro samples were sent.
     gyro_until: f64,
+    /// The board turned on the table while the person kept the phone over
+    /// it: from rig time `.0` to `.1` (s), by the rotation vector `.2`
+    /// (board axes, rad). Only the gyro notices: the picture stays the same.
+    board_turn: Option<(f64, f64, V3)>,
     /// The last frame's result.
     last: Option<Vec<f32>>,
 }
@@ -176,7 +180,20 @@ impl Rig {
             camera = camera.with_object(object_in_the_middle());
         }
         let at = Hold::over([0.5 * A2.width_mm(), 0.5 * A2.height_mm()], 0.0).pose();
-        Rig { engine, dir, camera, t: 0.0, frame: 0, t0_ns: advance(10_000_000_000_000), at, settings, scene, gyro_until: 0.0, last: None }
+        Rig {
+            engine,
+            dir,
+            camera,
+            t: 0.0,
+            frame: 0,
+            t0_ns: advance(10_000_000_000_000),
+            at,
+            settings,
+            scene,
+            gyro_until: 0.0,
+            board_turn: None,
+            last: None,
+        }
     }
 
     /// The camera's true model saved as its calibration, with the laser's
@@ -345,6 +362,20 @@ impl Rig {
         out
     }
 
+    /// The board is turned about its normal by `deg` over `seconds`,
+    /// starting `after` seconds from now, and the person keeps the phone
+    /// over it as it turns.
+    pub(crate) fn turn_board(&mut self, deg: f64, after: f64, seconds: f64) {
+        self.board_turn = Some((self.t + after, self.t + after + seconds, [0.0, 0.0, deg.to_radians()]));
+    }
+
+    /// How the board lies in the world at rig time `tau`: world → board.
+    fn board_in_world(&self, tau: f64) -> M3 {
+        let Some((from, to, turn)) = self.board_turn else { return rodrigues([0.0; 3]) };
+        let share = ((tau - from) / (to - from)).clamp(0.0, 1.0);
+        rodrigues(scale(turn, share))
+    }
+
     /// The gyro's samples up to rig time `until` (s), the phone at `pose(τ)`:
     /// the camera's turn rate (`Ṙ = −[ω]ₓ·R`, board→camera) in the gyro's
     /// axes, biased, stamped by the gyro's clock.
@@ -355,7 +386,9 @@ impl Rig {
         while self.gyro_until + dt <= until {
             self.gyro_until += dt;
             let tau = self.gyro_until;
-            let turn = mat_mul(&pose(tau + h).r, &transpose(&pose(tau - h).r));
+            // the camera in the world: board → camera after world → board
+            let world = |t: f64| mat_mul(&pose(t).r, &self.board_in_world(t));
+            let turn = mat_mul(&world(tau + h), &transpose(&world(tau - h)));
             let w_cam = scale(rotation_vector(&turn), -1.0 / (2.0 * h));
             let rate = add(mat_vec(&GYRO_FROM_CAM, w_cam), bias);
             samples.push(GyroSample { t_ns: self.t0_ns + (tau * 1e9) as i64 + GYRO_OFFSET_NS, rate });

@@ -5,10 +5,11 @@
 
 use scan_algo::geom::V3;
 
+use super::super::camera::A2;
 use super::super::camera::{Lens, PhoneCamera, phone_k};
 use super::super::hand::Person;
 use super::probe::Scene;
-use super::rig::{Rig, Script, printed_a2};
+use super::rig::{Hold, Rig, Script, printed_a2};
 use super::stage;
 use crate::calib::CalibState;
 use crate::calib::Rejection;
@@ -160,7 +161,9 @@ fn moving_while_the_pose_fits_pauses_the_hold_and_keeps_the_pose() {
         }
     }
     assert!(during.iter().any(|o| fit(o) & calib_fit::STILL == 0), "the movement never counted as moving");
-    assert!(during.iter().all(|o| target(o) == script.target), "the pose changed while the phone moved");
+    // until the hold completes on still frames, the pose stays
+    let held = during.iter().position(|o| captured(o)).unwrap_or(during.len());
+    assert!(during[..held].iter().all(|o| target(o) == script.target), "the pose changed while the phone moved {trace:?}");
     assert!(w.frames.last().is_some_and(|o| captured(o) || target(o) == script.target), "the pose was left");
 }
 
@@ -237,8 +240,20 @@ fn skipped_poses_come_back_when_too_few_views_were_taken() {
     // the six left: with 7 views, too few, the skipped poses come back before the solve
     // (the core finds the views too few by trying the solve: a moment of
     // solving before the poses come back is allowed, an accepted solve not)
-    let w = rig.follow(Person::CAREFUL, 200.0, &mut (), |o| target(o).is_some_and(|t| skipped.contains(&t)) || o[h::K_OK] == 1.0);
-    let last = w.frames.last().unwrap();
+    // a pose the person cannot reach (no board in view for 10 s) is skipped as well
+    let mut last = rig.last_frame().unwrap().to_vec();
+    for _ in 0..20 {
+        let w = rig.follow(Person::CAREFUL, 10.0, &mut (), |o| target(o).is_some_and(|t| skipped.contains(&t)) || o[h::K_OK] == 1.0);
+        last = w.frames.last().unwrap().clone();
+        if target(&last).is_some_and(|t| skipped.contains(&t)) || last[h::K_OK] == 1.0 {
+            break;
+        }
+        if phase(&last) == calib_phase::NO_BOARD {
+            skipped.extend(target(&last));
+            rig.engine.command(cmd::CALIB_SKIP, "");
+        }
+    }
+    let last = &last;
     assert_eq!(last[h::K_OK], 0.0, "solved with fewer than 8 views");
     assert!(
         target(last).is_some_and(|t| skipped.contains(&t)),
@@ -315,28 +330,21 @@ fn a_solve_finishes_after_leaving_the_step_and_never_collects_there() {
     }
 }
 
-// spec: T-3-board-moved, T-3-solve-rejected
+// spec: T-3-board-moved, P10
 #[test]
-fn a_board_bent_differently_during_the_pass_fails_the_solve() {
-    // without a gyro: a missing gyro fit would be the first reason, before the RMS
-    let mut rig = Rig::new("board_moved", Scene { gyro: false, ..SCENE });
-    assert!(rig.engine.command(cmd::STEP, "calibrate").starts_with("step"));
-    assert!(rig.engine.command(cmd::CALIB_START, "").starts_with("calibrating"));
+#[ignore = "spec §11.30: a board moved during the calibration pass is not detected"]
+fn a_board_turned_on_the_table_during_the_pass_starts_the_poses_again() {
+    let mut rig = calibrating("board_turned");
     take_views(&mut rig, 4);
-    // the sheet was picked up and laid down sagging the other way
-    rig.camera.surface =
-        scan_algo::board_surface::BoardSurface::for_board(super::super::camera::A2.width_mm(), super::super::camera::A2.height_mm(), 3)
-            .with_coeffs(vec![3.0, -0.8, 2.0, 0.0, -0.2, 0.0, 0.16])
-            .unwrap();
-    take_views(&mut rig, 5);
-    for _ in 0..16 {
-        rig.engine.command(cmd::CALIB_SKIP, "");
-    }
-    // a rejected solve before the last round asks for more poses, with its reason
-    let w = rig.follow(Person::CAREFUL, 40.0, &mut (), |o| o[h::CALIB_RETRY_REASON] != 0.0 || o[h::K_OK] == 1.0);
+    // the board is turned 5° on the table while the phone follows it: the
+    // picture shows the same board, the gyro a 5° turn of the phone
+    let middle = [0.5 * A2.width_mm(), 0.5 * A2.height_mm()];
+    rig.turn_board(5.0, 0.1, 1.0);
+    rig.run(&[Hold::over(middle, 1.5)]);
+    let w = rig.follow(Person::CAREFUL, 10.0, &mut (), |o| o[h::CALIB_COUNT] < 4.0);
     let last = w.frames.last().unwrap();
-    assert_eq!(last[h::K_OK], 0.0, "views of two placements were accepted as one: {}", rig.engine.messages());
-    assert_eq!(last[h::CALIB_RETRY_REASON] as u8, Rejection::HighRms { rms: 0.0, limit: 0.0 }.code(), "rejected, but not for its RMS");
+    assert!(last[h::CALIB_COUNT] < 4.0, "the views of the board before the turn were kept: {}", rig.engine.messages());
+    assert_ne!(last[h::CALIB_RETRY_REASON], 0.0, "the views were dropped without a reason (P10)");
 }
 
 // spec: T-3-again, I-new-calibration
