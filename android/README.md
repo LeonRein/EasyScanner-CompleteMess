@@ -347,8 +347,9 @@ detector while calibrating. No device or emulator is needed. With the host
 OpenCV above, on any checked-out branch:
 
 ```
-OPENCV_PREFIX=<prefix> android/tools/user-journey.sh            # both journeys, ~20 min each
-OPENCV_PREFIX=<prefix> android/tools/user-journey.sh --only careful --strict
+android/tools/build-host-opencv.sh ~/.local/opencv-4.12.0       # once: host OpenCV 4.12 (~10 min)
+OPENCV_PREFIX=~/.local/opencv-4.12.0 android/tools/user-journey.sh   # both journeys, ~20 min each
+OPENCV_PREFIX=~/.local/opencv-4.12.0 android/tools/user-journey.sh --only careful --strict
 ```
 
 Results land in `app/build/journey/<journey>/`: `report.md` (findings and
