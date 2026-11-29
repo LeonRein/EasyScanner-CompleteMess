@@ -41,6 +41,9 @@ class Watcher {
     private var last: Screen? = null
     private var lastCount: Pair<Int, Int>? = null
     private var lastProgress: Int? = null
+    /** The step's first total: what the person was told it takes. */
+    private var planned: Int? = null
+    private var openEndedReported = false
     private var noticeSince: Pair<String, Double>? = null
     /** The notice that went away last, and when: the same one back at once is a blink. */
     private var noticeGone: Pair<String, Double>? = null
@@ -74,6 +77,24 @@ class Watcher {
         val lp = lastProgress
         if (sameStep && s.progress != null && lp != null && s.progress < lp - 50 && count == null) {
             report(s.t, "progress-backwards", true, "The progress bar fell from ${lp / 10}% to ${s.progress / 10}% in step ${s.stepTitle} (\"${s.progressLabel}\")")?.let(out::add)
+        }
+        // a plan that runs out: a count past its total, a total that grows once
+        // reached, or one that keeps growing without end
+        if (count != null) {
+            val plan = planned.takeIf { sameStep } ?: count.second
+            planned = plan
+            if (count.first > count.second) {
+                report(s.t, "counter-overrun", true, "\"${s.progressLabel}\": the count is past its total in step ${s.stepTitle}")?.let(out::add)
+            }
+            if (pc != null && sameStep && count.second > pc.second) {
+                report(s.t, "total-grew", true, "The total grew from \"${pc.first} of ${pc.second}\" to \"${s.progressLabel}\": the person cannot tell when the step ends")?.let(out::add)
+            }
+            if (count.second > plan * OPEN_ENDED && !openEndedReported) {
+                openEndedReported = true
+                report(s.t, "open-ended", true, "\"${s.progressLabel}\" in step ${s.stepTitle}, planned as $plan: the step does not end")?.let(out::add)
+            }
+        } else if (!sameStep) {
+            planned = null
         }
         lastCount = count ?: lastCount.takeIf { sameStep }
         lastProgress = s.progress ?: lastProgress.takeIf { sameStep }
@@ -118,7 +139,10 @@ class Watcher {
             report(s.t, "stuck", true, "Nothing moved on for ${(s.t - progressAt).toInt()} s in step ${s.stepTitle}: \"${s.instruction}\" / \"${s.progressLabel}\" / \"${s.status}\"")?.let(out::add)
         }
 
-        if (r != null) out += checkOverlay(s, r, outline)
+        if (r != null) {
+            out += checkOverlay(s, r, outline)
+            checkPatch(s, r)?.let(out::add)
+        }
         last = s
         return out
     }
@@ -163,6 +187,55 @@ class Watcher {
         return out
     }
 
+    /**
+     * The calibration's target patch, a small quadrilateral on the board,
+     * however far off the picture it lies: drawn folded, broken or huge it
+     * crosses the picture with lines.
+     */
+    private fun checkPatch(s: Screen, r: FrameResult): Finding? {
+        val (w, h) = r[FrameResult.H.FRAME_W] to r[FrameResult.H.FRAME_H]
+        var problem: String? = null
+        r.forEachLayer { kind, stride, count, offset ->
+            if (kind != Layer.CALIB_PATCH || stride != 2 || count == 0) return@forEachLayer
+            val q = List(count) { i -> r.data[offset + 2 * i] to r.data[offset + 2 * i + 1] }
+            if (q.any { (x, y) -> !x.isFinite() || !y.isFinite() }) {
+                problem = "The target square has corners that cannot be drawn: lines across the picture"
+                return@forEachLayer
+            }
+            val xs = q.map { it.first }
+            val ys = q.map { it.second }
+            // wholly off the picture, nothing of it is seen
+            if (xs.max() < 0f || xs.min() > w || ys.max() < 0f || ys.min() > h) return@forEachLayer
+            val longest = q.indices.maxOf { i ->
+                val (ax, ay) = q[i]
+                val (bx, by) = q[(i + 1) % q.size]
+                hypot((bx - ax).toDouble(), (by - ay).toDouble())
+            }
+            when {
+                !convex(q) -> problem = "The target square is drawn folded: its edges cross the picture"
+                longest > PATCH_MAX * hypot(w.toDouble(), h.toDouble()) ->
+                    problem = "The target square is drawn ${longest.toInt()} px across (frame ${w.toInt()}x${h.toInt()}): lines across the picture"
+            }
+        }
+        return problem?.let { report(s.t, "patch-across", true, it) }
+    }
+
+    /** Whether the polygon's corners all turn the same way (a drawable, unfolded quadrilateral). */
+    private fun convex(q: List<Pair<Float, Float>>): Boolean {
+        if (q.size < 3) return false
+        var sign = 0
+        for (i in q.indices) {
+            val (ax, ay) = q[i]
+            val (bx, by) = q[(i + 1) % q.size]
+            val (cx, cy) = q[(i + 2) % q.size]
+            val z = (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
+            val sz = if (z > 0) 1 else if (z < 0) -1 else 0
+            if (sz == 0) continue
+            if (sign == 0) sign = sz else if (sz != sign) return false
+        }
+        return sign != 0
+    }
+
     /** How far ([px]) the point is outside the polygon; 0 inside. */
     private fun outside(poly: List<List<Float>>, x: Float, y: Float): Double {
         if (!x.isFinite() || !y.isFinite()) return 0.0
@@ -199,6 +272,10 @@ class Watcher {
         const val OFF_BOARD_PX = 25.0
         /** Points checked along each overlay line. */
         const val LINE_SAMPLES = 16
+        /** A target patch edge longer than this share of the frame diagonal reads as a line across. */
+        const val PATCH_MAX = 0.6
         const val REPEAT_S = 5.0
+        /** A total grown past this many times the planned one: the step has no end in sight. */
+        const val OPEN_ENDED = 1.5
     }
 }

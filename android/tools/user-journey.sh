@@ -4,7 +4,7 @@
 # the `sim` feature, runs the journeys on the JVM (Robolectric; no device or
 # emulator needed) and makes a video per journey.
 #
-#   android/tools/user-journey.sh [--strict] [--only careful|shaky]
+#   android/tools/user-journey.sh [--strict] [--only careful|shaky|close-up|wandering]
 #
 # Needs: a JDK 17, the Android SDK (the platform and build-tools that
 # app/build.gradle.kts pins; ANDROID_HOME or android/local.properties), Rust, libclang, and a host
@@ -30,7 +30,9 @@ while [ $# -gt 0 ]; do
       case "${1:-}" in
         careful) filter='*UserJourneyTest.aCarefulPerson*' ;;
         shaky) filter='*UserJourneyTest.aShakyPerson*' ;;
-        *) echo "--only takes careful or shaky" >&2; exit 2 ;;
+        close-up) filter='*UserJourneyTest.aPersonWhoLockedTheFocusCloseUp*' ;;
+        wandering) filter='*UserJourneyTest.aWanderingPerson*' ;;
+        *) echo "--only takes careful, shaky, close-up or wandering" >&2; exit 2 ;;
       esac
       ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;

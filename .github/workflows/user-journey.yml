@@ -12,7 +12,7 @@ name: User journey
 # do not fail the job (each failed run mails the owner): they are the
 # verdict in the report and the job summary, which the release gate reads.
 
-# It takes about 45 minutes, so it runs as the release gate, not on every
+# Each journey takes up to about 90 minutes on its own runner, so it runs as the release gate, not on every
 # push: nightly, by hand, and on a pull request that carries the label
 # "journey" (an APK candidate).
 on:
@@ -36,19 +36,33 @@ env:
 
 jobs:
   journey:
-    name: User journey (simulated person, real screen and core)
+    name: User journey ${{ matrix.journey }} (simulated person, real screen and core)
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'journey')
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
+    # one runner per journey: a journey that fails takes its whole time limit
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - journey: careful
+            test: aCarefulPerson
+          - journey: shaky-dim
+            test: aShakyPerson
+          - journey: close-up
+            test: aPersonWhoLockedTheFocusCloseUp
+          - journey: wandering
+            test: aWanderingPerson
     env:
       OPENCV_PREFIX: ${{ github.workspace }}/../opencv-install
     steps:
       - uses: actions/checkout@v7
 
-      # the same host OpenCV as the engine tests (android.yml), from their cache
+      # the same host OpenCV as the engine tests (android.yml), from their cache;
+      # saved here too when built, so the journeys of one pull request share it
       - name: Restore the OpenCV build
         id: opencv-cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache@v6
         with:
           path: ${{ env.OPENCV_PREFIX }}
           key: opencv-${{ env.OPENCV_VERSION }}-core-imgproc-calib3d-objdetect-v1
@@ -120,7 +134,7 @@ jobs:
       - name: Journeys
         working-directory: android
         run: |
-          ./gradlew --no-daemon :app:testDebugUnitTest --tests '*UserJourneyTest*' \
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests "*UserJourneyTest.${{ matrix.test }}*" \
             -Peasyscanner.journeyLib="$GITHUB_WORKSPACE/android/core/target/release" \
             -Peasyscanner.abis=
 
@@ -140,7 +154,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: user-journeys
+          name: user-journey-${{ matrix.journey }}
           path: android/app/build/journey/
           if-no-files-found: ignore
           retention-days: 30

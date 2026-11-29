@@ -39,6 +39,21 @@ class UserJourneyTest {
     fun aShakyPersonInDimLightGetsThroughTheCalibration() =
         journey(SimCamera.Scenario("shaky-dim", person = "shaky", exposureS = 0.033, light = "dim", seed = 8))
 
+    /**
+     * Leon's way on 2026-11-29 (APK 6096efa): the focus locked close up
+     * (5.5 dpt), the phone 17–20 cm over the board, so a pose sees only
+     * 8–13 of the board's corners, through a hand that is often still
+     * moving when a pose fits. That session never got its calibration.
+     */
+    @Test
+    fun aPersonWhoLockedTheFocusCloseUpGetsThroughTheCalibration() =
+        journey(SimCamera.Scenario("close-up", person = "shaky", startRangeMm = 185.0, exposureS = 0.02, seed = 11))
+
+    /** Someone who looks away, swings the phone off the board now and then and overshoots. */
+    @Test
+    fun aWanderingPersonGetsThroughTheCalibration() =
+        journey(SimCamera.Scenario("wandering", person = "wandering", startRangeMm = 260.0, seed = 5))
+
     private fun journey(s: SimCamera.Scenario) {
         val o = Journey(RuntimeEnvironment.getApplication() as JourneyApp, s, LIMIT_S).run()
         println(o.dir.resolve("report.md").readText())

@@ -52,6 +52,8 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
     private val timeline = File(out, "timeline.jsonl").bufferedWriter()
     private val watcher = Watcher()
     private val taps = mutableListOf<Pair<Double, String>>()
+    /** Board corners found in each frame of the calibration, for comparing with real sessions. */
+    private val corners = mutableListOf<Int>()
     private val sensors = app.getSystemService(SensorManager::class.java)
     private lateinit var gyroSensor: Sensor
 
@@ -70,6 +72,7 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
         previewFrame.addView(preview, 1)
 
         val user = User(activity)
+        val rules = ScreenRules(activity)
         val tape = if (scenario.fieldTape) FieldTapeCheck(activity, watcher) else null
         var calibrateFrom: Double? = null
         val calibrateTitle = activity.getString(R.string.title_calibrate)
@@ -91,10 +94,12 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
             val found = watcher.see(screen, r, shot?.outline ?: FloatArray(0)).toMutableList()
             if (r != null && screen.stepTitle == calibrateTitle) found += checkCalibrateStep(screen, r)
             if (screen.stepTitle == calibrateTitle) {
+                r?.let { corners += it[FrameResult.H.N_CORNERS].toInt() }
                 val from = calibrateFrom ?: t.also { calibrateFrom = it }
                 tape?.calibrating(t, from + TAPE_MARK_AFTER_S)?.let(found::add)
             }
             tape?.answer(t)?.let(found::add)
+            for ((kind, text) in rules.broken(screen)) watcher.report(t, kind, true, text)?.let(found::add)
             log(screen, r, shot)
 
             val text = "${screen.stepTitle}|${screen.instruction}|${screen.status}|${screen.progressLabel}|${screen.notice}|${screen.primary}|${screen.dialog}"
@@ -118,8 +123,10 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
                 tape?.save(t)?.let { it.shot = "moments/end.png" }
                 break
             }
-            // stuck for good: the person gives up half a minute after the watcher noticed
+            // stuck for good: the person gives up half a minute after the watcher noticed;
+            // a calibration that ended unsaved ends the journey a moment later
             if (watcher.findings.any { it.kind == "stuck" && t - it.t > GIVE_UP_S }) break
+            if (watcher.findings.any { it.kind == "calibration-failed" && t - it.t > READ_S }) break
             t += dt
             frame++
         }
@@ -318,6 +325,11 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
             appendLine()
             for (f in o.findings) appendLine("- ${"%.1f".format(f.t)} s ${if (f.blocking) "**BLOCKING** " else ""}[${f.kind}] ${f.text}${f.shot?.let { " ($it)" } ?: ""}")
             appendLine()
+            corners.takeIf { it.isNotEmpty() }?.sorted()?.let { c ->
+                fun q(f: Double) = c[((c.size - 1) * f).toInt()]
+                appendLine("Board corners found per frame in the calibration: median ${q(0.5)}, 10% ${q(0.1)}, 90% ${q(0.9)} (Leon's session of 2026-11-29: 8, 5, 11).")
+                appendLine()
+            }
             appendLine("## Taps")
             appendLine()
             for ((t, what) in taps) appendLine("- ${"%.1f".format(t)} s: $what")

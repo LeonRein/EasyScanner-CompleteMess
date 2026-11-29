@@ -69,6 +69,18 @@ pub(super) struct Person {
     /// round for this long (s) before seeing the ball run off and turning
     /// back: the screen-to-hand mapping is learnt, not known.
     pub wrong_way_s: f64,
+    /// Every this many seconds (0: never) the person takes the phone off
+    /// the target for a moment, as people do while they read the panel,
+    /// glance at the board or shift their grip: it turns by up to
+    /// [`Self::wander_deg`] and slides by up to [`Self::wander_mm`], so
+    /// the target can leave the picture or swing behind the camera.
+    pub wander_every_s: f64,
+    pub wander_deg: f64,
+    pub wander_mm: f64,
+    /// How closely the person keeps the distance the screen asks for, 0–1:
+    /// below 1 they settle where the phone is comfortable to hold and
+    /// only correct a part of what the hint asks.
+    pub range_care: f64,
 }
 
 impl Person {
@@ -85,6 +97,10 @@ impl Person {
         drift_deg_s: 0.8,
         pivot: 0.6,
         wrong_way_s: 0.0,
+        wander_every_s: 0.0,
+        wander_deg: 0.0,
+        wander_mm: 0.0,
+        range_care: 1.0,
     };
 
     /// Someone with a shakier hand who corrects less well.
@@ -101,8 +117,38 @@ impl Person {
         drift_deg_s: 1.8,
         pivot: 0.3,
         wrong_way_s: 1.0,
+        wander_every_s: 0.0,
+        wander_deg: 0.0,
+        wander_mm: 0.0,
+        range_care: 1.0,
+    };
+
+    /// Someone who does not hold the phone on the target all along: they
+    /// look away to read, swing the phone off the board now and then,
+    /// overshoot, and keep a distance they find comfortable rather than
+    /// the one asked for. Steady enough otherwise.
+    pub const WANDERING: Person = Person {
+        reaction_s: 0.4,
+        read_s: 1.5,
+        max_speed_mm_s: 180.0,
+        max_turn_deg_s: 60.0,
+        // a strong correction through a slow arm: overshoot
+        gain: 2.4,
+        lag_s: 0.3,
+        tremor_deg: 0.1,
+        drift_mm_s: 5.0,
+        drift_deg_s: 1.5,
+        pivot: 0.2,
+        wrong_way_s: 1.5,
+        wander_every_s: 15.0,
+        wander_deg: 45.0,
+        wander_mm: 200.0,
+        range_care: 0.5,
     };
 }
+
+/// How long one look away lasts (s): moving off, then a moment there.
+const WANDER_S: f64 = 2.0;
 
 /// How hard a person still corrects while holding a fitting pose still,
 /// against their usual effort.
@@ -128,6 +174,9 @@ pub(super) struct Hand {
     last_good: Option<([[f64; 3]; 3], V3)>,
     rng: u64,
     tremor_phase: [f64; 3],
+    /// The look away going on (since when, turn and slide rates), and when the next begins.
+    wander: Option<(f64, V3, V3)>,
+    next_wander: f64,
 }
 
 impl Hand {
@@ -145,6 +194,8 @@ impl Hand {
             last_good: None,
             rng: seed | 1,
             tremor_phase: [0.3 * seed as f64, 1.1 * seed as f64, 2.3 * seed as f64],
+            wander: None,
+            next_wander: person.wander_every_s,
         }
     }
 
@@ -228,6 +279,9 @@ impl Hand {
         if s.phase == calib_phase::HOLDING {
             self.last_good = Some((self.r, self.c));
         }
+        if let Some(wander) = self.wandering(t) {
+            return wander;
+        }
         // reading a new target, or the view just taken
         if t - self.target.1 < p.read_s || s.phase == calib_phase::CAPTURED {
             return ([0.0; 3], [0.0; 3]);
@@ -248,6 +302,36 @@ impl Hand {
         // the ball read mirrored at first: the phone tilts away from its ring
         let confused = s.target.is_some_and(|i| i % 2 == 1) && t - self.target.1 < p.read_s + p.wrong_way_s;
         self.toward_tilting(s, if confused { -1.0 } else { 1.0 })
+    }
+
+    /// The phone taken off the target at `t`, if the person is looking
+    /// away: a turn and a slide in a random direction, at rates that reach
+    /// the person's wander angle and distance within [`WANDER_S`].
+    fn wandering(&mut self, t: f64) -> Option<(V3, V3)> {
+        let p = self.person;
+        if p.wander_every_s <= 0.0 {
+            return None;
+        }
+        if let Some((since, w, v)) = self.wander {
+            if t - since < WANDER_S {
+                return Some((v, w));
+            }
+            self.wander = None;
+            let jitter = 0.5 + 0.25 * (self.gauss() + 2.0);
+            self.next_wander = t + p.wander_every_s * jitter;
+            return None;
+        }
+        if t < self.next_wander {
+            return None;
+        }
+        let rate = 1.0 / WANDER_S;
+        let w = [self.gauss(), self.gauss(), 0.3 * self.gauss()];
+        let v = [self.gauss(), self.gauss(), 0.5 * self.gauss()];
+        let (wn, vn) = (norm(w).max(1e-9), norm(v).max(1e-9));
+        let w = scale(w, p.wander_deg.to_radians() * rate / wn);
+        let v = scale(v, p.wander_mm * rate / vn);
+        self.wander = Some((t, w, v));
+        Some((v, w))
     }
 
     /// Move the phone back toward orientation `r` and position `c`.
@@ -286,7 +370,7 @@ impl Hand {
         // circle (and, once it is in the circle, the panel says so in words);
         // sliding sideways while tilted changes the distance, so this goes on all along
         let mut v = limit(v, p.max_speed_mm_s);
-        v[2] = 0.6 * p.max_speed_mm_s * s.range_hint;
+        v[2] = 0.6 * p.max_speed_mm_s * s.range_hint * p.range_care;
         (v, w)
     }
 
@@ -347,5 +431,33 @@ mod tests {
             let rate = hand.turn_rate(t);
             assert!(norm(sub(measured, rate)) < 2e-3, "at {t} s: pose turns at {measured:?}, rate says {rate:?}");
         }
+    }
+
+    #[test]
+    fn a_wandering_person_takes_the_phone_off_the_target_now_and_then() {
+        // the screen shows the pose as fitting all along: whatever turns the
+        // phone away is the person looking away, not a correction
+        let start = target_pose(&Target { aim_mm: [180.0, 225.0], tilt: Tilt { deg: 0.0, toward_deg: 0.0 } }, 250.0, 0.0);
+        let mut hand = Hand::new(Person::WANDERING, start, 3);
+        let screen = Screen {
+            phase: calib_phase::HOLDING,
+            target: Some(0),
+            aim: Some([640.0, 480.0]),
+            centre: [640.0, 480.0],
+            ring_px: 100.0,
+            ball: [0.0, 0.0],
+            ball_target: [0.0, 0.0],
+            range_hint: 0.0,
+        };
+        let (dt, mut t, mut widest) = (1.0 / 15.0, 0.0, 0.0f64);
+        while t < 2.0 * Person::WANDERING.wander_every_s {
+            hand.see(t, screen);
+            hand.advance(t, dt);
+            let turned = mat_mul(&hand.r, &transpose(&start.r));
+            let deg = ((turned[0][0] + turned[1][1] + turned[2][2] - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees();
+            widest = widest.max(deg);
+            t += dt;
+        }
+        assert!(widest > 0.5 * Person::WANDERING.wander_deg, "turned at most {widest:.1}°");
     }
 }

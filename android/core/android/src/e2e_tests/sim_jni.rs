@@ -28,7 +28,7 @@ struct Sim {
 /// What a journey simulates, as the harness passes it (JSON).
 #[derive(serde::Deserialize)]
 struct Scenario {
-    /// "careful" or "shaky".
+    /// "careful", "shaky" or "wandering".
     person: String,
     /// The phone's starting height over the middle of the board (mm).
     start_range_mm: f64,
@@ -44,6 +44,7 @@ impl Sim {
         let person = match s.person.as_str() {
             "careful" => Person::CAREFUL,
             "shaky" => Person::SHAKY,
+            "wandering" => Person::WANDERING,
             other => return Err(format!("unknown person {other:?}")),
         };
         let light = match s.light.as_str() {
