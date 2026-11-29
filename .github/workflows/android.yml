@@ -142,6 +142,9 @@ jobs:
       # both builds of the core (docs/workflow.md, P12): release without the
       # development aids, debug with them
       - run: cargo clippy --locked -p easyscanner-core --all-targets -- -D warnings
+      # each aid on its own too: a feature must not lean on another's code
+      - run: cargo clippy --locked -p easyscanner-core --all-targets --features recording -- -D warnings
+      - run: cargo clippy --locked -p easyscanner-core --all-targets --features field-tape -- -D warnings
       - run: cargo clippy --locked -p easyscanner-core --all-targets --features recording,field-tape -- -D warnings
       # the test profile is optimised already; --release would build it all twice.
       # With the field tape: its tests, and the replay of the field corpus.
