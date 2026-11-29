@@ -3,8 +3,9 @@
 //! sharpness, the pose, the image speed and what the calibration did with
 //! the frame, plus a full grey frame every [`CalibRecorder::IMAGE_EVERY_NS`].
 //!
-//! It is written to `<sessions root>/calib-<UTC time>/`, where the app
-//! offers sessions not yet copied to Download:
+//! It is written to `<sessions root>/calib-<UTC time>/` (debug builds
+//! only; it is no scan, so the app does not offer it for Download: fetch it
+//! with adb):
 //!
 //! * `calibration.jsonl`: JSON lines tagged by `kind`: one `header`, a
 //!   `frame` per frame while collecting, an `outcome` per solve;

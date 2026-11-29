@@ -706,8 +706,9 @@ scanning, or the shape monitor re-checking a measured shape.
   - At start the focus is set to autofocus (P2), and the readiness is empty.
   - The core loads `live_intrinsics.json` only as the start value of a solve,
     and `board_surface.json` only as a stand-in.
-  - Unsaved sessions from a killed process are offered for copying to
-    Download.
+  - Unsaved scans from a killed process are offered for copying to
+    Download. Only a session with a cloud or a photo counts: an empty session
+    or a calibration record is never offered.
 - `L-pause` (home, Settings, screen off):
   - An open scan is paused and checkpointed.
   - Calibration and plane collection pause, keeping their views and lines.
