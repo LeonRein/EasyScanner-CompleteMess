@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
+import androidx.core.view.isVisible
 import com.rawmechatronics.easyscanner.FrameResult.Layer
 
 /**
@@ -47,6 +48,12 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
 
     /** The camera calibration's target, ring and level while it collects views. */
     private val calib = CalibrationOverlay(dp).apply { tiltLabel = ctx.getString(R.string.calib_check_tilt) }
+
+    /**
+     * The buttons over the picture's top (a sibling of this view): the
+     * calibration's level stays below them while they show.
+     */
+    var keepBelow: View? = null
 
     /** A calibration view was just taken at [nowMs] (uptime): flash and tick. */
     fun captured(nowMs: Long) {
@@ -88,6 +95,7 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         }
         canvas.restore()
         // in view pixels: the ring and the level keep their size on any screen
+        calib.clearTop = keepBelow?.takeIf { it.isVisible }?.let { it.bottom - top.toFloat() } ?: 0f
         calib.draw(canvas, r, status, m, s, SystemClock.uptimeMillis())
     }
 

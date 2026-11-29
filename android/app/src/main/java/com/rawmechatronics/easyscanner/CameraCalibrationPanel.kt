@@ -36,7 +36,8 @@ class CameraCalibrationPanel(private val ctx: Context) {
     fun progress(s: CalibrationStatus): Progress? = when (s.state) {
         Calib.SOLVING -> Progress(null, ctx.getString(R.string.camera_solving))
         Calib.SAVED -> Progress(1f, ctx.getString(R.string.camera_saved))
-        Calib.IDLE -> null
+        // a failed calibration starts over: no count of poses it no longer has
+        Calib.IDLE, Calib.REJECTED -> null
         else -> if (s.targets > 0) {
             val pose = (s.targetIndex ?: s.targets - 1) + 1
             val skipped = Integer.bitCount(s.skippedMask)

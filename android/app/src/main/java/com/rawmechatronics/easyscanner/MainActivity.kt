@@ -200,6 +200,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         processor.gyro = gyro
         processor.timing = camera
         b.overlay.source = processor.results
+        b.overlay.keepBelow = b.topActions
         settings = AppSettings.load(this)
 
         panel = PanelView(b)

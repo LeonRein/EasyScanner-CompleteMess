@@ -139,7 +139,7 @@ abstract class PanelLayoutTest(
         H.CALIB_TARGET_INDEX to 11f, H.CALIB_DONE_MASK to 0b11111110111.toFloat(), H.CALIB_SKIPPED_MASK to 0b1000.toFloat(),
         H.CALIB_TILT_DEG to 30f, H.CALIB_TILT_TOWARD_DEG to 135f,
         H.CALIB_PHASE to CalibPhase.ALIGNING.toFloat(), H.CALIB_FIT to (CalibFit.AIM or CalibFit.TILT).toFloat(),
-        H.CALIB_RANGE_HINT to 1f,
+        H.CALIB_RANGE_HINT to 1f, H.CALIB_RANGE_MM to 215f,
         H.SURFACE_VIEWS to 3f, H.SURFACE_VIEWS_MIN to 12f,
     )
 
@@ -326,6 +326,7 @@ abstract class PanelLayoutTest(
                 0,
             )
             b.overlay.sensorOrientation = 90
+            b.overlay.keepBelow = b.topActions
             b.overlay.source = TripleBuffer { FrameResult(r.data.size) }.apply {
                 writeBuffer().let { r.data.copyInto(it.data); it.length = r.length }
                 publish()
