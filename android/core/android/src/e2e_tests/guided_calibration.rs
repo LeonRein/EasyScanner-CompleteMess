@@ -13,9 +13,9 @@ use scan_algo::config;
 use scan_algo::geom::{Intrinsics, V3, add, cross, determinant, norm, scale, sub};
 use scan_algo::surface_monitor::SurfaceState;
 
-use super::camera::{A2, Lens, Light, PhoneCamera, phone_k};
+use super::camera::{A2, Gyro, Lens, Light, PhoneCamera, phone_k};
 use super::hand::{Hand, Person, Screen};
-use super::{advance, configure, step_at, step_clocked};
+use super::{advance, configure, configure_camera, step_at, step_clocked};
 use crate::engine::{Engine, cmd};
 use crate::frame_out::{calib_phase, ev, h};
 
@@ -78,7 +78,8 @@ fn calibrate_pass(name: &str, pass: Pass, person: Person, cam: &PhoneCamera, sta
         // the camera calibrated before, exactly
         super::save_truth_intrinsics(&dir, k, None);
     }
-    configure(&mut e, guess, &extra);
+    let mut gyro = Gyro::phone(0.0);
+    configure_camera(&mut e, guess, &gyro.mount_json(), &extra);
     if pass == Pass::ShapeOnly {
         assert!(e.command(cmd::ADOPT_SAVED, "").contains("in use"), "{}", e.messages());
     }
@@ -109,6 +110,8 @@ fn calibrate_pass(name: &str, pass: Pass, person: Person, cam: &PhoneCamera, sta
     let mut target_since = 0.0;
     while t < limit_s {
         let yuv = cam.shoot(|tau| hand.pose_at(t, tau), t, frame);
+        // the gyro's samples reach the engine up to the frame's last row
+        e.push_gyro(&gyro.samples(|tau| hand.pose_at(t, tau), t + 0.5 * (cam.exposure_s + cam.readout_s), t0));
         let out = step_clocked(&mut e, &yuv, cam.clock(t0 + (t * 1e9) as i64));
         let s = Screen::read(&out);
         if s.target != last_target {
@@ -161,10 +164,12 @@ fn calibrate_pass(name: &str, pass: Pass, person: Person, cam: &PhoneCamera, sta
         }
         was_holding = holding;
         last_target = s.target;
-        let shape_verified = out[h::SURFACE_STATE] as i32 == SurfaceState::Verified as i32;
+        let shape_state = out[h::SURFACE_STATE] as i32;
+        let shape_verified = shape_state == SurfaceState::Verified as i32;
         let ended = match pass {
             Pass::Full => events & ev::INTRINSICS_SAVED != 0,
-            Pass::ShapeOnly => shape_verified,
+            // an approximate shape ends the pass too: it does not block
+            Pass::ShapeOnly => shape_verified || shape_state == SurfaceState::Approximate as i32,
         };
         if ended {
             run.saved_after_s = Some(t);
@@ -190,6 +195,7 @@ fn calibrate_pass(name: &str, pass: Pass, person: Person, cam: &PhoneCamera, sta
             t += dt;
             frame += 1;
             let yuv = cam.shoot(|tau| hand.pose_at(t, tau), t, frame);
+            e.push_gyro(&gyro.samples(|tau| hand.pose_at(t, tau), t + 0.5 * (cam.exposure_s + cam.readout_s), t0));
             let out = step_clocked(&mut e, &yuv, cam.clock(t0 + (t * 1e9) as i64));
             hand.see(t, Screen::read(&out));
             if (t - saved) >= 0.45 {
@@ -344,9 +350,9 @@ fn a_moved_board_is_measured_again_without_the_camera() {
     // the camera stayed as it was
     let f = config::load_intrinsics(&dir, "test").unwrap();
     assert_eq!((f.fx, f.cx), (k.fx, k.cx));
-    let measured = config::load_surface(&dir, &A2).expect("the shape was measured");
-    let err = measured.surface.max_difference(&printed_a2(), A2.width_mm(), A2.height_mm());
-    eprintln!("shape off by {err:.2} mm (sigma {:.2})", measured.height_sigma_mm);
+    // the shape in use, verified or (after every round of poses) approximate
+    let err = e.board_shape().max_difference(&printed_a2(), A2.width_mm(), A2.height_mm());
+    eprintln!("shape off by {err:.2} mm, verified: {}", run.shape_measured);
     assert!(err < 0.8, "shape off by {err:.2} mm");
 }
 
