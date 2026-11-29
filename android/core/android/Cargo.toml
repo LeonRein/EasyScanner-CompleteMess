@@ -15,6 +15,14 @@ expert = []
 # The development recordings (calibration.jsonl with its frames,
 # recording.jsonl): only the debug app build enables it.
 recording = ["scan-algo/recording", "dep:png"]
+# The field tape (docs/field-tape.md): a recorder of real sessions at the
+# JNI boundary and the host tools that read, summarise and replay it. Like
+# the recordings, only debug builds of the app enable it.
+field-tape = ["scan-algo/tape", "dep:png"]
+
+[[bin]]
+name = "tape"
+required-features = ["field-tape"]
 
 [dependencies]
 scan-algo = { path = "../algo" }
