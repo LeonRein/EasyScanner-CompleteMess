@@ -78,6 +78,7 @@ class CalibrationOverlay(private val dp: Float) {
         color = Color.WHITE
     }
     private val rect = RectF()
+    private val levelBox = RectF()
     private val corners = FloatArray(4)
     /** The ring's radius (frame px) last published, kept through frames without one. */
     private var ringPx = Float.NaN
@@ -87,6 +88,9 @@ class CalibrationOverlay(private val dp: Float) {
 
     /** When the last view was taken (uptime ms), for the flash. */
     private var capturedAt = -1_000_000L
+
+    /** How far down (view px) the buttons over the picture's top reach: the level stays below them. */
+    var clearTop = 0f
 
     /** The tilt label ("Tilt"), set by the view from resources. */
     var tiltLabel = "Tilt"
@@ -133,13 +137,17 @@ class CalibrationOverlay(private val dp: Float) {
             }
             drawArrow(canvas, r, m, cx, cy, radius)
         }
-        // the level sits in the picture's top-right corner, also where the
-        // picture does not fill the view
+        // the level sits in a right-hand corner of the picture, also where
+        // the picture does not fill the view
         corners[0] = 0f; corners[1] = 0f; corners[2] = fw; corners[3] = fh
         m.mapPoints(corners)
-        val right = min(canvas.width.toFloat(), max(corners[0], corners[2]))
-        val top = max(0f, min(corners[1], corners[3]))
-        drawLevel(canvas, r, status, m, right, top)
+        rect.set(
+            max(0f, min(corners[0], corners[2])),
+            max(0f, min(corners[1], corners[3])),
+            min(canvas.width.toFloat(), max(corners[0], corners[2])),
+            min(canvas.height.toFloat(), max(corners[1], corners[3])),
+        )
+        drawLevel(canvas, r, status, m, placeLevel(rect, cx, cy, if (radius.isNaN()) 0f else radius))
         if (sinceCapture < CHECK_MS) drawCheck(canvas, cx, cy, if (radius.isNaN()) 96 * dp else radius)
     }
 
@@ -196,17 +204,16 @@ class CalibrationOverlay(private val dp: Float) {
     }
 
     /**
-     * The tilt level in the top-right corner: the ball is the board's normal
+     * The tilt level in a right-hand corner: the ball is the board's normal
      * in the camera, so it rolls toward the side of the phone that is lowered;
      * its ring is the target tilt. Directions go through [m] like the picture,
      * so "toward the top edge" on the level is toward the phone's top edge.
      */
-    private fun drawLevel(canvas: Canvas, r: FrameResult, status: CalibrationStatus, m: Matrix, pictureRight: Float, pictureTop: Float) {
-        val size = 92 * dp
-        val left = pictureRight - size - 12 * dp
-        val top = max(64 * dp, pictureTop + 12 * dp)
-        rect.set(left, top, left + size, top + size + 18 * dp)
-        canvas.drawRoundRect(rect, 14 * dp, 14 * dp, card)
+    private fun drawLevel(canvas: Canvas, r: FrameResult, status: CalibrationStatus, m: Matrix, box: RectF) {
+        val size = box.width()
+        canvas.drawRoundRect(box, 14 * dp, 14 * dp, card)
+        val left = box.left
+        val top = box.top
         val cx = left + size / 2
         val cy = top + size / 2 + 2 * dp
         val outer = size / 2 - 10 * dp
@@ -226,6 +233,40 @@ class CalibrationOverlay(private val dp: Float) {
         ball.color = if (tilted) green else ballColor
         canvas.drawCircle(cx + bx * clamp, cy + by * clamp, BALL_RADIUS * dp, ball)
         canvas.drawText(tiltLabel, cx, top + size + 12 * dp, label)
+    }
+
+    /**
+     * Where the level's card goes in [picture]: the top-right corner below
+     * the buttons there ([clearTop]), else the bottom-right one, at the
+     * largest size that keeps it off the ring (centre [cx], [cy], [radius]).
+     * On a small screen a smaller level beside the ring reads better than a
+     * large one over it.
+     */
+    private fun placeLevel(picture: RectF, cx: Float, cy: Float, radius: Float): RectF {
+        val margin = 12 * dp
+        val keepOff = radius + 10 * dp
+        val right = picture.right - margin
+        var size = LEVEL_MAX_DP * dp
+        while (size >= LEVEL_MIN_DP * dp) {
+            for (atTop in booleanArrayOf(true, false)) {
+                levelBox(right, picture, size, atTop)
+                // the card's point nearest the ring's centre
+                val nx = cx.coerceIn(levelBox.left, levelBox.right)
+                val ny = cy.coerceIn(levelBox.top, levelBox.bottom)
+                if (hypot(nx - cx, ny - cy) >= keepOff) return levelBox
+            }
+            size -= 4 * dp
+        }
+        levelBox(right, picture, LEVEL_MIN_DP * dp, atTop = true)
+        return levelBox
+    }
+
+    /** [levelBox] [size] wide at the [right] edge, at the top of [picture] (below [clearTop]) or at its bottom. */
+    private fun levelBox(right: Float, picture: RectF, size: Float, atTop: Boolean) {
+        val margin = 12 * dp
+        val h = size + LABEL_DP * dp
+        val top = if (atTop) max(clearTop, picture.top) + margin else picture.bottom - margin - h
+        levelBox.set(right - size, top, right, top + h)
     }
 
     /** A frame-axes vector ([x], [y]) on screen, [scale] long per unit. */
@@ -257,6 +298,10 @@ class CalibrationOverlay(private val dp: Float) {
     companion object {
         /** The level's edge, as the sine of the tilt there (≈ 40°). */
         const val LEVEL_EDGE = 0.64f
+        /** The level's card: its width (dp) at most and at least, and the label's room under it. */
+        const val LEVEL_MAX_DP = 92f
+        const val LEVEL_MIN_DP = 64f
+        const val LABEL_DP = 18f
         /** The tilt ball's radius (dp). */
         const val BALL_RADIUS = 7f
         const val FLASH_MS = 180L

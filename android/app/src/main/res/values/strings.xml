@@ -79,8 +79,8 @@
     <string name="distance_cm">%1$s cm</string>
     <string name="title_calibrate">Calibrate</string>
     <string name="instr_calibrate">Press Start. The screen then shows one pose at a time.</string>
-    <string name="instr_calibrate_finish">Camera done. Now hold the phone still over the board for a second at a time, from a few slightly different angles, until the board shape is measured.</string>
-    <string name="instr_calibrate_gyro">Camera and board done. Now turn the phone slowly a little left and right, then forward and back, until the gyro is done.</string>
+    <string name="instr_calibrate_finish">Camera done. Hold the phone still over the board from a few angles, a second each.</string>
+    <string name="instr_calibrate_gyro">Camera and board done. Turn the phone slowly left and right, then forward and back.</string>
     <string name="instr_calibrate_solving">Computing the calibration. This takes a few seconds; you can put the phone down.</string>
     <string name="instr_calibrate_paused">Paused. Press Resume to go on with pose %1$d.</string>
     <string name="instr_calibrate_done">Camera, board shape and gyro are measured for this session.</string>
@@ -131,7 +131,7 @@
 
     <!-- the guided camera calibration: one target pose at a time -->
     <string name="calib_progress">Pose %1$d of %2$d</string>
-    <string name="calib_progress_skipped">Pose %1$d of %2$d, %3$d skipped for later</string>
+    <string name="calib_progress_skipped">Pose %1$d of %2$d · %3$d skipped</string>
     <string name="calib_instr_first">Hold the phone flat over the board, about as far away as when you locked the focus, so that the blue square covers the circle.</string>
     <string name="calib_instr_flat">Hold the phone flat over the board and move it until the blue square covers the circle.</string>
     <string name="calib_instr_tilt">Lower the phone\'s %1$s about %2$d° toward the table, until the ball sits in its ring. Keep the blue square over the circle.</string>
@@ -168,7 +168,7 @@
     <string name="camera_rejected_few_views">Not saved: too few poses were taken.</string>
     <string name="camera_rejected_rms">Not saved: the views do not agree. Blurred views, or the board in Settings is not the printed one.</string>
     <string name="camera_rejected_implausible">Not saved: the result is not a plausible camera.</string>
-    <string name="camera_rejected_focal">Not saved: the poses do not pin down the focal length yet.</string>
+    <string name="camera_rejected_focal">Not saved: the poses were too alike.</string>
     <string name="camera_rejected_failed">Not saved: the calculation failed.</string>
 
     <string name="shape_progress">%1$d of %2$d views</string>
