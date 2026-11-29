@@ -2,50 +2,85 @@ package com.rawmechatronics.easyscanner
 
 import android.content.Context
 import com.rawmechatronics.easyscanner.FrameResult.Calib
+import com.rawmechatronics.easyscanner.FrameResult.CalibFit
+import com.rawmechatronics.easyscanner.FrameResult.CalibPhase
+import kotlin.math.roundToInt
 
 /**
- * The calibration's part of the bottom panel, the same in the guided step
- * and in expert mode: its progress, what needs the user's attention, and
- * the main button.
+ * The camera calibration's part of the bottom panel, the same in the guided
+ * step and in expert mode.
+ *
+ * The screen shows one target at a time (the ring for the blue square, the
+ * ring for the tilt ball). The panel says in words what that target asks,
+ * one sentence that stays the same until the target is taken, which of the
+ * three things fit, and the one problem that keeps the view from being
+ * taken. [StableLine] in [PanelView] keeps that notice readable.
  */
 class CameraCalibrationPanel(private val ctx: Context) {
+
+    /** How the frames are turned onto the screen, for naming the phone's sides. */
+    var sensorOrientation = 90
+
+    /** What the current target asks, in one sentence that only changes with the target. */
+    fun instruction(s: CalibrationStatus): String? = when {
+        s.state == Calib.SOLVING -> ctx.getString(R.string.instr_calibrate_solving)
+        // why, and what now, at once in the instruction rather than in a delayed notice
+        s.state == Calib.REJECTED -> rejectionText(s.rejection) + " " + ctx.getString(R.string.calib_start_over)
+        s.state == Calib.PAUSED && s.targetIndex != null -> ctx.getString(R.string.instr_calibrate_paused, s.targetIndex + 1)
+        s.state != Calib.COLLECTING || s.targetIndex == null -> null
+        s.firstTarget -> ctx.getString(R.string.calib_instr_first)
+        s.squareOn -> ctx.getString(R.string.calib_instr_flat)
+        else -> ctx.getString(R.string.calib_instr_tilt, sideName(PhoneSide.of(s.towardDeg, sensorOrientation)), s.tiltDeg.roundToInt())
+    }
 
     fun progress(s: CalibrationStatus): Progress? = when (s.state) {
         Calib.SOLVING -> Progress(null, ctx.getString(R.string.camera_solving))
         Calib.SAVED -> Progress(1f, ctx.getString(R.string.camera_saved))
-        Calib.IDLE -> null
-        else -> if (s.target > 0) {
-            Progress.of(s.count, s.target, ctx.getString(R.string.camera_progress, s.count, s.target))
+        // a failed calibration starts over: no count of poses it no longer has
+        Calib.IDLE, Calib.REJECTED -> null
+        else -> if (s.targets > 0) {
+            val pose = (s.targetIndex ?: s.targets - 1) + 1
+            val skipped = Integer.bitCount(s.skippedMask)
+            val label = if (skipped > 0) {
+                ctx.getString(R.string.calib_progress_skipped, pose, s.targets, skipped)
+            } else {
+                ctx.getString(R.string.calib_progress, pose, s.targets)
+            }
+            Progress.of(s.finished, s.targets, label)
         } else null
     }
 
-    fun notice(s: CalibrationStatus): Notice? = when {
-        s.state == Calib.REJECTED -> Notice(rejectionText(s), Notice.Level.WARNING)
-        // a view is only taken while the picture is still
-        s.collecting && s.moving -> Notice(ctx.getString(R.string.hold_still), Notice.Level.WARNING)
-        s.collecting -> Notice(coverageText(s), Notice.Level.INFO)
-        else -> null
+    /**
+     * Which of the target's three asks fit now, always the same three words
+     * in the same places, shown with the progress; a distance that does not
+     * fit says which way. While the pose is held all three are ticked and
+     * the filling ring says the rest.
+     */
+    fun status(s: CalibrationStatus): String? {
+        if (!s.collecting || s.targetIndex == null) return null
+        val held = s.phase == CalibPhase.HOLDING || s.phase == CalibPhase.CAPTURED
+        val distance = when {
+            held || s.fits(CalibFit.RANGE) || s.rangeHint == 0 -> R.string.calib_check_distance
+            s.rangeHint > 0 -> R.string.calib_check_closer
+            else -> R.string.calib_check_farther
+        }
+        return listOf(
+            (held || s.fits(CalibFit.AIM)) to R.string.calib_check_square,
+            (held || s.fits(CalibFit.RANGE)) to distance,
+            (held || s.fits(CalibFit.TILT)) to R.string.calib_check_tilt,
+        ).joinToString("   ") { (ok, label) -> ctx.getString(if (ok) R.string.calib_check_ok else R.string.calib_check_todo, ctx.getString(label)) }
     }
 
-    /**
-     * What the set still lacks: past the target, which views to take next;
-     * every time, the tilted views per side and whether the shaded parts of
-     * the picture still need the board.
-     */
-    private fun coverageText(s: CalibrationStatus): String = buildList {
-        if (s.needsTilt) add(ctx.getString(R.string.camera_needs_tilt, sidesText(s.missingSides)))
-        if (s.needsCells) add(ctx.getString(R.string.camera_needs_cells))
-        if (s.sideNeed > 0) {
-            add(
-                ctx.getString(
-                    R.string.camera_side_progress,
-                    s.viewsFrom(Calib.SIDE_LEFT), s.viewsFrom(Calib.SIDE_RIGHT),
-                    s.viewsFrom(Calib.SIDE_ABOVE), s.viewsFrom(Calib.SIDE_BELOW), s.sideNeed,
-                )
-            )
-        }
-        if (s.showsCells && !s.needsCells) add(ctx.getString(R.string.camera_cells_hint))
-    }.joinToString("\n")
+    /** The one thing that keeps the view from being taken, if any; [PanelView] holds it steady. */
+    fun notice(s: CalibrationStatus): Notice? = when {
+        !s.collecting -> null
+        s.phase == CalibPhase.NO_BOARD -> Notice(ctx.getString(R.string.calib_no_board), Notice.Level.WARNING)
+        s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.SHARP) ->
+            Notice(ctx.getString(if (s.firstTarget) R.string.calib_blurred_first else R.string.calib_blurred), Notice.Level.WARNING)
+        s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.STILL) -> Notice(ctx.getString(R.string.calib_hold_still), Notice.Level.INFO)
+        s.retryReason != 0 -> Notice(ctx.getString(R.string.calib_more_poses, rejectionText(s.retryReason)), Notice.Level.INFO)
+        else -> null
+    }
 
     fun primary(s: CalibrationStatus, send: (Cmd) -> Unit): PanelAction {
         val (label, icon) = when (s.action) {
@@ -53,7 +88,6 @@ class CameraCalibrationPanel(private val ctx: Context) {
             CalibrationStatus.Action.PAUSE -> R.string.act_pause to R.drawable.ic_pause
             CalibrationStatus.Action.WAIT -> R.string.act_solving to R.drawable.ic_pause
             CalibrationStatus.Action.RESUME -> R.string.act_resume to R.drawable.ic_play_arrow
-            CalibrationStatus.Action.ADD_VIEWS -> R.string.act_add_views to R.drawable.ic_play_arrow
             CalibrationStatus.Action.START_OVER -> R.string.act_start_over to R.drawable.ic_play_arrow
             CalibrationStatus.Action.START_AGAIN -> R.string.act_calibrate_again to R.drawable.ic_play_arrow
         }
@@ -62,38 +96,36 @@ class CameraCalibrationPanel(private val ctx: Context) {
         }
     }
 
+    /** Going on without the current target, for a pose the user cannot reach. */
+    fun skip(s: CalibrationStatus, send: (Cmd) -> Unit): PanelAction? =
+        if (s.collecting && s.targetIndex != null) PanelAction(ctx.getString(R.string.act_skip_pose)) { send(Cmd.CALIB_SKIP) } else null
+
     /** Starting over by hand, offered while there are views to drop. */
     fun reset(s: CalibrationStatus, send: (Cmd) -> Unit): PanelAction? =
-        if (s.count > 0 && s.state != Calib.SOLVING) {
+        if (s.finished > 0 && s.state != Calib.SOLVING) {
             PanelAction(ctx.getString(R.string.act_start_over)) { send(Cmd.CALIB_RESET) }
         } else null
 
-    private fun rejectionText(s: CalibrationStatus): String {
-        val why = ctx.getString(
-            when (s.rejection) {
-                Calib.REJECT_TOO_FEW_VIEWS -> R.string.camera_rejected_few_views
-                Calib.REJECT_HIGH_RMS -> R.string.camera_rejected_rms
-                Calib.REJECT_IMPLAUSIBLE -> R.string.camera_rejected_implausible
-                Calib.REJECT_FOCAL_UNCERTAIN -> R.string.camera_rejected_focal
-                else -> R.string.camera_rejected_failed
-            }
-        )
-        val next = ctx.getString(if (s.exhausted) R.string.camera_rejected_start_over else R.string.camera_rejected_add_views)
-        return "$why $next"
-    }
-
-    /** "the left and from above" for the missing side bits. */
-    private fun sidesText(bits: Int): String {
-        val names = listOf(
-            Calib.SIDE_LEFT to R.string.side_left,
-            Calib.SIDE_RIGHT to R.string.side_right,
-            Calib.SIDE_ABOVE to R.string.side_above,
-            Calib.SIDE_BELOW to R.string.side_below,
-        ).filter { (bit, _) -> bits and bit != 0 }.map { (_, name) -> ctx.getString(name) }
-        return when (names.size) {
-            0 -> ""
-            1 -> names[0]
-            else -> ctx.getString(R.string.list_and, names.dropLast(1).joinToString(", "), names.last())
+    private fun rejectionText(code: Int): String = ctx.getString(
+        when (code) {
+            Calib.REJECT_TOO_FEW_VIEWS -> R.string.camera_rejected_few_views
+            Calib.REJECT_HIGH_RMS -> R.string.camera_rejected_rms
+            Calib.REJECT_IMPLAUSIBLE -> R.string.camera_rejected_implausible
+            Calib.REJECT_FOCAL_UNCERTAIN -> R.string.camera_rejected_focal
+            else -> R.string.camera_rejected_failed
         }
-    }
+    )
+
+    private fun sideName(side: PhoneSide) = ctx.getString(
+        when (side) {
+            PhoneSide.TOP -> R.string.side_top
+            PhoneSide.BOTTOM -> R.string.side_bottom
+            PhoneSide.LEFT -> R.string.side_left
+            PhoneSide.RIGHT -> R.string.side_right
+            PhoneSide.TOP_LEFT -> R.string.side_top_left
+            PhoneSide.TOP_RIGHT -> R.string.side_top_right
+            PhoneSide.BOTTOM_LEFT -> R.string.side_bottom_left
+            PhoneSide.BOTTOM_RIGHT -> R.string.side_bottom_right
+        }
+    )
 }

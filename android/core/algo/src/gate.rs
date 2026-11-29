@@ -39,8 +39,11 @@ impl Default for ScanGateCfg {
             // synthetic views fit at < 0.5 px; a real phone at 1080p well
             // under 1 px — 1.5 lets through all but the clearly broken
             max_reproj_px: 1.5,
-            // a third of the 8x8 board's 49 inner corners
-            min_corners: 16,
+            // at scanning distance, with the focus locked there and the
+            // object in the middle, a partial view shows about a dozen
+            // corners (docs/workflow.md 1.3); the pose checks (RMS, IPPE
+            // margin) judge whether they pin the pose down
+            min_corners: 10,
             // board.rs already treats < 3 as ambiguous and disambiguates
             // against the previous pose; below 1.5 that guess is weak
             min_ippe_margin: 1.5,
@@ -181,22 +184,41 @@ impl ViewGateCfg {
         }
     }
 
-    /// A view for the board's shape: enough corners, an unambiguous pose,
-    /// still. The reprojection RMS is left out: it is computed with the
-    /// shape in use, the very thing such a view may correct.
-    pub fn check(&self, q: &FrameQuality, image_speed: Option<f64>) -> Result<(), Reject> {
+    /// A pose good enough to read the camera's motion from (the gyro
+    /// calibration): the geometry of a view ([`Self::check_geometry`]),
+    /// moving or not, with a reprojection RMS of at most `max_reproj_px`. A
+    /// partial view at scanning distance has far fewer corners than a scan
+    /// frame needs, and the gyro must calibrate from exactly those.
+    pub fn check_gyro_pose(&self, q: &FrameQuality, max_reproj_px: f64) -> Result<(), Reject> {
+        self.check_geometry(q)?;
+        if on(max_reproj_px) && !at_most(q.reproj_rms, max_reproj_px) {
+            return Err(Reject::PoseRms);
+        }
+        Ok(())
+    }
+
+    /// Enough corners and an unambiguous pose.
+    pub fn check_geometry(&self, q: &FrameQuality) -> Result<(), Reject> {
         if q.corners < self.min_corners {
             return Err(Reject::FewCorners);
         }
         if on(self.min_ippe_margin) && !at_most(self.min_ippe_margin, q.margin) {
             return Err(Reject::Ambiguous);
         }
+        Ok(())
+    }
+
+    /// A view for the board's shape: enough corners, an unambiguous pose,
+    /// still. The reprojection RMS is left out: it is computed with the
+    /// shape in use, the very thing such a view may correct.
+    pub fn check(&self, q: &FrameQuality, image_speed: Option<f64>) -> Result<(), Reject> {
+        self.check_geometry(q)?;
         self.check_still(image_speed)
     }
 }
 
 /// Running tally of the gate's verdicts during a scan.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct GateStats {
     pub kept: u64,
     pub pose_rms: u64,
@@ -241,7 +263,7 @@ mod tests {
         let g = ScanGateCfg::default();
         assert_eq!(g.check(&FrameQuality { reproj_rms: 2.0, ..good() }), Err(Reject::PoseRms));
         assert_eq!(g.check(&FrameQuality { reproj_rms: f64::NAN, ..good() }), Err(Reject::PoseRms));
-        assert_eq!(g.check(&FrameQuality { corners: 10, ..good() }), Err(Reject::FewCorners));
+        assert_eq!(g.check(&FrameQuality { corners: 9, ..good() }), Err(Reject::FewCorners));
         assert_eq!(g.check(&FrameQuality { margin: 1.1, ..good() }), Err(Reject::Ambiguous));
         assert_eq!(g.check(&FrameQuality { margin: f64::NAN, ..good() }), Err(Reject::Ambiguous), "iterative fallback");
         assert_eq!(g.check(&FrameQuality { speed: Some((300.0, 5.0)), ..good() }), Err(Reject::Moving));
@@ -306,5 +328,16 @@ mod tests {
         s.record(g.check(&FrameQuality { corners: 3, ..good() }));
         s.record(g.check(&FrameQuality { speed: Some((500.0, 0.0)), ..good() }));
         assert_eq!((s.kept, s.few_corners, s.moving, s.rejected()), (1, 1, 1, 2));
+    }
+
+    #[test]
+    fn a_partial_view_is_enough_to_read_the_motion_from() {
+        let g = ViewGateCfg::default();
+        let q = |corners, reproj_rms, margin| FrameQuality { reproj_rms, corners, margin, speed: Some((300.0, 40.0)) };
+        // a dozen corners at scanning distance, the phone turning: fine for the gyro
+        assert_eq!(g.check_gyro_pose(&q(12, 0.8, 4.0), 1.5), Ok(()));
+        assert_eq!(g.check_gyro_pose(&q(5, 0.8, 4.0), 1.5), Err(Reject::FewCorners));
+        assert_eq!(g.check_gyro_pose(&q(12, 0.8, 1.1), 1.5), Err(Reject::Ambiguous));
+        assert_eq!(g.check_gyro_pose(&q(12, 2.5, 4.0), 1.5), Err(Reject::PoseRms));
     }
 }

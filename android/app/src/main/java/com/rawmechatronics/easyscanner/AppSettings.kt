@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.preference.PreferenceManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 /** Everything the Settings screen controls (keys in `res/xml/preferences.xml`). */
 data class AppSettings(
@@ -26,7 +27,6 @@ data class AppSettings(
     val laserWithoutBoard: Boolean,
     val volumeHeightMm: Double,
     val volumeMarginMm: Double,
-    val calibViews: Int,
     val planeViews: Int,
     val aruco3: Boolean,
     val roiTracking: Boolean,
@@ -38,6 +38,8 @@ data class AppSettings(
     val expertMode: Boolean,
     /** The core's numbers over the camera picture. */
     val debugOverlay: Boolean,
+    /** Where sessions are kept; with [recordSessions], camera calibrations are recorded there too. */
+    val sessionsRoot: String? = null,
 ) {
     data class Board(val squaresX: Int, val squaresY: Int, val squareMm: Double, val markerMm: Double, val dict: Int) {
         /** Identifies the board, so changing any number un-confirms it. */
@@ -117,9 +119,9 @@ data class AppSettings(
             put("max_speed_mm_s", photos.maxSpeedMmS)
             put("max_turn_deg_s", photos.maxTurnDegS)
         })
-        put("calib_views", calibViews)
         put("plane_views", planeViews)
         put("record_sessions", recordSessions)
+        sessionsRoot?.let { put("sessions_root", it) }
     }.toString()
 
     companion object {
@@ -156,7 +158,6 @@ data class AppSettings(
                 laserWithoutBoard = p.getBoolean("laser_without_board", true),
                 volumeHeightMm = dbl("volume_height_mm", 0.0),
                 volumeMarginMm = dbl("volume_margin_mm", 20.0),
-                calibViews = p.getInt("calib_views", 64),
                 planeViews = p.getInt("plane_views", 30),
                 aruco3 = p.getBoolean("aruco3", false),
                 roiTracking = p.getBoolean("roi_tracking", true),
@@ -179,6 +180,7 @@ data class AppSettings(
                 recordSessions = p.getBoolean("record_sessions", true),
                 expertMode = p.getBoolean("expert_mode", false),
                 debugOverlay = p.getBoolean(KEY_DEBUG_OVERLAY, false),
+                sessionsRoot = ctx.getExternalFilesDir(null)?.let { File(it, "sessions").absolutePath },
             )
         }
 

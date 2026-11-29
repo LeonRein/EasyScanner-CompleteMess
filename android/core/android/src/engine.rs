@@ -12,13 +12,15 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use opencv::core::{CV_8UC1, Mat};
-use scan_algo::atomic_file::write_atomic;
-use scan_algo::calib_coverage::{ImageGrid, ViewSide};
+use opencv::core::{CV_8UC1, Mat, Point2f, Vector};
+use scan_algo::atomic_file::{write_atomic, write_bytes_atomic};
+use scan_algo::calib_guide::{Phase, RangeHint, TargetState};
 use scan_algo::cloud::PointCloud;
-use scan_algo::config::{self, Config, IntrinsicsFile, SavedPlane};
+use scan_algo::cloud_filter::{self, CleanStats};
+use scan_algo::config::{self, BoardSpec, Config, IntrinsicsFile, SavedPlane};
+use scan_algo::corner_sharpness::{MAX_SHARP_SIGMA_PX, edge_sigma, is_sharp};
 use scan_algo::focus::laplacian_variance;
 use scan_algo::fusion::PoseFusion;
 use scan_algo::gate::{FrameQuality, GateStats, Reject};
@@ -40,8 +42,10 @@ use scan_algo::volume::Volume;
 use serde::Deserialize;
 
 use crate::board::{BoardTracker, PoseResult, corner_bbox, distance};
-use crate::calib::{CalibState, Calibration, Capture, LiveCalibrator, Outcome, Start};
-use crate::frame_out::{FrameOut, ev, h, laser_state, layer, photo_state, scan_stop};
+use crate::calib::record::{CalibRecorder, FrameLine, PoseLine};
+use crate::calib::{CalibState, Calibration, Frame as CalibFrame, LiveCalibrator, Outcome, Start, Step};
+use crate::frame_out::{FrameOut, calib_fit, calib_phase, calib_target, ev, h, laser_state, layer, photo_state, plane_advice, scan_stop};
+use crate::session_calib::{SessionCalibration, SessionPlane};
 use crate::surface::{Settled, SurfaceTracker};
 
 /// Commands from the app (`NativeCore.Cmd`).
@@ -75,10 +79,23 @@ pub mod cmd {
     pub const PHOTOS_OFF: i32 = 20;
     /// drop the board's measured shape and measure it again
     pub const FORGET_SURFACE: i32 = 21;
+    /// use the saved camera calibration (and the laser plane fitted through
+    /// it) as this session's: expert mode only, the guided flow measures anew
+    pub const ADOPT_SAVED: i32 = 22;
+    /// the user cannot reach the calibration's current target: show the next
+    pub const CALIB_SKIP: i32 = 23;
 }
 
 /// The Z-up cloud a session keeps next to orbiter-native's `laser.ply`.
 const SESSION_SCAN_PLY: &str = "scan.ply";
+/// What the session's clouds are and how they were measured.
+const SESSION_SUMMARY: &str = "scan.json";
+
+/// A running scan writes its cloud into the open session at least this
+/// often, so a crash or a dead battery loses at most this much of a sweep.
+const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
+/// ... and never spends more than 1/this of the scan's time writing it.
+const CHECKPOINT_DUTY: u32 = 20;
 
 /// Points drawn from the accumulated cloud each frame.
 const PREVIEW_POINTS: usize = 4000;
@@ -151,9 +168,16 @@ pub struct Engine {
     cfg: Config,
     tracker: BoardTracker,
     k_base: Intrinsics,
+    /// The saved calibration of this camera: a seed for the solve, never
+    /// counted as calibrated by itself.
     k_file: Option<IntrinsicsFile>,
+    /// The camera calibration this process made (or adopted on purpose).
+    session_k: Option<SessionCalibration>,
+    /// The serial the next session calibration gets.
+    next_calibration: u32,
     calib: LiveCalibrator,
-    plane: Option<SavedPlane>,
+    /// The laser plane fitted in this process, and through which calibration.
+    plane: Option<SessionPlane>,
     plane_cal: PlaneCalibrator,
     /// Whether the saved plane still matches the stripe on the board.
     plane_check: PlaneCheck,
@@ -168,6 +192,10 @@ pub struct Engine {
     cloud: PointCloud,
     /// The cloud has points the open session (or, with none open, any session) has not written.
     cloud_unsaved: bool,
+    /// The open session's points were measured with a setup that has since
+    /// changed and could not be written: they wait for Finish, and no
+    /// scan adds to them.
+    cloud_stale: bool,
     preview: Vec<[f32; 3]>,
     frame_no: u64,
     laser: LaserDetector,
@@ -185,7 +213,16 @@ pub struct Engine {
     track: PoseTrack,
     /// How fast the board's corners move in the image, and this frame's speed.
     image_motion: ImageMotion,
+    /// The running camera calibration's record, when sessions are recorded.
+    calib_rec: Option<CalibRecorder>,
+    /// Each detected corner's edge width (px), in the tracker's order.
+    corner_sigma: Vec<Option<f32>>,
+    /// The detected corners sharp enough to calibrate with, and their ids.
+    sharp_corners: Vector<Point2f>,
+    sharp_ids: Vector<i32>,
     image_speed: Option<f64>,
+    /// What the calibration did with this frame, while it collects.
+    calib_step: Option<Step>,
     /// Gyro samples, the gyro calibration and the recent motion.
     fusion: PoseFusion,
     trigger: Trigger,
@@ -200,16 +237,31 @@ pub struct Engine {
     gate_stats: GateStats,
     /// The open session's raw recording, when sessions are recorded.
     recorder: Option<SessionRecorder>,
+    /// When a running scan next writes its cloud into the open session.
+    checkpoint_due: Instant,
+    /// Why the open session's cloud could not be written last time (a full
+    /// disk): a Finish that failed keeps the session open, a checkpoint that
+    /// failed keeps scanning. Cleared by the next write that succeeds and
+    /// when the session closes.
+    save_error: Option<String>,
+    /// Points of the cloud in the open session's `laser.ply`.
+    laser_written: usize,
 }
 
 impl Engine {
+    /// The calibration, for the end-to-end tests to look into.
+    #[cfg(test)]
+    pub(crate) fn calibrator(&self) -> &LiveCalibrator {
+        &self.calib
+    }
+
     pub fn new(dir: PathBuf) -> opencv::Result<Engine> {
         let cfg = Config::default();
         let tracker = BoardTracker::new(cfg.board, cfg.detector.aruco3, cfg.detector.roi_tracking)?;
         let surface = SurfaceTracker::new(&dir, cfg.board, cfg.board_surface);
         let mut e = Engine {
             surface,
-            calib: LiveCalibrator::new(cfg.calib_views),
+            calib: LiveCalibrator::new(cfg.board),
             plane_cal: PlaneCalibrator::new(cfg.plane_views),
             plane_check: PlaneCheck::new(cfg.plane_check),
             cloud: PointCloud::new(cfg.max_cloud_points),
@@ -217,12 +269,15 @@ impl Engine {
             tracker,
             k_base: default_guess(),
             k_file: None,
+            session_k: None,
+            next_calibration: 1,
             plane: None,
             plane_active: false,
             plane_solved_at: 0,
             scan_on: false,
             scan_stop: scan_stop::NONE,
             cloud_unsaved: false,
+            cloud_stale: false,
             preview: Vec::new(),
             frame_no: 0,
             laser: LaserDetector::default(),
@@ -239,7 +294,12 @@ impl Engine {
             pts_out: Vec::new(),
             track: PoseTrack::new(TRACK_FRAMES),
             image_motion: ImageMotion::default(),
+            calib_rec: None,
+            corner_sigma: Vec::new(),
+            sharp_corners: Vector::new(),
+            sharp_ids: Vector::new(),
             image_speed: None,
+            calib_step: None,
             fusion: PoseFusion::new(cfg.fusion),
             trigger: Trigger::default(),
             photos: None,
@@ -250,9 +310,12 @@ impl Engine {
             stripe_seen: VecDeque::new(),
             gate_stats: GateStats::default(),
             recorder: None,
+            checkpoint_due: Instant::now(),
+            save_error: None,
+            laser_written: 0,
             cfg,
         };
-        e.reload_calibrations();
+        e.reload_calibrations(true);
         Ok(e)
     }
 
@@ -262,31 +325,35 @@ impl Engine {
         if cfg.board != self.cfg.board || cfg.detector != self.cfg.detector {
             self.tracker = BoardTracker::new(cfg.board, cfg.detector.aruco3, cfg.detector.roi_tracking).map_err(|e| e.to_string())?;
         }
-        if cfg.board != self.cfg.board {
-            // a different board invalidates collected views and lines, and
-            // the frame an open photo session's poses are in
-            self.restart_calibrations("the board changed");
-            self.close_photos("board changed");
-        }
+        let board_changed = cfg.board != self.cfg.board;
+        let camera_changed = cfg.camera.id != self.cfg.camera.id;
         let focus_changed = cfg.camera.focus_diopters != self.cfg.camera.focus_diopters;
-        if cfg.camera.id != self.cfg.camera.id || focus_changed {
+        if board_changed {
+            // a different board invalidates collected views and lines, the
+            // calibration measured against the old board's geometry, and the
+            // frame the cloud and an open photo session's poses are in
+            self.restart_calibrations("the board changed");
+            self.drop_session_calibration();
+            self.end_scan("board changed");
+        }
+        if camera_changed || focus_changed {
             // views and lines (and a solve in flight) were taken through the
-            // old camera or focus; they must not end up in the new one's files
+            // old camera or focus; they must not end up in the new one's
+            // files. Focus breathing makes another focus another lens model:
+            // the calibration, the plane met through it, the shape seen
+            // through it and the points so far all belong to the old one.
             self.restart_calibrations("the camera or its focus changed");
+            self.drop_session_calibration();
+            self.surface.camera_changed();
+            self.end_scan(if camera_changed { "camera changed" } else { "focus changed" });
         }
-        if focus_changed && cfg.camera.id == self.cfg.camera.id {
-            // focus breathing: the session's photos and points so far were
-            // taken through another lens model than the ones that follow
-            self.close_photos("focus changed");
-        }
-        if cfg.camera.id != self.cfg.camera.id {
-            self.close_photos("camera changed");
+        if camera_changed {
             // another camera sits at another angle to the gyro
             self.fusion = PoseFusion::new(cfg.fusion);
         }
         self.fusion.set_cfg(cfg.fusion);
         self.fusion.set_platform_mount(cfg.camera.cam_from_imu);
-        self.calib.set_target(cfg.calib_views);
+        self.calib.set_board(cfg.board);
         self.plane_cal.min_lines = cfg.plane_views.max(3);
         self.plane_cal.fit = cfg.plane_fit;
         self.plane_check.set_cfg(cfg.plane_check);
@@ -294,7 +361,7 @@ impl Engine {
         self.surface.configure(&self.dir, cfg.board, cfg.board_surface);
         self.cfg = cfg;
         let k_before = self.k_base;
-        self.reload_calibrations();
+        self.reload_calibrations(camera_changed);
         // a model, not bits: a K just solved and the same K read back from its file differ in the last digits
         if !self.k_base.same_model(&k_before) {
             self.camera_model_changed("camera model changed");
@@ -307,10 +374,12 @@ impl Engine {
     /// fit. A calibration that was running says so instead of quietly
     /// counting from zero.
     fn restart_calibrations(&mut self, why: &str) {
-        if self.calib.state() != CalibState::Idle {
+        // a saved calibration is not stopped: it was finished before
+        if !matches!(self.calib.state(), CalibState::Idle | CalibState::Saved) {
             self.msgs.calib = format!("camera calibration stopped: {why} — start it again");
         }
         self.calib.reset();
+        self.end_calib_record();
         if self.plane_active {
             self.msgs.plane = format!("laser lines dropped: {why}");
         }
@@ -321,7 +390,7 @@ impl Engine {
     /// `k_base` now holds another camera model: the session's photos and
     /// poses, and the laser lines collected so far, are in the old one.
     fn camera_model_changed(&mut self, why: &str) {
-        self.close_photos(why);
+        self.end_scan(why);
         self.plane_cal.reset();
         self.plane_solved_at = 0;
         self.surface.camera_changed();
@@ -332,29 +401,111 @@ impl Engine {
     /// lens is another model, and the plane fitted through the old one
     /// would triangulate every point with it.
     fn usable_plane(&self) -> Option<(V3, f64)> {
-        self.plane.filter(|p| self.k_ok() && p.fits(&self.k_base)).map(|p| (p.n, p.d))
+        let calibration = self.session_k.as_ref().filter(|_| self.k_ok())?;
+        self.plane.filter(|p| p.fits(calibration)).map(|p| (p.plane.n, p.plane.d))
     }
 
-    /// A saved camera calibration taken at the lens focus in use now.
+    /// This session's camera calibration holds for the camera and lens focus in use.
     fn k_ok(&self) -> bool {
-        self.k_file.as_ref().is_some_and(|f| match (f.focus_diopters, self.cfg.camera.focus_diopters) {
-            (Some(a), Some(b)) => (a - b).abs() <= 0.05,
-            (a, b) => a.is_none() && b.is_none(),
-        })
+        self.session_k.as_ref().is_some_and(|c| c.holds_for(&self.cfg.camera.id, self.cfg.camera.focus_diopters))
     }
 
-    /// Calibrations from disk that belong to this camera. K falls back to the
-    /// camera's factory estimate, else the desktop prototype's default guess.
-    fn reload_calibrations(&mut self) {
-        self.plane = config::load_plane(&self.dir, &self.cfg.camera.id);
-        self.plane_check.reset();
-        self.k_file = config::load_intrinsics(&self.dir, &self.cfg.camera.id);
-        self.k_base = match (&self.k_file, self.cfg.camera.guess) {
-            (Some(f), _) => f.intrinsics(),
-            (None, Some(g)) => g.into(),
-            (None, None) => default_guess(),
+    /// The session's camera calibration no longer holds (another board,
+    /// camera or focus): calibrating again is the only way back, and the
+    /// plane fitted through it goes with it.
+    fn drop_session_calibration(&mut self) {
+        if self.session_k.take().is_some() {
+            self.plane = None;
+            self.plane_check.reset();
+        }
+    }
+
+    /// The camera model frames are processed with: this session's
+    /// calibration, else the saved one of this camera as a seed, else the
+    /// camera's own estimate, else the desktop prototype's default guess.
+    /// `camera_changed`: the saved file is read again.
+    fn reload_calibrations(&mut self, camera_changed: bool) {
+        if camera_changed || self.k_file.is_none() {
+            self.k_file = config::load_intrinsics(&self.dir, &self.cfg.camera.id);
+        }
+        self.k_base = match (&self.session_k, &self.k_file, self.cfg.camera.guess) {
+            (Some(c), _, _) if c.camera_id() == self.cfg.camera.id => c.k(),
+            (_, Some(f), _) => f.intrinsics(),
+            (_, None, Some(g)) => g.into(),
+            (_, None, None) => default_guess(),
         };
         self.announce_setup();
+    }
+
+    /// Take the saved calibration at this focus, and the plane fitted
+    /// through it, as this session's (`cmd::ADOPT_SAVED`).
+    fn adopt_saved(&mut self) -> String {
+        let focus = self.cfg.camera.focus_diopters;
+        let Some(file) = self.k_file.clone() else {
+            return "no saved camera calibration for this camera".to_string();
+        };
+        let calibration = SessionCalibration::new(self.next_calibration, file.intrinsics(), &self.cfg.camera.id, file.focus_diopters);
+        if !calibration.holds_for(&self.cfg.camera.id, focus) {
+            return "the saved camera calibration was taken at another focus".to_string();
+        }
+        self.next_calibration += 1;
+        let k_before = self.k_base;
+        // the plane is replaced below even when the model stays: the scan
+        // measured through the old one ends either way
+        self.end_scan("saved calibration adopted");
+        self.session_k = Some(calibration);
+        self.reload_calibrations(false);
+        if !self.k_base.same_model(&k_before) {
+            self.camera_model_changed("saved calibration adopted");
+        }
+        self.events |= ev::CALIBRATION_ADOPTED;
+        let serial = self.next_calibration - 1;
+        self.plane = config::load_plane(&self.dir, &self.cfg.camera.id)
+            .filter(|p| p.fits(&file.intrinsics()))
+            .map(|plane| SessionPlane { plane, calibration: serial });
+        self.plane_check.reset();
+        self.announce_setup();
+        if self.plane.is_some() { "saved camera calibration and laser plane in use" } else { "saved camera calibration in use" }.to_string()
+    }
+
+    /// End the scan and its session: the setup the cloud was measured
+    /// through changed (`why`). Whatever the cloud holds is in the old
+    /// setup's frame: it goes into the session's files, if one is open,
+    /// and never into a later scan. The reason says which of the two
+    /// happened to the points. Points that cannot be written (a full disk)
+    /// keep their session open instead: nothing more is scanned into it
+    /// ([`Self::cloud_stale`]), and Finish writes it once there is room.
+    fn end_scan(&mut self, why: &str) {
+        let session = self.photos.is_some();
+        // points a Finish already wrote are no loss
+        let had_points = self.scan_on || self.cloud_unsaved;
+        self.scan_on = false;
+        if session
+            && self.cloud_unsaved
+            && let Err(e) = self.write_session_clouds()
+        {
+            let reason = io_reason(&e);
+            log::warn!("{why}: the scan could not be written: {reason}");
+            self.msgs.scan = format!("scan stopped: {why} — its points could NOT be saved: {reason}");
+            self.save_error = Some(reason);
+            self.cloud_stale = true;
+            self.scan_stop = scan_stop::SETUP_CHANGED;
+            self.events |= ev::MESSAGES;
+            return;
+        }
+        // closing the session clears its reason: the one set below is this end's
+        self.close_photos(why);
+        // a write that failed in closing leaves the points unsaved: they go all the same
+        let saved = session && !self.cloud_unsaved;
+        if session || had_points {
+            self.scan_stop = if saved { scan_stop::SETUP_CHANGED } else { scan_stop::SETUP_DISCARDED };
+            self.msgs.scan = format!("scan ended: {why}");
+            self.events |= ev::MESSAGES;
+        }
+        self.cloud.clear();
+        self.preview.clear();
+        self.cloud_unsaved = false;
+        self.laser_written = 0;
     }
 
     /// The calibration frames are processed with, for the session's recording.
@@ -466,6 +617,7 @@ impl Engine {
             None
         };
         self.image_speed = image_speed;
+        self.measure_corner_sharpness(f.luma(), f.y_stride(), (w as usize, hgt as usize));
         let correction = self.fusion.correction(&clock);
         let expected = self.fusion.expected_rotation(&clock);
         let pose_res = self.tracker.solve_pose(&k, self.surface.surface(), expected.as_ref(), correction.as_ref())?;
@@ -508,9 +660,10 @@ impl Engine {
         // the plane calibration tilts the board between still views: pose checks only
         let plane_pose_ok = quality.as_ref().is_some_and(|q| gate.check_pose(q).is_ok());
         let scan_verdict: Option<Result<(), Reject>> = quality.as_ref().map(|q| gate.check(q));
-        // a pose good enough for the plane calibration is good enough to
-        // calibrate the gyro against and to read the camera's motion from
-        self.fusion.observe(&clock, pose_res.as_ref().filter(|_| plane_pose_ok).map(|p| &p.pose));
+        // the gyro calibrates against the poses of partial views at scanning
+        // distance, a dozen corners each: the view gate's corner count, not the scan's
+        let motion_ok = quality.as_ref().is_some_and(|q| self.cfg.view_gate.check_gyro_pose(q, gate.max_reproj_px).is_ok());
+        self.fusion.observe(&clock, pose_res.as_ref().filter(|_| motion_ok).map(|p| &p.pose));
 
         // ── the board's shape: steady frames through a calibrated camera ──
         let t_s = ts_ns as f64 * 1e-9;
@@ -524,25 +677,34 @@ impl Engine {
             self.surface_settled(settled);
         }
 
-        // ── live intrinsics calibration: every genuinely new, steady view ──
-        // (blur and the rolling shutter's shear would go into K)
-        let steady = self.cfg.view_gate.check_still(image_speed).is_ok();
-        if self.calib.collecting()
-            && let Some(p) = &pose_res
-        {
-            let msg = if !steady {
-                Some(format!("hold the phone steadier — {}/{} views", self.calib.count(), self.calib.target()))
-            } else {
-                match self.calib.offer(&self.tracker.corners, &self.tracker.ids, (w, hgt), &p.pose) {
-                    Capture::Added | Capture::NotNeeded => Some(self.calib_progress()),
-                    _ => None,
-                }
+        // ── camera calibration: one target pose at a time, taken when held ──
+        // (still, by the calibration's own stricter limit: blur and the
+        // rolling shutter's shear would go into K)
+        self.calib_step = None;
+        if self.calib.collecting() {
+            let frame = CalibFrame {
+                ts_ns,
+                wh: (w, hgt),
+                pose: pose_res.as_ref().map(|p| (&p.pose, &k)),
+                sharp_corners: &self.sharp_corners,
+                sharp_ids: &self.sharp_ids,
+                measured_corners: self.corner_sigma.iter().filter(|s| s.is_some()).count(),
+                image_speed,
             };
-            if let Some(m) = msg {
-                self.set_calib_msg(m);
+            let step = self.calib.step(&frame);
+            self.calib_step = Some(step);
+            if step == Step::Guided(Phase::Capture) {
+                self.events |= ev::CALIB_CAPTURED;
+                self.set_calib_msg(self.calib_progress());
             }
-            if self.calib.maybe_solve(self.cfg.board, self.k_base, self.surface.degree()) {
+            let pose = pose_res.as_ref().map(|p| p.pose);
+            self.record_calib_frame(ts_ns, (w, hgt), (f.luma(), f.y_stride()), pose.as_ref(), step_verdict(step));
+            let open_before = self.calib.guide().open();
+            if self.calib.maybe_solve(self.k_base, self.surface.degree()) {
                 self.set_calib_msg(format!("solving over {} views… this takes a few seconds", self.calib.count()));
+            } else if let Some(r) = self.calib.rejection().filter(|_| self.calib.collecting() && self.calib.guide().open() > open_before) {
+                // too few views to solve: skipped targets came back, or targets were added
+                self.set_calib_msg(format!("not solved: {r} — {} more targets", self.calib.guide().open()));
             }
         }
 
@@ -580,12 +742,16 @@ impl Engine {
         }
 
         // ── laser-plane calibration: on-board stripes across tilts ──
+        // a line counts only while the phone is held still: blur and the
+        // rolling shutter's shear go into a moving frame's pose, and lines
+        // from a sweep share one error the jackknife cannot see
         if self.plane_active
             && plane_pose_ok
+            && self.cfg.view_gate.check_still(image_speed).is_ok()
             && let Some(s) = &board_stripe
         {
             let before = self.plane_cal.n_lines();
-            let n_lines = self.plane_cal.add(&s.cam_pts);
+            let n_lines = self.plane_cal.add(&s.cam_pts, t_s);
             // only a new line changes the status: a fit's verdict stays
             // readable until the next line is in
             if n_lines != before {
@@ -612,6 +778,7 @@ impl Engine {
             // a frame that fails the gate is classified and shown, never kept
             let keep = self.scan_on && scan_verdict == Some(Ok(()));
             let (cloud, px, scan_on, surface) = (&mut self.cloud, &self.laser_px, keep, self.surface.surface());
+            let beside = colour_offset(px, f.width());
             stripe::to_laser_plane(px, &k, n, d, |i, x| {
                 // the point in the camera frame of the instant the pose describes
                 let x = correction.as_ref().map_or(x, |c| c.stripe_point(x, px[i][1] as f64));
@@ -620,7 +787,7 @@ impl Engine {
                     inside[i] = true;
                     if scan_on {
                         let (u, v) = (px[i][0].round() as usize, px[i][1].round() as usize);
-                        if cloud.push(b, f.rgb_at(u, v)) {
+                        if cloud.push(b, surface_colour(f, (u, v), beside)) {
                             pushed = true;
                         } else {
                             full = true;
@@ -650,10 +817,16 @@ impl Engine {
                 && scan_verdict == Some(Ok(()))
                 && let Some(s) = &board_stripe
             {
-                self.plane_check.observe(&s.cam_pts, (n, d));
+                // only the stripe the board shows its corners around: an
+                // object, however flat, hides the corners under it
+                let corners: Vec<[f32; 2]> = self.tracker.corners.iter().map(|c| [c.x, c.y]).collect();
+                let on_board = stripe::near_corners(&s.footprint_px, &corners);
+                let pts: Vec<V3> = s.footprint_cam_pts.iter().zip(&on_board).filter(|&(_, &b)| b).map(|(&p, _)| p).collect();
+                self.plane_check.observe(&pts, (n, d));
                 self.stop_if_laser_moved();
             }
         }
+        self.checkpoint_if_due();
         if self.cloud.is_empty() {
             self.preview.clear();
         } else if self.preview.is_empty() || self.frame_no.is_multiple_of(10) {
@@ -718,18 +891,91 @@ impl Engine {
         self.events = 0;
     }
 
+    /// Record the calibration that starts now, when sessions are recorded
+    /// and none is being recorded yet (a resumed one goes on in its record).
+    fn start_calib_record(&mut self) {
+        let Some(root) = self.cfg.sessions_root.as_ref().filter(|_| self.cfg.record_sessions && self.calib_rec.is_none()) else {
+            return;
+        };
+        let k = self.k_base;
+        let setup = serde_json::json!({
+            "board": self.cfg.board,
+            "camera_id": self.cfg.camera.id,
+            "focus_diopters": self.cfg.camera.focus_diopters,
+            "k_start": { "fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist, "width": k.width, "height": k.height },
+            "targets": self.calib.guide().targets().map(|(t, _)| serde_json::json!({ "aim_mm": t.aim_mm, "tilt_deg": t.tilt.deg, "toward_deg": t.tilt.toward_deg })).collect::<Vec<_>>(),
+            "view_gate": self.cfg.view_gate,
+            "max_sharp_sigma_px": MAX_SHARP_SIGMA_PX,
+        });
+        match CalibRecorder::start(Path::new(root), &setup) {
+            Ok(r) => self.calib_rec = Some(r),
+            Err(e) => log::warn!("calibration record not started: {e}"),
+        }
+    }
+
+    /// One collecting frame into the calibration's record; a failed write ends it.
+    fn record_calib_frame(&mut self, ts_ns: i64, wh: (u32, u32), (gray, stride): (&[u8], usize), pose: Option<&Pose>, verdict: &str) {
+        let Some(rec) = self.calib_rec.as_mut() else { return };
+        let corners = self.tracker.corners.iter().zip(&self.tracker.ids).zip(&self.corner_sigma);
+        let line = |image| FrameLine {
+            ts_ns,
+            width: wh.0,
+            height: wh.1,
+            corners: corners.map(|((p, id), s)| (id, p.x, p.y, s.unwrap_or(f32::NAN))).collect(),
+            pose: pose.map(PoseLine::from),
+            image_speed: self.image_speed,
+            verdict,
+            image,
+        };
+        let written = if rec.image_due(ts_ns) { rec.image(ts_ns, gray, stride, wh).map(Some) } else { Ok(None) }
+            .and_then(|image| rec.frame(&line(image)));
+        if let Err(e) = written {
+            log::warn!("calibration record ended: {e}");
+            self.calib_rec = None;
+        }
+    }
+
+    fn record_calib_outcome(&mut self, outcome: serde_json::Value) {
+        if let Some(rec) = self.calib_rec.as_mut()
+            && let Err(e) = rec.outcome(&outcome)
+        {
+            log::warn!("calibration record ended: {e}");
+            self.calib_rec = None;
+        }
+    }
+
+    /// Close the calibration's record; " | <what it holds>" for a status line.
+    fn end_calib_record(&mut self) -> String {
+        self.calib_rec.take().map(|r| format!(" | recorded {}", r.finish())).unwrap_or_default()
+    }
+
+    /// Measure every detected corner's edge width in the grey image and
+    /// keep the sharp ones for the calibration: a tilted view at close range
+    /// is sharp only in a strip, and its blurred corners would bend K.
+    fn measure_corner_sharpness(&mut self, gray: &[u8], stride: usize, wh: (usize, usize)) {
+        self.corner_sigma.clear();
+        self.corner_sigma.extend(self.tracker.corners.iter().map(|p| edge_sigma(gray, stride, wh, [p.x, p.y])));
+        self.sharp_corners.clear();
+        self.sharp_ids.clear();
+        for ((p, id), sigma) in self.tracker.corners.iter().zip(&self.tracker.ids).zip(&self.corner_sigma) {
+            if is_sharp(*sigma) {
+                self.sharp_corners.push(p);
+                self.sharp_ids.push(id);
+            }
+        }
+    }
+
     /// Where the collection stands, for the calibration's message.
     fn calib_progress(&self) -> String {
-        let c = &self.calib;
-        let (n, t) = (c.count(), c.target());
-        let tilted: Vec<String> = ViewSide::TILTED.iter().map(|&s| format!("{s} {}/{}", c.side_count(s), c.per_side())).collect();
-        let coverage = format!("tilted from {}; {} of {} image cells unseen", tilted.join(", "), c.missing_cells().len(), ImageGrid::CELLS);
-        if n < t {
-            format!("collecting {n}/{t} — {coverage}")
-        } else if !(c.missing().is_empty() && c.missing_cells().is_empty()) && !c.exhausted() {
-            format!("{n} views — still missing views: {coverage}")
-        } else {
-            format!("{n} views — {} more before the next try", c.views_to_go())
+        let g = self.calib.guide();
+        let total = g.targets().len();
+        let skipped = match g.skipped() {
+            0 => String::new(),
+            n => format!(", {n} skipped"),
+        };
+        match g.current_index() {
+            Some(i) => format!("{} of {total} views{skipped} — next: target {}", g.done(), i + 1),
+            None => format!("{} of {total} views{skipped}", g.done()),
         }
     }
 
@@ -759,26 +1005,50 @@ impl Engine {
                     sigma_px: Some(sigma),
                 };
                 let saved = config::save_intrinsics(&self.dir, &file);
+                // this session's calibration, whether or not the file could be written
+                self.session_k =
+                    Some(SessionCalibration::new(self.next_calibration, k, &self.cfg.camera.id, self.cfg.camera.focus_diopters));
+                self.next_calibration += 1;
                 self.k_base = k;
                 self.camera_model_changed("camera re-calibrated");
-                self.k_file = Some(file);
+                self.record_calib_outcome(serde_json::json!({
+                    "solved": true, "saved": saved.is_ok(), "fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy,
+                    "dist": k.dist, "rms": rms, "sigma": sigma, "dropped": dropped,
+                }));
+                let record = self.end_calib_record();
                 self.msgs.calib = match saved {
                     Ok(()) => {
+                        self.k_file = Some(file);
+                        // only a saved calibration is announced: the app would take a
+                        // calibration that the next settings change reloads away
+                        self.events |= ev::INTRINSICS_SAVED;
                         let outliers = if dropped > 0 { format!(", {dropped} poor views dropped") } else { String::new() };
-                        format!("saved | fx {:.0} ±{:.1} cx {:.0} ±{:.1} rms {rms:.2}px{outliers}", k.fx, sigma[0], k.cx, sigma[2])
+                        format!("saved | fx {:.0} ±{:.1} cx {:.0} ±{:.1} rms {rms:.2}px{outliers}{record}", k.fx, sigma[0], k.cx, sigma[2])
                     }
-                    Err(e) => format!("solved (rms {rms:.2}px) but NOT saved: {e}"),
+                    Err(e) => format!("solved (rms {rms:.2}px) but NOT saved: {e}{record}"),
                 };
-                self.events |= ev::MESSAGES | ev::INTRINSICS_SAVED;
-                // the shape the calibration measured is a first (or another) measurement
-                if let Some(settled) = surface.and_then(|fit| self.surface.propose(&self.dir, fit)) {
-                    self.surface_settled(settled);
+                self.events |= ev::MESSAGES;
+                // the shape the calibration measured is a first (or another)
+                // measurement; one too loose to use leaves it to the monitor
+                if let Some(fit) = surface {
+                    let sigma = fit.height_sigma_mm;
+                    match self.surface.propose(&self.dir, fit) {
+                        Some(settled) => self.surface_settled(settled),
+                        None => {
+                            self.msgs.surface =
+                                format!("board shape from the calibration too uncertain (±{sigma:.2} mm) — measuring it through the new K")
+                        }
+                    }
                 }
             }
             Some(Outcome::Rejected(reason)) => {
-                // the collection stops: the user reads why and decides
-                let next = if self.calib.exhausted() { "reset and start over" } else { "add views from steeper angles, or reset" };
-                self.msgs.calib = format!("not saved: {reason} — {next}");
+                self.record_calib_outcome(serde_json::json!({ "solved": false, "rejected": reason.to_string() }));
+                // more targets were added, or the calibration stopped on it
+                self.msgs.calib = if self.calib.exhausted() {
+                    format!("not saved: {reason} — start over")
+                } else {
+                    format!("not saved yet: {reason} — {} more targets", self.calib.guide().open())
+                };
                 self.events |= ev::MESSAGES;
             }
             None => {}
@@ -788,6 +1058,10 @@ impl Engine {
     /// The board shape in use changed: the laser lines collected so far
     /// were met with the old one.
     fn board_shape_changed(&mut self) {
+        if self.plane_cal.n_lines() > 0 {
+            self.msgs.plane = "laser lines dropped: the board was moved — hold the line on the board again".to_string();
+            self.events |= ev::MESSAGES;
+        }
         self.plane_cal.reset();
         self.plane_solved_at = 0;
         self.announce_setup();
@@ -816,16 +1090,18 @@ impl Engine {
             }
         };
         log::info!("{msg}");
-        if verdict_changed {
-            if moved {
-                // the board was laid down anew: the cloud so far is in the old placement's frame
-                if self.scan_on {
-                    self.scan_stop = scan_stop::BOARD_MOVED;
-                }
-                self.close_photos("board moved");
-                self.scan_on = false;
+        if moved {
+            // the board was laid down anew: the cloud so far is in the old
+            // placement's frame, and the laser lines were met on the old shape
+            self.end_scan("board moved");
+            // its points went into the session's files; when they did not, end_scan's reason says they were dropped
+            if self.scan_stop == scan_stop::SETUP_CHANGED {
+                self.scan_stop = scan_stop::BOARD_MOVED;
             }
             self.board_shape_changed();
+        } else if verdict_changed {
+            // the same placement, measured (better): lines met on it stay
+            self.announce_setup();
         }
         self.msgs.surface = match saved {
             Ok(()) => msg,
@@ -834,12 +1110,35 @@ impl Engine {
         self.events |= ev::MESSAGES;
     }
 
+    /// The last plane fit's lines do not lie on one plane: something other
+    /// than the empty board was in the stripe.
+    fn plane_fit_scattered(&self) -> bool {
+        let (cal, cfg) = (&self.plane_cal, &self.cfg.plane_fit);
+        let rms = cal.last_rms.unwrap_or(f64::NAN);
+        let inliers = cal.last_inlier_frac.unwrap_or(f64::NAN);
+        !(rms <= cfg.max_rms_mm && inliers >= cfg.min_inlier_frac)
+    }
+
+    /// What the user should change while the laser plane calibration runs
+    /// (`h::PLANE_ADVICE`): only a fit that was tried over the lines so far
+    /// and not saved has advice.
+    fn plane_advice(&self) -> f64 {
+        let n_lines = self.plane_cal.n_lines();
+        if !self.plane_active || n_lines == 0 || n_lines != self.plane_solved_at {
+            plane_advice::NONE
+        } else if self.plane_fit_scattered() {
+            plane_advice::NOT_FLAT
+        } else {
+            plane_advice::NEED_TILT
+        }
+    }
+
     /// Why the plane fit over `n_lines` lines is not saved yet, and what to do.
     fn plane_not_yet(&self, n_lines: usize) -> String {
         let (cal, cfg) = (&self.plane_cal, &self.cfg.plane_fit);
         let rms = cal.last_rms.unwrap_or(f64::NAN);
         let inliers = cal.last_inlier_frac.unwrap_or(f64::NAN);
-        if !(rms <= cfg.max_rms_mm && inliers >= cfg.min_inlier_frac) {
+        if self.plane_fit_scattered() {
             return format!(
                 "{n_lines} lines — fit {rms:.1}mm, {:.0}% inliers (need ≤ {:.1}mm, ≥ {:.0}%): is the board empty? Vary the tilt, or force the fit",
                 100.0 * inliers,
@@ -876,13 +1175,23 @@ impl Engine {
 
     fn accept_plane(&mut self, fit: PlaneFit, forced: bool) {
         let uncertainty = self.plane_cal.last_uncertainty;
+        let Some(calibration) = self.session_k.as_ref().filter(|_| self.k_ok()).map(SessionCalibration::serial) else {
+            // PLANE_START needs a calibration, and losing it resets the lines: not reached
+            self.msgs.plane = "plane not used: the camera calibration changed — calibrate the laser again".to_string();
+            self.plane_cal.reset();
+            self.plane_active = false;
+            return;
+        };
         if !self.cloud.is_empty() {
             // the points so far are triangulated with the old plane: they end that scan
-            self.close_photos("laser plane re-fitted");
+            self.end_scan("laser plane re-fitted");
+        } else if self.scan_stop == scan_stop::LASER_MOVED {
+            // the plane the stripe left is replaced: nothing stands in the way of scanning on
+            self.scan_stop = scan_stop::NONE;
         }
         let plane = SavedPlane { n: fit.n, d: fit.d, k: Some(self.k_base) };
         let saved = config::save_plane(&self.dir, &self.cfg.camera.id, &plane, fit.rms_mm, self.plane_cal.count());
-        self.plane = Some(plane);
+        self.plane = Some(SessionPlane { plane, calibration });
         self.plane_check.reset();
         self.announce_setup();
         self.plane_active = false;
@@ -911,6 +1220,7 @@ impl Engine {
         roi_frac: f64,
     ) {
         let (plane_ok, k_ok, n_markers) = (self.usable_plane().is_some(), self.k_ok(), self.tracker.n_markers());
+        let plane_advice = self.plane_advice();
         let o = &mut self.out;
         o.set(h::FRAME_W, self.last_wh.0 as f64);
         o.set(h::FRAME_H, self.last_wh.1 as f64);
@@ -953,21 +1263,20 @@ impl Engine {
         o.set(h::CALIB_STATE, self.calib.state() as i32 as f64);
         o.set(h::CALIB_ACTIVE, self.calib.collecting() as u8 as f64);
         o.set(h::CALIB_COUNT, self.calib.count() as f64);
-        o.set(h::CALIB_TARGET, self.calib.target() as f64);
         o.set(h::CALIB_RMS, self.calib.last_rms().unwrap_or(f64::NAN));
-        o.set(h::CALIB_REJECTION, self.calib.rejection().map_or(0.0, |r| f64::from(r.code())));
-        o.set(h::CALIB_MISSING_SIDES, f64::from(self.calib.missing().bits()));
+        let rejection = self.calib.rejection().map_or(0.0, |r| f64::from(r.code()));
+        o.set(h::CALIB_REJECTION, if self.calib.exhausted() { rejection } else { 0.0 });
+        o.set(h::CALIB_RETRY_REASON, rejection);
         o.set(h::CALIB_EXHAUSTED, self.calib.exhausted() as u8 as f64);
-        o.set(h::CALIB_SIDE_VIEWS, f64::from(self.calib.side_counts()));
-        o.set(h::CALIB_SIDE_NEED, self.calib.per_side() as f64);
-        o.set(h::CALIB_CELLS_MISSING, f64::from(self.calib.missing_cells().bits()));
-        o.set(h::CALIB_GRID, (ImageGrid::COLS + 16 * ImageGrid::ROWS) as f64);
+        o.set(h::CALIB_SHARP_CORNERS, self.sharp_corners.len() as f64);
+        guidance_header(o, &self.calib, self.calib_step);
         o.set(h::VIEW_SPEED, self.image_speed.unwrap_or(f64::NAN));
         o.set(h::VIEW_SPEED_MAX, self.cfg.view_gate.max_image_speed_px_s);
         o.set(h::PLANE_ACTIVE, self.plane_active as u8 as f64);
+        o.set(h::PLANE_ADVICE, plane_advice);
         o.set(h::PLANE_LINES, self.plane_cal.n_lines() as f64);
         o.set(h::PLANE_TARGET, self.plane_cal.min_lines as f64);
-        o.set(h::PLANE_SPREAD, self.plane_cal.spread());
+        o.set(h::PLANE_SPREAD, self.plane_cal.spread_mm());
         o.set(h::PLANE_RMS, self.plane_cal.last_rms.unwrap_or(f64::NAN));
         o.set(h::PLANE_OK, plane_ok as u8 as f64);
         o.set(h::PLANE_STALE, (self.plane.is_some() && !plane_ok) as u8 as f64);
@@ -1001,6 +1310,7 @@ impl Engine {
             self.pts.extend(self.tracker.corners.iter().map(|p| [p.x, p.y]));
             self.out.points(layer::CORNERS, &self.pts);
         }
+        guidance_layers(&mut self.out, &self.calib, &self.cfg.board);
         if let Some(p) = pose {
             let (nx, ny, sq) = (b.squares_x as usize, b.squares_y as usize, b.square_mm as f64);
             if draw.grid {
@@ -1044,6 +1354,14 @@ impl Engine {
         }
     }
 
+    /// The scan's cloud, for tests that need points without rendering an
+    /// object; what they push counts as not yet written.
+    #[cfg(test)]
+    pub(crate) fn cloud_mut(&mut self) -> &mut PointCloud {
+        self.cloud_unsaved = true;
+        &mut self.cloud
+    }
+
     pub fn command(&mut self, code: i32, arg: &str) -> String {
         self.events |= ev::MESSAGES;
         let solving = self.calib.solving();
@@ -1051,30 +1369,35 @@ impl Engine {
             cmd::CALIB_START | cmd::CALIB_STOP | cmd::CALIB_RESET if solving => "solving… please wait".to_string(),
             cmd::CALIB_START => {
                 let how = self.calib.start();
+                self.start_calib_record();
                 self.plane_active = false;
                 self.scan_on = false;
                 match how {
                     Some(Start::Resumed) => self.calib_progress(),
-                    _ => "collecting views — move the phone around the board at varied angles".to_string(),
+                    _ => "calibrating — hold the phone as each target shows".to_string(),
                 }
             }
             cmd::CALIB_STOP => {
                 self.calib.pause();
                 format!("calibration paused ({} views kept)", self.calib.count())
             }
-            cmd::CALIB_CAPTURE => match self.track.latest().map(|p| p.pose) {
-                // the newest frame's pose, which the newest corners belong to
-                Some(pose) if !solving => match self.calib.offer(&self.tracker.corners, &self.tracker.ids, self.last_wh, &pose) {
-                    Capture::Added => format!("captured {}/{}", self.calib.count(), self.calib.target()),
-                    Capture::NotCollecting => "start the calibration first".to_string(),
-                    Capture::Full => "the set is full — reset and start over".to_string(),
-                    Capture::NotNeeded => "view not needed — tilt the phone to the missing sides".to_string(),
-                    Capture::TooFewCorners | Capture::Duplicate => "view rejected (too few corners or a near-duplicate)".to_string(),
-                },
-                _ => "no board to capture".to_string(),
-            },
+            cmd::CALIB_CAPTURE | cmd::CALIB_SKIP if solving => "solving… please wait".to_string(),
+            cmd::CALIB_CAPTURE => {
+                if self.calib.capture_now(&self.sharp_corners, &self.sharp_ids, self.last_wh) {
+                    format!("captured — {} views", self.calib.count())
+                } else if !self.calib.collecting() {
+                    "start the calibration first".to_string()
+                } else {
+                    format!("view not taken: fewer than {} sharp corners", self.calib.min_corners())
+                }
+            }
+            cmd::CALIB_SKIP => {
+                self.calib.skip();
+                self.calib_progress()
+            }
             cmd::CALIB_RESET => {
                 self.calib.reset();
+                self.end_calib_record();
                 "calibration reset".to_string()
             }
             cmd::PLANE_START if !self.k_ok() => {
@@ -1089,8 +1412,8 @@ impl Engine {
                 self.scan_on = false;
                 match self.plane_cal.n_lines() {
                     // sliding the phone over the board repeats the same line: only height and tilt add one
-                    0 => "hold the stripe on the empty board, changing the phone's height and tilt between holds".to_string(),
-                    n => format!("{n} lines kept — go on at other heights and tilts"),
+                    0 => "laser lines: hold the stripe on the empty board, changing the phone's height and tilt between holds".to_string(),
+                    n => format!("laser lines: {n} kept — go on at other heights and tilts"),
                 }
             }
             cmd::PLANE_STOP => {
@@ -1108,16 +1431,22 @@ impl Engine {
                 }
             }
             cmd::SCAN_START => {
-                if self.plane.is_none() {
-                    "calibrate the laser plane first".to_string()
+                if self.cloud_stale {
+                    "this scan's points were measured before the setup changed — finish it first".to_string()
                 } else if !self.k_ok() {
-                    "the camera calibration was taken at another focus — calibrate the camera again, or go back to its focus".to_string()
+                    "calibrate the camera at this focus first".to_string()
+                } else if self.plane.is_none() {
+                    "calibrate the laser plane first".to_string()
                 } else if self.usable_plane().is_none() {
                     "the laser plane was fitted with another camera calibration — calibrate it again".to_string()
+                } else if self.cloud.is_full() {
+                    // the next frame would stop it again
+                    self.scan_stop = scan_stop::CLOUD_FULL;
+                    format!("the point cloud is full ({} points) — finish this scan", self.cloud.len())
                 } else {
                     self.scan_on = true;
                     self.scan_stop = scan_stop::NONE;
-                    self.gate_stats = GateStats::default();
+                    self.checkpoint_due = Instant::now() + CHECKPOINT_INTERVAL;
                     self.plane_check.reset();
                     self.plane_active = false;
                     self.calib.pause();
@@ -1137,9 +1466,14 @@ impl Engine {
                 format!("paused — {} pts{saved}", self.cloud.len())
             }
             cmd::CLOUD_CLEAR => {
+                self.scan_stop = scan_stop::NONE;
                 self.cloud.clear();
                 self.preview.clear();
                 self.cloud_unsaved = false;
+                self.cloud_stale = false;
+                self.save_error = None;
+                self.laser_written = 0;
+                self.gate_stats = GateStats::default();
                 self.scan_on = false;
                 // a checkpoint already on disk would bring the points back on finish
                 match self.remove_session_clouds() {
@@ -1156,7 +1490,7 @@ impl Engine {
             }
             cmd::EXPORT_PLY => self.export_ply(arg),
             cmd::PHOTOS_START => self.open_photos(arg),
-            cmd::PHOTOS_STOP => self.close_photos("stopped"),
+            cmd::PHOTOS_STOP => self.finish_session(),
             cmd::PHOTO_SNAP => {
                 if self.photos.is_none() {
                     "start photos first".to_string()
@@ -1175,8 +1509,11 @@ impl Engine {
             cmd::FORGET_INTRINSICS => {
                 // a solve in flight would write the file straight back
                 self.calib.reset();
+                self.end_calib_record();
                 let _ = fs::remove_file(self.dir.join(config::INTRINSICS_FILE));
-                self.reload_calibrations();
+                self.k_file = None;
+                self.drop_session_calibration();
+                self.reload_calibrations(true);
                 self.camera_model_changed("intrinsics reset");
                 "intrinsics reset to the camera estimate".to_string()
             }
@@ -1190,6 +1527,7 @@ impl Engine {
                 self.scan_on = false;
                 "laser plane cleared".to_string()
             }
+            cmd::ADOPT_SAVED => self.adopt_saved(),
             cmd::FORGET_SURFACE => {
                 let removed = self.surface.forget(&self.dir);
                 self.board_shape_changed();
@@ -1201,7 +1539,9 @@ impl Engine {
             _ => format!("unknown command {code}"),
         };
         match code {
-            cmd::CALIB_START..=cmd::CALIB_RESET | cmd::FORGET_INTRINSICS => self.msgs.calib = msg.clone(),
+            cmd::CALIB_START..=cmd::CALIB_RESET | cmd::CALIB_SKIP | cmd::FORGET_INTRINSICS | cmd::ADOPT_SAVED => {
+                self.msgs.calib = msg.clone()
+            }
             cmd::PLANE_START..=cmd::PLANE_FORCE | cmd::FORGET_PLANE => self.msgs.plane = msg.clone(),
             cmd::PHOTOS_START..=cmd::PHOTO_FAILED | cmd::PHOTOS_OFF => self.msgs.photos = msg.clone(),
             cmd::FORGET_SURFACE => self.msgs.surface = msg.clone(),
@@ -1215,23 +1555,60 @@ impl Engine {
             return "nothing to export yet".to_string();
         }
         match self.write_scan_ply(Path::new(path)) {
-            Ok(n) => format!("exported {n} pts -> {path}"),
+            Ok(st) => format!("exported {} pts ({} raw) -> {path}", st.merged - st.isolated, st.raw_points),
             Err(e) => format!("export failed: {e}"),
         }
     }
 
-    /// The cloud as a Z-up PLY over the board, through a temporary file so a
-    /// reader never finds half of one.
-    fn write_scan_ply(&self, path: &Path) -> std::io::Result<usize> {
+    /// The cloud, cleaned ([`cloud_filter`]), as a Z-up PLY over the board,
+    /// through a temporary file so a reader never finds half of one.
+    fn write_scan_ply(&self, path: &Path) -> std::io::Result<CleanStats> {
         // Z up over the board: OpenCV's board +Z points away from the camera, so
         // in the board frame objects sit at -Z and viewers show them upside down
         let frame = FaceOutFrame::cornered(self.cfg.board.height_mm());
-        write_atomic(path, |w| self.cloud.write_ply_in(w, &frame))
+        let (clean, stats) = cloud_filter::clean(&self.cloud, &self.cfg.export_clean);
+        log::info!("scan.ply: {} raw points, {} voxels, {} isolated dropped", stats.raw_points, stats.merged, stats.isolated);
+        write_atomic(path, |w| clean.write_ply_in(w, &frame))?;
+        Ok(stats)
+    }
+
+    /// `scan.json`: what the session's clouds are and what they were
+    /// measured through, so a scan can be judged and reused without the app.
+    fn scan_summary(&self, clean: &CleanStats) -> serde_json::Value {
+        let b = self.cfg.board;
+        let k = &self.k_base;
+        serde_json::json!({
+            "schema": "easyscanner.scan/1",
+            "units": "mm",
+            SESSION_SCAN_PLY: {
+                "frame": "the board frame turned Z up: x along the board, y = board height - board y, z up from the board surface",
+                "points": clean.merged - clean.isolated,
+                "raw_points": clean.raw_points,
+                "voxel_mm": self.cfg.export_clean.voxel_mm,
+                "isolated_dropped": clean.isolated,
+            },
+            "laser.ply": { "frame": "board centre, z out of the printed face (orbiter-recon)", "points": clean.raw_points },
+            "board": { "squares_x": b.squares_x, "squares_y": b.squares_y, "square_mm": b.square_mm, "marker_mm": b.marker_mm },
+            "board_shape": self.surface.measured().map(|m| serde_json::json!({
+                "peak_to_valley_mm": m.surface.peak_to_valley(b.width_mm(), b.height_mm()),
+                "height_sigma_mm": m.height_sigma_mm,
+            })),
+            "camera": {
+                "id": self.cfg.camera.id,
+                "calibrated_in_session": self.k_ok(),
+                "focus_diopters": self.cfg.camera.focus_diopters,
+                "intrinsics": { "width": k.width, "height": k.height, "fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist },
+            },
+            "laser_plane": self.usable_plane().map(|(n, d)| serde_json::json!({ "n": n, "d": d, "frame": "camera, mm" })),
+            "frames": self.gate_stats,
+        })
     }
 
     /// Write the cloud into the open session (`laser.ply` for orbiter-recon,
     /// `scan.ply` Z up) when it has points the session lacks, so leaving the
     /// screen or a killed process loses nothing. Returns a note for the status line.
+    /// Pausing, or the app leaving the screen: what the scan holds goes
+    /// into the session's `laser.ply`, in case the process does not come back.
     fn checkpoint(&mut self) -> String {
         if let Some(r) = &mut self.recorder {
             r.flush();
@@ -1239,31 +1616,90 @@ impl Engine {
         if self.photos.is_none() || self.cloud.is_empty() {
             return String::new();
         }
-        if !self.cloud_unsaved {
-            return ", saved".to_string();
+        if self.laser_written == self.cloud.len() {
+            return match &self.save_error {
+                None => ", saved".to_string(),
+                Some(why) => format!(", NOT saved: {why}"),
+            };
         }
-        match self.write_session_clouds() {
-            Ok(_) => ", saved".to_string(),
-            Err(e) => format!(", NOT saved: {e}"),
+        // the raw laser.ply only: the cleaned scan.ply takes seconds on a
+        // large cloud and is written when the scan is finished
+        match self.write_session_laser() {
+            Ok(_) => {
+                if self.save_error.take().is_some() {
+                    self.events |= ev::MESSAGES;
+                }
+                ", saved".to_string()
+            }
+            Err(e) => {
+                let why = io_reason(&e);
+                self.save_error = Some(why.clone());
+                self.events |= ev::MESSAGES;
+                format!(", NOT saved: {why}")
+            }
         }
     }
 
     fn write_session_clouds(&mut self) -> std::io::Result<usize> {
+        let n = self.write_session_laser()?;
+        let Some(s) = &self.photos else { return Ok(0) };
+        let clean = self.write_scan_ply(&s.dir().join(SESSION_SCAN_PLY))?;
+        write_bytes_atomic(&s.dir().join(SESSION_SUMMARY), serde_json::to_string_pretty(&self.scan_summary(&clean))?)?;
+        self.cloud_unsaved = false;
+        self.save_error = None;
+        Ok(n)
+    }
+
+    /// Only the raw `laser.ply` of the open session: quick enough for a
+    /// running scan's checkpoint, and all a crash needs to keep.
+    fn write_session_laser(&mut self) -> std::io::Result<usize> {
         let Some(s) = &self.photos else { return Ok(0) };
         let n = s.write_laser(&self.cloud)?.unwrap_or(0);
-        self.write_scan_ply(&s.dir().join(SESSION_SCAN_PLY))?;
-        self.cloud_unsaved = false;
+        self.laser_written = self.cloud.len();
         Ok(n)
+    }
+
+    /// A running scan's periodic checkpoint (see [`CHECKPOINT_INTERVAL`]).
+    /// A failure is reported and retried at the next interval; the points
+    /// stay in memory either way.
+    fn checkpoint_if_due(&mut self) {
+        let new_points = self.cloud.len() != self.laser_written;
+        if !(self.scan_on && new_points && self.photos.is_some()) || Instant::now() < self.checkpoint_due {
+            return;
+        }
+        let t0 = Instant::now();
+        let res = self.write_session_laser();
+        let took = t0.elapsed();
+        self.checkpoint_due = Instant::now() + CHECKPOINT_INTERVAL.max(took * CHECKPOINT_DUTY);
+        match res {
+            Ok(_) if self.save_error.is_some() => {
+                // the disk takes the points again
+                self.save_error = None;
+                self.msgs.scan = "scanning…".to_string();
+                self.events |= ev::MESSAGES;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                log::warn!("scan checkpoint failed: {e}");
+                let why = io_reason(&e);
+                self.msgs.scan = format!("scanning — the points so far could NOT be saved: {why}");
+                self.save_error = Some(why);
+                self.events |= ev::MESSAGES;
+            }
+        }
     }
 
     /// Remove the open session's checkpointed clouds.
     fn remove_session_clouds(&self) -> std::io::Result<()> {
         let Some(s) = &self.photos else { return Ok(()) };
         s.remove_laser()?;
-        match fs::remove_file(s.dir().join(SESSION_SCAN_PLY)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+        for name in [SESSION_SCAN_PLY, SESSION_SUMMARY] {
+            match fs::remove_file(s.dir().join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         }
+        Ok(())
     }
 
     /// No more photos in the open session; it carries on with the scan alone.
@@ -1286,7 +1722,13 @@ impl Engine {
             Ok(a) => a,
             Err(e) => return format!("bad photo session request: {e}"),
         };
+        if self.cloud_stale {
+            // closing it would drop its points, or carry them into the new setup's session
+            return "the open scan's points were measured before the setup changed — finish it first".to_string();
+        }
         self.close_photos("replaced");
+        // the reason the last scan ended belongs to it (closed above, or by the core before)
+        self.scan_stop = scan_stop::NONE;
         let vol = self.volume();
         let info = SessionInfo {
             session_id: a.session_id,
@@ -1296,8 +1738,8 @@ impl Engine {
             // the cylinder inside the box this app scans in
             volume: Cylinder { height_mm: vol.height, radius_mm: 0.5 * vol.board_w.min(vol.board_h) + vol.margin, floor_mm: FLOOR_MM },
             k: self.k_base,
-            calibrated: self.k_file.is_some(),
-            k_rms_px: self.k_file.as_ref().and_then(|f| f.rms_px),
+            calibrated: self.k_ok(),
+            k_rms_px: self.k_file.as_ref().filter(|_| self.k_ok()).and_then(|f| f.rms_px),
             params: serde_json::json!({
                 "source": "easyscanner",
                 "capture": self.cfg.keyframes,
@@ -1310,7 +1752,7 @@ impl Engine {
                     "photos on -> {}{}{}",
                     s.dir().display(),
                     if a.photos { "" } else { " (scan only, no photos)" },
-                    if self.k_file.is_none() { " (camera NOT calibrated)" } else { "" }
+                    if self.k_ok() { "" } else { " (camera NOT calibrated)" }
                 );
                 if a.fresh && !self.cloud_unsaved {
                     self.cloud.clear();
@@ -1318,6 +1760,9 @@ impl Engine {
                 }
                 // whatever the cloud holds now is not in this session yet
                 self.cloud_unsaved = !self.cloud.is_empty();
+                self.laser_written = 0;
+                // the session's summary counts its own frames, across pauses
+                self.gate_stats = GateStats::default();
                 let max_bytes = self.cfg.recording_max_mb << 20;
                 self.recorder = self.cfg.record_sessions.then(|| SessionRecorder::new(s.dir(), max_bytes, self.current_setup()));
                 self.photos = Some(s);
@@ -1331,14 +1776,39 @@ impl Engine {
         }
     }
 
+    /// The user finishes the scan: its cloud is written, then the session
+    /// closes. A session whose cloud cannot be written (a full disk) stays
+    /// open with the cloud in memory, so Finish can be tried again;
+    /// `save_error` tells the app.
+    fn finish_session(&mut self) -> String {
+        self.scan_on = false;
+        if self.photos.is_some()
+            && self.cloud_unsaved
+            && let Err(e) = self.write_session_clouds()
+        {
+            log::warn!("finish: the cloud was not written: {e}");
+            let why = io_reason(&e);
+            let msg = format!("the scan was NOT saved: {why}");
+            self.save_error = Some(why);
+            self.events |= ev::MESSAGES;
+            return msg;
+        }
+        self.close_photos("stopped")
+    }
+
     /// Close the photo session: stills still in flight are dropped, the laser
     /// cloud goes into `laser.ply`.
     fn close_photos(&mut self, why: &str) -> String {
         if self.photos.is_none() {
             return "photos are off".to_string();
         }
-        // the scan belongs to its session: no session, no scanning
+        // the scan belongs to its session: no session, no scanning, and no
+        // reason left over from it for the next one
         self.scan_on = false;
+        self.scan_stop = scan_stop::NONE;
+        // an error belongs to the session's files: the next session starts without one
+        self.save_error = None;
+        self.cloud_stale = false;
         for st in self.stills.drain(..) {
             let _ = fs::remove_file(&st.file);
         }
@@ -1351,7 +1821,7 @@ impl Engine {
         } else {
             match self.write_session_clouds() {
                 Ok(n) => format!("laser.ply + {SESSION_SCAN_PLY} {n} pts"),
-                Err(e) => format!("the cloud was NOT written: {e}"),
+                Err(e) => format!("the cloud was NOT written: {}", io_reason(&e)),
             }
         };
         let recording = self.recorder.take().map(SessionRecorder::finish);
@@ -1474,34 +1944,69 @@ impl Engine {
 
     /// Status lines for the HUD, as JSON.
     pub fn messages(&self) -> String {
-        let intr = match &self.k_file {
-            Some(f) => format!("calibrated {}x{}{}", f.width, f.height, f.rms_px.map(|r| format!(" rms {r:.2}px")).unwrap_or_default()),
-            None if self.cfg.camera.guess.is_some() => "camera estimate (uncalibrated)".to_string(),
-            None => "DEFAULT guess (uncalibrated)".to_string(),
+        let intr = match (&self.session_k, &self.k_file) {
+            (Some(_), _) if self.k_ok() => "calibrated in this session".to_string(),
+            (Some(_), _) => "this session's calibration does not hold at this focus".to_string(),
+            (None, Some(f)) => format!("saved calibration as the start value ({}x{})", f.width, f.height),
+            (None, None) if self.cfg.camera.guess.is_some() => "camera estimate (uncalibrated)".to_string(),
+            (None, None) => "DEFAULT guess (uncalibrated)".to_string(),
         };
-        let focus_note = match (&self.k_file, self.cfg.camera.focus_diopters) {
-            (Some(f), cur) if f.focus_diopters.is_some() && (f.focus_diopters.unwrap() - cur.unwrap_or(f64::NAN)).abs() > 0.05 => {
-                " — focus differs from calibration".to_string()
-            }
-            (Some(_), None) => " — autofocus on, K may drift".to_string(),
-            _ => String::new(),
-        };
+        let focus_note = if self.cfg.camera.focus_diopters.is_none() { " — autofocus on, K may drift" } else { "" };
         serde_json::json!({
             "calib": self.msgs.calib,
             "plane": self.msgs.plane,
             "scan": self.msgs.scan,
             "photos": self.msgs.photos,
             "surface": self.msgs.surface,
+            "save_error": self.save_error,
             "intrinsics": format!("{intr}{focus_note}"),
-            "k_focus": self.k_file.as_ref().and_then(|f| f.focus_diopters),
             "plane_file": match (self.plane, self.usable_plane()) {
-                (None, _) => "no laser plane",
+                (None, _) => "no laser plane in this session",
                 (Some(_), None) if !self.k_ok() => "laser plane unused: the camera is not calibrated at this focus",
                 (Some(_), None) => "laser plane fitted with another camera calibration",
-                (Some(_), Some(_)) => "laser plane loaded",
+                (Some(_), Some(_)) => "laser plane in use",
             },
         })
         .to_string()
+    }
+}
+
+/// Where a stripe point's surface colour is read: beside the stripe, across
+/// it, where the laser does not tint it red. The stripe's direction is the
+/// longer side of its points' bounding box; the offset clears a wide stripe
+/// (12 px at 1920 px width).
+fn colour_offset(px: &[[f32; 2]], width: usize) -> (isize, isize) {
+    let span = |axis: usize| {
+        let (lo, hi) = px.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p[axis]), hi.max(p[axis])));
+        hi - lo
+    };
+    let off = ((12 * width) / 1920).max(4) as isize;
+    // a stripe running down the picture is read beside it, left and right
+    if span(1) > span(0) { (off, 0) } else { (0, off) }
+}
+
+/// The surface's colour at stripe point `(u, v)`: the mean of the two pixels
+/// `off` to either side of it (the frame's border pixel past its edge).
+fn surface_colour(f: &YuvFrame, (u, v): (usize, usize), (dx, dy): (isize, isize)) -> [u8; 3] {
+    let at = |s: isize| {
+        let x = (u as isize + s * dx).clamp(0, f.width() as isize - 1) as usize;
+        let y = (v as isize + s * dy).clamp(0, f.height() as isize - 1) as usize;
+        f.rgb_at(x, y)
+    };
+    let (a, b) = (at(-1), at(1));
+    [0, 1, 2].map(|c| ((u16::from(a[c]) + u16::from(b[c])) / 2) as u8)
+}
+
+/// Why a write failed, in words for the user: a full disk says so, anything
+/// else is the system's own message without its error number.
+fn io_reason(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        return "the phone's storage is full".to_string();
+    }
+    let msg = e.to_string();
+    match msg.find(" (os error") {
+        Some(i) => msg[..i].to_string(),
+        None => msg,
     }
 }
 
@@ -1538,4 +2043,109 @@ fn recording_header(cfg: &Config) -> Header {
 
 fn default_guess() -> Intrinsics {
     Intrinsics { fx: 1500.0, fy: 1500.0, cx: 960.0, cy: 540.0, dist: [0.0; 5], width: 1920.0, height: 1080.0 }
+}
+
+/// What a calibration frame did, for the calibration's record.
+fn step_verdict(step: Step) -> &'static str {
+    match step {
+        Step::Idle => "not_collecting",
+        Step::Guided(Phase::Finished) => "finished",
+        Step::Guided(Phase::NoBoard) => "no_pose",
+        Step::Guided(Phase::Aligning { .. }) => "aligning",
+        Step::Guided(Phase::Holding { still: false, .. }) => "holding_moving",
+        Step::Guided(Phase::Holding { sharp: false, .. }) => "holding_blurred",
+        Step::Guided(Phase::Holding { .. }) => "holding",
+        Step::Guided(Phase::Capture) => "captured",
+    }
+}
+
+/// The calibration's guidance in the header: the target, what fits of it,
+/// the ring and the tilt ball.
+fn guidance_header(o: &mut FrameOut, calib: &LiveCalibrator, step: Option<Step>) {
+    let g = calib.guide();
+    o.set(h::CALIB_TARGET, g.targets().len() as f64);
+    o.set(h::CALIB_DONE_MASK, f64::from(g.mask(TargetState::Done)));
+    o.set(h::CALIB_SKIPPED_MASK, f64::from(g.mask(TargetState::Skipped)));
+    o.set(h::CALIB_RANGE_MM, g.range_mm().unwrap_or(f64::NAN));
+    // the target, also while paused: the panel names the pose that comes next
+    if let Some((i, t)) = g.current_index().zip(g.current()) {
+        o.set(h::CALIB_TARGET_INDEX, i as f64);
+        o.set(h::CALIB_TILT_DEG, t.tilt.deg);
+        o.set(h::CALIB_TILT_TOWARD_DEG, t.tilt.toward_deg);
+        let [bx, by] = t.tilt.ball();
+        o.set(h::CALIB_BALL_TARGET_X, bx);
+        o.set(h::CALIB_BALL_TARGET_Y, by);
+        let cfg = g.cfg();
+        o.set(h::CALIB_BALL_RING, if t.tilt.is_square_on() { cfg.square_on_enter } else { cfg.tilt_enter });
+    }
+    let Some(step) = step else {
+        o.set(h::CALIB_PHASE, calib_phase::NONE);
+        return;
+    };
+    if let Some(a) = g.alignment() {
+        o.set(h::CALIB_AIM_X, a.aim_px[0]);
+        o.set(h::CALIB_AIM_Y, a.aim_px[1]);
+        o.set(h::CALIB_RING_PX, a.ring_px);
+        o.set(h::CALIB_BALL_X, a.ball[0]);
+        o.set(h::CALIB_BALL_Y, a.ball[1]);
+    }
+    let shown = |phase: Phase| match phase {
+        Phase::Finished | Phase::NoBoard => (calib_phase::NONE, 0, 0.0, RangeHint::Fine),
+        Phase::Aligning { fit, range } => (calib_phase::ALIGNING, u32::from(fit.bits()), 0.0, range),
+        Phase::Holding { progress, still, sharp } => {
+            let bits = calib_fit::AIM | calib_fit::RANGE | calib_fit::TILT;
+            let bits = bits | if still { calib_fit::STILL } else { 0 } | if sharp { calib_fit::SHARP } else { 0 };
+            (calib_phase::HOLDING, bits, progress, RangeHint::Fine)
+        }
+        Phase::Capture => (calib_phase::CAPTURED, 0, 1.0, RangeHint::Fine),
+    };
+    let (phase, fit, hold, range) = match step {
+        Step::Idle => (calib_phase::NONE, 0, 0.0, RangeHint::Fine),
+        // the board is lost: said so, while the fits and the hold the guide
+        // still keeps stay on screen until it gives them up
+        Step::Guided(Phase::NoBoard) => {
+            let (_, fit, hold, range) = shown(g.held_phase());
+            (calib_phase::NO_BOARD, fit, hold, range)
+        }
+        Step::Guided(p) => shown(p),
+    };
+    o.set(h::CALIB_PHASE, phase);
+    o.set(h::CALIB_FIT, f64::from(fit));
+    o.set(h::CALIB_HOLD, hold);
+    o.set(
+        h::CALIB_RANGE_HINT,
+        match range {
+            RangeHint::Fine => 0.0,
+            RangeHint::TooClose => -1.0,
+            RangeHint::TooFar => 1.0,
+        },
+    );
+}
+
+/// The calibration's layers: the target's patch on the board, and the
+/// plan for the panel's map of the board.
+fn guidance_layers(o: &mut FrameOut, calib: &LiveCalibrator, board: &BoardSpec) {
+    if !calib.collecting() {
+        return;
+    }
+    let g = calib.guide();
+    if let Some(patch) = g.alignment().and_then(|a| a.patch_px) {
+        o.points(layer::CALIB_PATCH, &patch.map(|p| [p[0] as f32, p[1] as f32]));
+    }
+    let current = g.current_index();
+    let (w, hgt) = (board.width_mm(), board.height_mm());
+    let plan: Vec<[f32; 4]> = g
+        .targets()
+        .enumerate()
+        .map(|(i, (t, state))| {
+            let state = match state {
+                _ if Some(i) == current => calib_target::CURRENT,
+                TargetState::Open => calib_target::OPEN,
+                TargetState::Done => calib_target::DONE,
+                TargetState::Skipped => calib_target::SKIPPED,
+            };
+            [(t.aim_mm[0] / w) as f32, (t.aim_mm[1] / hgt) as f32, state, t.tilt.deg as f32]
+        })
+        .collect();
+    o.segments(layer::CALIB_PLAN, &plan);
 }

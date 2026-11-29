@@ -1,6 +1,7 @@
 package com.rawmechatronics.easyscanner
 
 import android.content.res.ColorStateList
+import android.os.SystemClock
 import android.view.View
 import android.widget.TextView
 import androidx.appcompat.content.res.AppCompatResources
@@ -16,11 +17,20 @@ import kotlin.math.roundToInt
  * Puts a [PanelContent] on the scanner screen's bottom panel and the board
  * status onto the preview. It is rendered every few frames, so every setter
  * skips unchanged values: no relayout, and no repeated TalkBack announcements.
+ *
+ * The notice comes from live readings that may change every frame; it
+ * passes through a [StableLine], so whatever shows stays long enough to
+ * read (the coaching line is kept steady by its caller). [clock] is the
+ * time base for that (uptime in ms).
  */
-class PanelView(private val b: ActivityMainBinding) {
+class PanelView(
+    private val b: ActivityMainBinding,
+    private val clock: () -> Long = SystemClock::uptimeMillis,
+) {
 
     private val ctx = b.root.context
     private var content: PanelContent? = null
+    private val notice = StableLine<Notice>()
 
     init {
         b.primaryAction.setOnClickListener { content?.primary?.takeIf { it.enabled }?.run?.invoke() }
@@ -30,10 +40,11 @@ class PanelView(private val b: ActivityMainBinding) {
     }
 
     fun render(c: PanelContent) {
+        // a notice about the last pose must not stay into the next one
+        if (c.topic != content?.topic) notice.reset()
         content = c
-        // the guided steps' header; expert mode's tabs take its place and
-        // offer their help in the overflow menu
-        b.stepHeader.showIf(c.stepLabel != null || c.help != null)
+        // the guided steps' header line; in expert mode the tool modes take
+        // the title's place, and help moves into the overflow menu
         b.stepLabel.showIf(c.stepLabel != null)
         b.stepProgress.showIf(c.stepLabel != null)
         c.stepLabel?.let { b.stepLabel.setIfChanged(it) }
@@ -43,11 +54,13 @@ class PanelView(private val b: ActivityMainBinding) {
 
         b.instruction.setIfChanged(c.instruction)
         b.metric.showText(c.metric)
+        b.status.showText(c.status)
         b.detail.showText(c.detail)
         renderProgress(c.progress)
-        renderNotice(c.notice)
+        renderNotice(notice.update(c.notice, clock()))
 
-        b.primaryAction.bind(c.primary)
+        b.primaryAction.showIf(c.primary != null)
+        c.primary?.let { b.primaryAction.bind(it) }
         b.secondaryAction.showIf(c.secondary != null)
         c.secondary?.let { b.secondaryAction.bind(it) }
         b.overflowButton.showIf(c.overflow.isNotEmpty())
@@ -56,7 +69,11 @@ class PanelView(private val b: ActivityMainBinding) {
     /** Which guided step of [count] is on screen, 0-based; the bar fills up to it. */
     fun setStepPosition(index: Int, count: Int) {
         if (b.stepProgress.max != count) b.stepProgress.max = count
-        if (b.stepProgress.progress != index + 1) b.stepProgress.setProgressCompat(index + 1, true)
+        if (b.stepProgress.progress != index + 1) {
+            b.stepProgress.setProgressCompat(index + 1, true)
+            // what was said about the last step is of no use on this one
+            clearNotice()
+        }
     }
 
     fun renderBoardStatus(s: BoardStatus) {
@@ -74,8 +91,11 @@ class PanelView(private val b: ActivityMainBinding) {
         }
     }
 
-    /** The coaching line over the preview, or none. */
+    /** The coaching line over the preview, or none; the caller keeps it steady ([StableHint]). */
     fun renderCoach(text: String?) = b.coach.showText(text)
+
+    /** Drop the notice at once, e.g. when another step comes on screen. */
+    fun clearNotice() = notice.reset()
 
     private fun renderProgress(p: Progress?) {
         b.progressRow.showIf(p != null)

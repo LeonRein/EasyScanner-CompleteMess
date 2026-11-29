@@ -5,8 +5,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
+import androidx.core.view.isVisible
 import com.rawmechatronics.easyscanner.FrameResult.Layer
 
 /**
@@ -44,10 +46,19 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         Layer.LASER_FIT to stroke(Color.rgb(255, 165, 0), 2f),
     )
 
-    /** The image cells a camera calibration has not seen the board in yet. */
-    private val unseenCell = Paint().apply {
-        color = Color.argb(80, 255, 183, 77)
-        style = Paint.Style.FILL
+    /** The camera calibration's target, ring and level while it collects views. */
+    private val calib = CalibrationOverlay(dp).apply { tiltLabel = ctx.getString(R.string.calib_check_tilt) }
+
+    /**
+     * The buttons over the picture's top (a sibling of this view): the
+     * calibration's level stays below them while they show.
+     */
+    var keepBelow: View? = null
+
+    /** A calibration view was just taken at [nowMs] (uptime): flash and tick. */
+    fun captured(nowMs: Long) {
+        calib.captured(nowMs)
+        postInvalidateOnAnimation()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -68,10 +79,13 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         m.postScale(s, s)
         m.postTranslate((width - rw * s) / 2f, (height - rh * s) / 2f)
 
+        val status = CalibrationStatus.of(r)
         canvas.save()
         canvas.concat(m)
-        drawUnseenCells(canvas, CalibrationStatus.of(r), fw, fh)
         r.forEachLayer { kind, stride, count, offset ->
+            // while calibrating, the target square says enough about the board:
+            // no corners, grid, outline, axes or scan volume
+            if (status.collecting && kind in CALIBRATION_HIDDEN) return@forEachLayer
             val paint = paints[kind] ?: return@forEachLayer
             val base = paint.strokeWidth
             paint.strokeWidth = base / s // widths are in screen pixels
@@ -80,17 +94,13 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
             paint.strokeWidth = base
         }
         canvas.restore()
+        // in view pixels: the ring and the level keep their size on any screen
+        calib.clearTop = keepBelow?.takeIf { it.isVisible }?.let { it.bottom - top.toFloat() } ?: 0f
+        calib.draw(canvas, r, status, m, s, SystemClock.uptimeMillis())
     }
 
-    /** Shade the frame's cells still short of calibration views, in frame pixels. */
-    private fun drawUnseenCells(canvas: Canvas, s: CalibrationStatus, fw: Float, fh: Float) {
-        if (!s.showsCells) return
-        val (cw, ch) = fw / s.gridCols to fh / s.gridRows
-        for (row in 0 until s.gridRows) {
-            for (col in 0 until s.gridCols) {
-                if ((s.missingCells and (1 shl (row * s.gridCols + col))) == 0) continue
-                canvas.drawRect(col * cw, row * ch, (col + 1) * cw, (row + 1) * ch, unseenCell)
-            }
-        }
+    private companion object {
+        /** Layers left out while the calibration collects views. */
+        val CALIBRATION_HIDDEN = setOf(Layer.CORNERS, Layer.GRID, Layer.OUTLINE, Layer.AXIS_X, Layer.AXIS_Y, Layer.AXIS_Z, Layer.VOLUME)
     }
 }

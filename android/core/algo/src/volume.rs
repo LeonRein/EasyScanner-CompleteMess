@@ -19,6 +19,10 @@ pub struct Volume {
 }
 
 impl Volume {
+    /// The plane in front of the camera (mm) the volume is cut at for its
+    /// image region.
+    pub const NEAR_MM: f64 = 10.0;
+
     /// The 12 cube edges as pairs of [`Volume::corners`] indices.
     pub const EDGES: [(usize, usize); 12] = [
         (0, 1),
@@ -72,16 +76,32 @@ impl Volume {
         up > BOARD_EPS_MM && up <= self.height && self.in_footprint(p)
     }
 
-    /// The image region covered by the volume: the convex hull of its
-    /// projected corners, rasterised to row spans. `None` when too little of
-    /// the volume is in front of the camera.
+    /// The image region covered by the volume: the convex hull of the
+    /// projected part of it in front of the camera, rasterised to row spans.
+    /// A phone held at scanning distance is often inside the volume's
+    /// height: the box is cut at a plane just in front of the camera, and
+    /// the cut's corners join the corners in front, so the region still
+    /// covers all of the volume in view. `None` when too little of the
+    /// volume is in front of the camera.
     pub fn roi(&self, pose: &Pose, k: &Intrinsics, w: usize, h: usize) -> Option<Roi> {
-        let mut pts: Vec<[f64; 2]> = self
-            .corners(pose)
-            .iter()
-            .map(|&c| pose.to_cam(c))
-            .filter(|c| c[2] > 1.0)
-            .map(|c| k.project(c).unwrap_or([k.fx * c[0] / c[2] + k.cx, k.fy * c[1] / c[2] + k.cy]))
+        let cam: Vec<V3> = self.corners(pose).iter().map(|&c| pose.to_cam(c)).collect();
+        let in_front = cam.iter().copied().filter(|c| c[2] >= Self::NEAR_MM);
+        let cut = Self::EDGES.iter().filter_map(|&(i, j)| {
+            let (a, b) = (cam[i], cam[j]);
+            ((a[2] - Self::NEAR_MM) * (b[2] - Self::NEAR_MM) < 0.0).then(|| {
+                let s = (Self::NEAR_MM - a[2]) / (b[2] - a[2]);
+                [a[0] + s * (b[0] - a[0]), a[1] + s * (b[1] - a[1]), Self::NEAR_MM]
+            })
+        });
+        let mut pts: Vec<[f64; 2]> = in_front
+            .chain(cut)
+            // a point far outside the picture only bounds the region: the
+            // lens model is not meant for it, the pinhole is
+            .map(|c| {
+                let pin = [k.fx * c[0] / c[2] + k.cx, k.fy * c[1] / c[2] + k.cy];
+                let inside = pin[0] >= 0.0 && pin[1] >= 0.0 && pin[0] < k.width && pin[1] < k.height;
+                if inside { k.project(c).unwrap_or(pin) } else { pin }
+            })
             .filter(|p| p[0].is_finite() && p[1].is_finite())
             .collect();
         if pts.len() < 3 {
@@ -187,6 +207,43 @@ mod tests {
         assert_eq!(roi.y0, 0);
         assert_eq!(roi.y1(), 240);
         assert!(roi.spans.iter().all(|&(a, b)| a <= b && b <= 320));
+    }
+
+    #[test]
+    fn the_region_covers_the_volume_in_view_from_inside_its_height() {
+        use crate::bench::sim::look_at;
+        // the phone's camera 350 mm from an A2 board's centre, 75° up: below
+        // the top of a volume as high as the board is long
+        let k = Intrinsics { fx: 1380.0, fy: 1380.0, cx: 960.0, cy: 720.0, dist: [0.0; 5], width: 1920.0, height: 1440.0 };
+        let vol = Volume { board_w: 360.0, board_h: 450.0, margin: 20.0, height: 450.0 };
+        let aim = [180.0, 225.0, 0.0];
+        let el = 75f64.to_radians();
+        // board +Z points away from the camera side (OpenCV): the camera is at -Z
+        let cam = [aim[0] + 350.0 * el.cos(), aim[1], -350.0 * el.sin()];
+        let pose = look_at(cam, aim, [0.0, 1.0, 0.0]);
+        assert!(cam[2].abs() < vol.height);
+        let roi = vol.roi(&pose, &k, 1920, 1440).unwrap();
+        let mut seen = 0;
+        for i in 0..20 {
+            for j in 0..20 {
+                for l in 1..10 {
+                    let p = [-20.0 + 400.0 * i as f64 / 19.0, -20.0 + 490.0 * j as f64 / 19.0, pose.up_sign() * 30.0 * l as f64];
+                    let c = pose.to_cam(p);
+                    let Some(q) = k.project(c).filter(|_| c[2] > 0.0) else { continue };
+                    if q[0] < 0.0 || q[1] < 0.0 || q[0] >= 1920.0 || q[1] >= 1440.0 {
+                        continue;
+                    }
+                    seen += 1;
+                    let (x, y) = (q[0] as usize, q[1] as usize);
+                    let inside = y >= roi.y0 && y < roi.y1() && {
+                        let (a, b) = roi.spans[y - roi.y0];
+                        (a as usize..b as usize).contains(&x)
+                    };
+                    assert!(inside, "volume point {p:?} at pixel {q:?} is outside the region");
+                }
+            }
+        }
+        assert!(seen > 500, "{seen}");
     }
 
     #[test]

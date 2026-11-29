@@ -8,7 +8,26 @@ import java.io.File
  * expert-mode exports (the PLY files in `files/scans/`), newest first.
  */
 object ScanLibrary {
-    class Item(val name: String, val modified: Long, val dir: File?, val cloud: File?, val points: Int?, val photos: List<File>)
+    class Item(val name: String, val modified: Long, val dir: File?, val cloud: File?, val points: Int?, val photos: List<File>) {
+        /**
+         * The session reached Download/EasyScanner (a loose export is shared
+         * from there already). Read once when listed, off the main thread.
+         */
+        val inDownloads: Boolean = dir == null || File(dir, SessionExport.MARKER).exists()
+    }
+
+    /** The session the scanner screen has open: it is still being written and must not be deleted. */
+    @Volatile var inUse: File? = null
+
+    /**
+     * Remove a scan from the app's own storage. Its copy in Download stays.
+     * Refused (false) for the open session and for one being copied to Download.
+     */
+    fun delete(item: Item): Boolean {
+        val target = item.dir ?: item.cloud ?: return false
+        if (target == inUse || SessionExport.isCopying(target)) return false
+        return target.deleteRecursively()
+    }
 
     fun list(files: File): List<Item> {
         val sessions = (File(files, "sessions").listFiles() ?: emptyArray()).filter { it.isDirectory }.mapNotNull { d ->
@@ -23,9 +42,15 @@ object ScanLibrary {
         return (sessions + scans).sortedByDescending { it.modified }
     }
 
-    /** The Z-up scan.ply when the session has one, else orbiter-recon's laser.ply (board-centred, also Z up). */
-    fun cloudOf(dir: File): File? =
-        listOf(SessionExport.SCAN_PLY, "laser.ply").map { File(dir, it) }.firstOrNull { it.isFile && it.length() > 0 }
+    /**
+     * The Z-up scan.ply when the session has one, else orbiter-recon's
+     * laser.ply (board-centred, also Z up). A running scan's checkpoints
+     * rewrite only laser.ply: after a crash it holds sweeps scan.ply lacks.
+     */
+    fun cloudOf(dir: File): File? {
+        val (scan, laser) = listOf(SessionExport.SCAN_PLY, "laser.ply").map { File(dir, it).takeIf { f -> f.isFile && f.length() > 0 } }
+        return if (scan != null && laser != null && laser.lastModified() > scan.lastModified()) laser else scan ?: laser
+    }
 
     fun photos(dir: File): List<File> =
         (File(dir, "photos").listFiles { f -> f.name.endsWith(".jpg") && !f.name.startsWith(".") } ?: emptyArray())

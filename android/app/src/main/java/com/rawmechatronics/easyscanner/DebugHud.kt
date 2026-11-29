@@ -66,7 +66,7 @@ object DebugHud {
                     if (has(H.CALIB_RMS)) "%.2f px".format(f(H.CALIB_RMS)) else "-"))
             }
             if (r.flag(H.PLANE_ACTIVE)) {
-                appendLine("lines %d/%d  spread %.2f  rms %s".format(
+                appendLine("lines %d/%d  spread %.0f mm  rms %s".format(
                     f(H.PLANE_LINES).toInt(), f(H.PLANE_TARGET).toInt(), f(H.PLANE_SPREAD),
                     if (has(H.PLANE_RMS)) "%.2f mm".format(f(H.PLANE_RMS)) else "-"))
             }

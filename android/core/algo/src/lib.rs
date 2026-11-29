@@ -12,9 +12,11 @@
 pub mod atomic_file;
 pub mod bench;
 pub mod board_surface;
-pub mod calib_coverage;
+pub mod calib_guide;
 pub mod cloud;
+pub mod cloud_filter;
 pub mod config;
+pub mod corner_sharpness;
 pub mod focus;
 pub mod fusion;
 pub mod gate;

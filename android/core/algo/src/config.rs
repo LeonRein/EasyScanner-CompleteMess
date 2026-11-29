@@ -10,6 +10,7 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 
 use crate::atomic_file::write_bytes_atomic;
+use crate::cloud_filter::CleanCfg;
 
 use crate::fusion::FusionCfg;
 use crate::gate::{ScanGateCfg, ViewGateCfg};
@@ -185,14 +186,18 @@ pub struct Config {
     pub fusion: FusionCfg,
     /// Measuring the board's shape.
     pub board_surface: SurfaceCfg,
-    pub calib_views: usize,
     pub plane_views: usize,
     pub max_cloud_points: usize,
+    /// How the exported `scan.ply` is cleaned (the raw `laser.ply` is not).
+    pub export_clean: CleanCfg,
     /// Stream every scan session's raw observations into its
     /// `recording.jsonl` (`recording::session`), to replay it offline.
     pub record_sessions: bool,
     /// A recording stops at this size (MiB).
     pub recording_max_mb: u64,
+    /// Where the app keeps its sessions. With [`Self::record_sessions`],
+    /// every camera calibration is recorded there too (`calib::record`).
+    pub sessions_root: Option<String>,
 }
 
 impl Default for Config {
@@ -211,13 +216,14 @@ impl Default for Config {
             plane_check: PlaneCheckCfg::default(),
             fusion: FusionCfg::default(),
             board_surface: SurfaceCfg::default(),
-            calib_views: 64,
             // the fewest lines before a fit is tried; the fit's own uncertainty
             // decides when it is saved (`PlaneFitCfg`)
-            plane_views: 30,
+            plane_views: 12,
             max_cloud_points: 6_000_000,
+            export_clean: CleanCfg::default(),
             record_sessions: true,
             recording_max_mb: 2048,
+            sessions_root: None,
         }
     }
 }
@@ -422,7 +428,6 @@ mod tests {
         assert_eq!(cfg.board.squares_x, 10);
         assert_eq!(cfg.board.squares_y, 8);
         assert_eq!(cfg.laser.laser_color(), LaserColor::Green);
-        assert_eq!(cfg.calib_views, 64);
         assert_eq!(cfg.scan_gate, ScanGateCfg::default());
         let cfg: Config = serde_json::from_str(r#"{"scan_gate":{"max_speed_mm_s":60},"plane_fit":{"max_rms_mm":0.8}}"#).unwrap();
         assert_eq!(cfg.scan_gate.max_speed_mm_s, 60.0);

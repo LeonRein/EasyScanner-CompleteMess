@@ -209,6 +209,33 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # every guided step and expert tab as laid out on a Pixel 10 Pro and a
+      # small phone (PanelLayoutTest), for review; kept when a layout check fails
+      - name: Panel screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: panel-screenshots
+          path: android/app/build/screenshots/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      # the same pictures, small, as text in the log: for reviewers whose network
+      # reaches the GitHub API but not the artifact storage
+      - name: Print panel screenshots
+        if: always()
+        run: |
+          if [ -d app/build/screenshots-small ]; then
+            echo "-----BEGIN PANEL SCREENSHOTS (tar.gz, base64)-----"
+            tar czf - -C app/build/screenshots-small . | base64 -w 120
+            echo "-----END PANEL SCREENSHOTS-----"
+            # the live calibration screens on the Pixel once more, last, so a
+            # reader fetching only the log's tail gets them whole
+            echo "-----BEGIN CALIBRATION SCREENSHOTS (tar.gz, base64)-----"
+            (cd app/build/screenshots-small && find ./pixel10pro -name 'calibrate-live-*' -print0 | tar czf - --null -T -) | base64 -w 120
+            echo "-----END CALIBRATION SCREENSHOTS-----"
+          fi
+
       - name: Unit test reports
         if: failure()
         uses: actions/upload-artifact@v7

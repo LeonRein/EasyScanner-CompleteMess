@@ -15,6 +15,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
     var procMs = 0.0
     var timestampNs = 0L
 
+    /** The [FrameProcessor.generation] of the configuration it was processed with. */
+    var generation = 0
+
     operator fun get(slot: Int): Float = data[slot]
     fun flag(slot: Int) = data[slot] > 0.5f
     fun events() = data[H.EVENTS].toInt()
@@ -107,22 +110,21 @@ class FrameResult(capacity: Int = 32 * 1024) {
         /** Views collected toward the next shape fit, and the fewest a fit needs. */
         const val SURFACE_VIEWS = 63
         const val SURFACE_VIEWS_MIN = 64
-        /** Why the last calibration solve was not saved, a [Calib] reason; 0 unless rejected. */
+        /** Why the calibration stopped, a [Calib] reason; 0 unless it stopped on a rejection. */
         const val CALIB_REJECTION = 65
-        /** The sides still short of tilted calibration views, [Calib] side bits. */
-        const val CALIB_MISSING_SIDES = 66
-        /** 1 when the calibration's set is full: a rejection then needs a fresh start. */
+        /** The calibration target on screen (index into its plan); NaN when none. */
+        const val CALIB_TARGET_INDEX = 66
+        /** 1 when the last rejection stopped the calibration: only a fresh start helps. */
         const val CALIB_EXHAUSTED = 67
         /** Why the core ended the scan by itself, a [ScanStop] reason. */
         const val SCAN_STOP_REASON = 68
-        /** Tilted calibration views per side, four bits each: left lowest, then right, above, below. */
-        const val CALIB_SIDE_VIEWS = 69
-        /** Tilted views each side needs. */
-        const val CALIB_SIDE_NEED = 70
-        /** The image cells still short of calibration views, row by row from the frame's top left. */
-        const val CALIB_CELLS_MISSING = 71
-        /** The calibration's image grid as `cols + 16 * rows`. */
-        const val CALIB_GRID = 72
+        /** The calibration targets taken and skipped, one bit per target in plan order. */
+        const val CALIB_DONE_MASK = 69
+        const val CALIB_SKIPPED_MASK = 70
+        /** This frame's guidance, a [CalibPhase]. */
+        const val CALIB_PHASE = 71
+        /** What fits of the current target, [CalibFit] bits. */
+        const val CALIB_FIT = 72
         /** How fast the board's corners move in the picture (px/s at 1920 px wide); NaN when unknown. */
         const val VIEW_SPEED = 73
         /** The fastest a calibration or board-shape view may move: above it the phone must be held still. */
@@ -131,7 +133,32 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val FOREIGN_MARKERS = 75
         /** While scanning: the on-board stripe's median distance (mm) from the saved laser plane; NaN until known. */
         const val PLANE_CHECK_MM = 76
-        const val LEN = 77
+        /** While the laser plane calibration runs: what to change, a [PlaneAdvice] value. */
+        const val PLANE_ADVICE = 77
+        /** While calibrating: the corners of this frame sharp enough to count. */
+        const val CALIB_SHARP_CORNERS = 78
+        /** How far the hold on the current target has come, 0–1. */
+        const val CALIB_HOLD = 79
+        /** Which way the distance is off: −1 too close, 0 right, 1 too far. */
+        const val CALIB_RANGE_HINT = 80
+        /** The aimed point of the board in the frame (px, NaN when it does not project), and the radius of its ring, centred in the frame. */
+        const val CALIB_AIM_X = 81
+        const val CALIB_AIM_Y = 82
+        const val CALIB_RING_PX = 83
+        /** The tilt ball now and its target, in the frame's axes (sin of the tilt), and the target ring's radius. */
+        const val CALIB_BALL_X = 84
+        const val CALIB_BALL_Y = 85
+        const val CALIB_BALL_TARGET_X = 86
+        const val CALIB_BALL_TARGET_Y = 87
+        const val CALIB_BALL_RING = 88
+        /** The current target's tilt (degrees) and the side of the phone it lowers, in the frame's axes (degrees, 0 = +x, 90 = +y). */
+        const val CALIB_TILT_DEG = 89
+        const val CALIB_TILT_TOWARD_DEG = 90
+        /** The distance the first view set (mm); NaN before. */
+        const val CALIB_RANGE_MM = 91
+        /** Why the targets added since were needed: the last rejection's [Calib] reason, 0 when none. */
+        const val CALIB_RETRY_REASON = 92
+        const val LEN = 93
     }
 
     /** States in [H.GYRO_STATE], mirroring `scan_algo::fusion::GyroState`. */
@@ -195,6 +222,45 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val INTRINSICS_SAVED = 2
         const val PLANE_SAVED = 4
         const val PHOTO_DUE = 8
+        /** A saved calibration became the session's (expert "Use saved"). */
+        const val CALIBRATION_ADOPTED = 16
+        /** A calibration view was taken. */
+        const val CALIB_CAPTURED = 32
+    }
+
+    /** Values of [H.PLANE_ADVICE], mirroring `frame_out::plane_advice`. */
+    object PlaneAdvice {
+        const val NONE = 0
+        /** The last fit was too uncertain: more height and tilt between the lines. */
+        const val NEED_TILT = 1
+        /** The lines do not lie on one plane: something other than the empty board is in the stripe. */
+        const val NOT_FLAT = 2
+    }
+
+    /** Values of [H.CALIB_PHASE], mirroring `frame_out::calib_phase`. */
+    object CalibPhase {
+        const val NONE = 0
+        const val NO_BOARD = 1
+        const val ALIGNING = 2
+        const val HOLDING = 3
+        const val CAPTURED = 4
+    }
+
+    /** Bits of [H.CALIB_FIT], mirroring `frame_out::calib_fit`. */
+    object CalibFit {
+        const val AIM = 1
+        const val RANGE = 2
+        const val TILT = 4
+        const val STILL = 8
+        const val SHARP = 16
+    }
+
+    /** Target states in the [Layer.CALIB_PLAN] layer, mirroring `frame_out::calib_target`. */
+    object CalibTarget {
+        const val OPEN = 0
+        const val DONE = 1
+        const val SKIPPED = 2
+        const val CURRENT = 3
     }
 
     /** Photo keyframe states in [H.PHOTO_STATE], mirroring `frame_out::photo_state`. */
@@ -224,6 +290,10 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val LASER_IN = 10
         const val LASER_OUT = 11
         const val LASER_FIT = 12
+        /** The calibration target's patch of the board: its four corners. */
+        const val CALIB_PATCH = 15
+        /** The calibration plan, per target: aimed point as a fraction of the board, [CalibTarget] state, tilt in degrees. */
+        const val CALIB_PLAN = 16
     }
 
     /** Reasons in [H.SCAN_STOP_REASON], mirroring `frame_out::scan_stop`. */
@@ -234,6 +304,10 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val BOARD_MOVED = 2
         /** The stripe on the board left the saved laser plane: the laser moved. */
         const val LASER_MOVED = 3
+        /** The board, camera, focus, camera calibration or laser plane changed. */
+        const val SETUP_CHANGED = 4
+        /** As [SETUP_CHANGED], with no session open: the points were discarded. */
+        const val SETUP_DISCARDED = 5
     }
 
     /** Calibration states in [H.CALIB_STATE], mirroring `calib::CalibState`. */
@@ -252,15 +326,6 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val REJECT_IMPLAUSIBLE = 3
         const val REJECT_FOCAL_UNCERTAIN = 4
         const val REJECT_SOLVER_FAILED = 5
-
-        /** Bits of [H.CALIB_MISSING_SIDES], mirroring `calib_coverage::SideSet`. */
-        const val SIDE_LEFT = 1
-        const val SIDE_RIGHT = 2
-        const val SIDE_ABOVE = 4
-        const val SIDE_BELOW = 8
-
-        /** The sides in the order of their bits and of [H.CALIB_SIDE_VIEWS]'s nibbles. */
-        val SIDES = listOf(SIDE_LEFT, SIDE_RIGHT, SIDE_ABOVE, SIDE_BELOW)
     }
 }
 

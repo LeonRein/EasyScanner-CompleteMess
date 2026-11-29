@@ -6,9 +6,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Every guided step's entry and exit, from a fresh install and from the
- * state an earlier session left behind: no step the user has to do is ever
- * done without their action in this session.
+ * Every guided step's entry and exit (docs/workflow.md, section 3): no step
+ * the user has to do is ever done without their action in this session.
  */
 class SessionProgressTest {
     private val fresh = ScannerFacts(
@@ -17,16 +16,17 @@ class SessionProgressTest {
         lockedFocus = null,
         calibrated = false,
         shapeMeasured = false,
+        gyroSettled = false,
         planeUsable = false,
     )
 
-    /** What an earlier session leaves: the focus lock in the settings, both calibrations on disk. */
-    private val restored = fresh.copy(lockedFocus = 2.9f, calibrated = true, shapeMeasured = true, planeUsable = true)
+    /** Everything the core and the camera can hold at once: locked, calibrated, measured, plane fitted. */
+    private val held = fresh.copy(lockedFocus = 2.9f, calibrated = true, shapeMeasured = true, gyroSettled = true, planeUsable = true)
 
     private fun stepOf(p: SessionProgress, f: ScannerFacts, w: Wizard = Wizard()) = w.update(p.readiness(f))
 
     @Test
-    fun aFreshInstallStartsAtTheBoardAndWaitsThere() {
+    fun everySessionStartsAtTheBoardAndWaitsThere() {
         val p = SessionProgress()
         assertEquals(Step.BOARD, stepOf(p, fresh))
         // the camera not open yet: the focus step cannot count as done either
@@ -34,98 +34,110 @@ class SessionProgressTest {
     }
 
     @Test
-    fun aRestoredSessionStartsAtTheBoardWithEveryStepOpen() {
+    fun aLockFromTheSettingsIsOfferedButNotTaken() {
         val p = SessionProgress()
-        val r = p.readiness(restored)
-        assertFalse(r.boardConfirmed)
-        assertFalse("a focus lock from an earlier session is not this session's", r.focusLocked)
-        assertFalse("a saved calibration waits for the user's choice", r.calibrated)
-        assertFalse(r.shapeMeasured)
-        assertFalse("a saved laser plane waits for the user's choice", r.planeReady)
-        assertEquals(Step.BOARD, stepOf(p, restored))
-    }
-
-    @Test
-    fun eachStepOfARestoredSessionNeedsItsOwnAction() {
-        val p = SessionProgress()
-        val w = Wizard()
-        assertEquals(Step.BOARD, stepOf(p, restored, w))
         p.confirmBoard("8x8-45")
-        assertEquals(Step.FOCUS, stepOf(p, restored, w))
-        assertTrue(p.offersSavedFocus(restored))
-        p.confirmFocus(2.9f)
-        assertFalse(p.offersSavedFocus(restored))
-        assertEquals(Step.CAMERA, stepOf(p, restored, w))
-        assertTrue(p.offersSavedCalibration(restored))
-        p.acceptCalibration()
-        // the shape measured before the board was confirmed is not taken over
-        assertEquals(Step.SHAPE, stepOf(p, restored.copy(shapeMeasured = false), w))
-        assertEquals(Step.LASER, stepOf(p, restored, w))
-        assertTrue(p.offersSavedPlane(restored))
-        p.acceptPlane()
-        assertEquals(Step.SCAN, stepOf(p, restored, w))
+        val locked = fresh.copy(lockedFocus = 3.0f)
+        assertEquals(Step.FOCUS, stepOf(p, locked))
+        assertTrue(p.offersLockToKeep(locked))
+        p.confirmFocus(FocusLock(3.0f, heightMm = 250f))
+        assertFalse(p.offersLockToKeep(locked))
+        assertEquals(FocusLock(3.0f, 250f), p.focusLock)
+        assertEquals(Step.CALIBRATE, stepOf(p, locked))
     }
 
     @Test
-    fun aFreshInstallGoesThroughEveryStepByTheUsersActions() {
+    fun aSessionGoesThroughEveryStepByTheUsersActions() {
         val p = SessionProgress()
         val w = Wizard()
         p.confirmBoard("8x8-45")
         assertEquals(Step.FOCUS, stepOf(p, fresh, w))
         val locked = fresh.copy(lockedFocus = 3.0f)
-        // locked in Settings, not in the step: still the step's to do
-        assertEquals(Step.FOCUS, stepOf(p, locked, w))
-        p.confirmFocus(3.0f)
-        assertEquals(Step.CAMERA, stepOf(p, locked, w))
-        assertFalse(p.offersSavedCalibration(locked))
+        p.confirmFocus(FocusLock(3.0f, null))
+        assertEquals(Step.CALIBRATE, stepOf(p, locked, w))
         val calibrated = locked.copy(calibrated = true)
-        p.acceptCalibration()
-        assertEquals(Step.SHAPE, stepOf(p, calibrated, w))
-        val shaped = calibrated.copy(shapeMeasured = true)
-        assertEquals(Step.LASER, stepOf(p, shaped, w))
-        p.acceptPlane()
-        assertEquals(Step.SCAN, stepOf(p, shaped.copy(planeUsable = true), w))
+        p.newCalibration()
+        assertEquals(Step.CALIBRATE, stepOf(p, calibrated, w))
+        val measured = calibrated.copy(shapeMeasured = true, gyroSettled = true)
+        assertEquals(Step.LASER, stepOf(p, measured, w))
+        assertEquals(Step.SCAN, stepOf(p, measured.copy(planeUsable = true), w))
     }
 
     @Test
     fun anotherBoardOrFocusReopensItsStep() {
         val p = SessionProgress()
         p.confirmBoard("8x8-45")
-        p.confirmFocus(2.9f)
-        assertFalse(p.readiness(restored.copy(boardKey = "8x10-45")).boardConfirmed)
-        assertFalse(p.readiness(restored.copy(lockedFocus = 2.0f)).focusLocked)
-        assertTrue(p.readiness(restored).focusLocked)
+        p.confirmFocus(FocusLock(2.9f, null))
+        assertFalse(p.readiness(held.copy(boardKey = "8x10-45")).boardConfirmed)
+        assertFalse(p.readiness(held.copy(lockedFocus = 2.0f)).focusLocked)
+        assertTrue(p.readiness(held).focusLocked)
         // a camera without a lockable focus has nothing to do in that step
         assertTrue(SessionProgress().readiness(fresh.copy(focusLockable = false)).focusLocked)
     }
 
     @Test
-    fun anAcceptanceEndsWithWhatItAccepted() {
+    fun theShapeCountsOnlyThroughThisCalibrationAndThisBoard() {
         val p = SessionProgress()
+        // measured before the board was confirmed: not this placement's
+        assertFalse(p.readiness(held).shapeMeasured)
         p.confirmBoard("8x8-45")
-        p.confirmFocus(2.9f)
-        p.acceptCalibration()
-        p.acceptPlane()
-        assertTrue(p.readiness(restored).planeReady)
-        // another focus retires the calibration and the plane met through it
-        p.readiness(restored.copy(lockedFocus = 2.0f, calibrated = false, planeUsable = false))
-        p.confirmFocus(2.9f)
-        val back = p.readiness(restored)
-        assertFalse("coming back to the saved calibration is a choice again", back.calibrated)
-        assertFalse(back.planeReady)
-        assertTrue(p.offersSavedCalibration(restored))
+        p.confirmFocus(FocusLock(2.9f, null))
+        assertTrue(p.readiness(held).shapeMeasured)
+        // the core re-checks it: a shape once measured stays measured
+        assertTrue(p.readiness(held.copy(shapeMeasured = false)).shapeMeasured)
+        // a new calibration: measured again through it
+        p.newCalibration()
+        assertFalse(p.readiness(held.copy(shapeMeasured = false)).shapeMeasured)
+        assertTrue(p.readiness(held).shapeMeasured)
+        // the calibration gone: so is the shape seen through it
+        p.readiness(held.copy(calibrated = false))
+        assertFalse(p.readiness(held.copy(shapeMeasured = false)).shapeMeasured)
     }
 
     @Test
-    fun aMovedBoardIsMeasuredAgain() {
+    fun measuringAgainWaitsForTheCoreToForgetTheShape() {
         val p = SessionProgress()
         p.confirmBoard("8x8-45")
-        p.confirmFocus(2.9f)
-        p.acceptCalibration()
-        assertTrue(p.readiness(restored).shapeMeasured)
+        p.confirmFocus(FocusLock(2.9f, null))
+        assertTrue(p.readiness(held).shapeMeasured)
         p.forgetShape()
-        assertFalse(p.readiness(restored.copy(shapeMeasured = false)).shapeMeasured)
+        // frames from before the core forgot it still say measured
+        assertFalse(p.readiness(held).shapeMeasured)
+        assertFalse(p.readiness(held.copy(shapeMeasured = false)).shapeMeasured)
+        // measured anew
+        assertTrue(p.readiness(held).shapeMeasured)
+    }
+
+    @Test
+    fun theCoreJudgesTheCalibrationsAndTheGyro() {
+        val p = SessionProgress()
         p.confirmBoard("8x8-45")
-        assertFalse("confirming the board again measures it anew", p.readiness(restored.copy(shapeMeasured = false)).shapeMeasured)
+        p.confirmFocus(FocusLock(2.9f, null))
+        val r = p.readiness(held.copy(gyroSettled = false))
+        assertTrue(r.calibrated)
+        assertTrue(r.planeReady)
+        assertFalse(r.gyroReady)
+        assertFalse(p.readiness(held.copy(calibrated = false)).calibrated)
+        assertFalse(p.readiness(held.copy(planeUsable = false)).planeReady)
+    }
+
+    @Test
+    fun calibratingAgainMeasuresTheShapeAgainBeforeTheFlowGoesOn() {
+        // the production path: the old calibration holds until the new solve replaces it
+        val p = SessionProgress()
+        p.confirmBoard("8x8-45")
+        p.confirmFocus(FocusLock(2.9f, 260f))
+        val w = Wizard()
+        assertEquals(Step.SCAN, stepOf(p, held, w))
+        assertTrue(w.open(Step.CALIBRATE, p.readiness(held)))
+        assertEquals(Step.CALIBRATE, stepOf(p, held, w))
+        // INTRINSICS_SAVED: a new calibration; the core doubts the shape and drops the plane fitted through the old one
+        p.newCalibration()
+        val solved = held.copy(shapeMeasured = false, planeUsable = false)
+        w.completed(p.readiness(solved))
+        assertEquals(Step.CALIBRATE, w.step)
+        assertEquals(Step.CALIBRATE, stepOf(p, solved, w))
+        // the shape re-measured through the new calibration: on to the laser
+        assertEquals(Step.LASER, stepOf(p, solved.copy(shapeMeasured = true), w))
     }
 }

@@ -52,8 +52,25 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
         }
     }
 
-    fun configure(json: String) = handler.post {
-        if (handle == 0L) return@post
+    /**
+     * Counts the configurations handed to the core; [FrameResult.generation]
+     * says which one a result was processed with, so the screen does not take
+     * a result from before a settings change for one after it.
+     */
+    @Volatile var generation = 0
+        private set
+    private var appliedGeneration = 0
+
+    fun configure(json: String) {
+        val gen = ++generation
+        handler.post {
+            appliedGeneration = gen
+            apply(json)
+        }
+    }
+
+    private fun apply(json: String) {
+        if (handle == 0L) return
         try {
             NativeLib.nativeConfigure(handle, json)
             pullMessages()
@@ -62,15 +79,22 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
         }
     }
 
-    fun command(cmd: Cmd, arg: String? = null, done: (String) -> Unit = {}) = handler.post {
-        if (handle == 0L) return@post
-        val msg = try {
-            NativeLib.nativeCommand(handle, cmd.code, arg)
-        } catch (e: RuntimeException) {
-            e.message ?: "command failed"
+    /** Run [cmd] on the core's thread; [done] gets its reply on the main thread. */
+    fun command(cmd: Cmd, arg: String? = null, done: (String) -> Unit = {}) {
+        handler.post {
+            if (handle == 0L) {
+                // a caller waiting on the answer (Finish, a session start) must not wait for ever
+                main.post { done(CORE_DOWN) }
+                return@post
+            }
+            val msg = try {
+                NativeLib.nativeCommand(handle, cmd.code, arg)
+            } catch (e: RuntimeException) {
+                e.message ?: "command failed"
+            }
+            pullMessages()
+            main.post { done(msg) }
         }
-        pullMessages()
-        main.post { done(msg) }
     }
 
     override fun onImageAvailable(reader: ImageReader) {
@@ -111,6 +135,7 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
             }
             out.length = n
             out.timestampNs = img.timestamp
+            out.generation = appliedGeneration
             if (n == 0) return
             val ev = out.events()
             results.publish()
@@ -144,7 +169,10 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
         thread.quitSafely()
     }
 
-    private companion object {
-        const val TAG = "EasyScanner"
+    companion object {
+        private const val TAG = "EasyScanner"
+
+        /** What a command answers while the native core is not running. */
+        const val CORE_DOWN = "the scanner core is not running"
     }
 }

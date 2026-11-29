@@ -22,6 +22,25 @@ val localProps = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
+/**
+ * The Android runtimes of the Robolectric layout tests: the SDK they run on
+ * (34, see PanelLayoutTest) and Robolectric's newest, which it reads the
+ * app's resources with. One configuration each: in one, Gradle would keep
+ * only the higher version of the same module.
+ */
+val robolectricSdks = listOf("14-robolectric-10818077-i7", "15-robolectric-12650502-i7")
+val robolectricRuntimes = robolectricSdks.map { sdk ->
+    configurations.create("robolectricRuntime$sdk".filter(Char::isLetterOrDigit)) {
+        isTransitive = false
+        dependencies.add(project.dependencies.create("org.robolectric:android-all-instrumented:$sdk"))
+    }
+}
+val robolectricRuntimeDir = layout.buildDirectory.dir("robolectric-runtime")
+val collectRobolectricRuntime by tasks.registering(Copy::class) {
+    from(robolectricRuntimes)
+    into(robolectricRuntimeDir)
+}
+
 android {
     namespace = "com.rawmechatronics.easyscanner"
     compileSdk = 36
@@ -72,6 +91,24 @@ android {
         viewBinding = true
     }
 
+    testOptions {
+        // the layout tests inflate the real screens with their resources
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Robolectric's Android runtime comes from Gradle's cache, not from a
+            // download of its own in every test worker (Maven Central answers
+            // those parallel fetches with HTTP 429)
+            it.dependsOn(collectRobolectricRuntime)
+            it.systemProperty("robolectric.offline", "true")
+            it.systemProperty("robolectric.dependency.dir", robolectricRuntimeDir.get().asFile.absolutePath)
+            // a failure's whole message and cause in the CI log, not only its type
+            it.testLogging {
+                events("failed")
+                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            }
+        }
+    }
+
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs"))
 }
 
@@ -90,6 +127,8 @@ dependencies {
     implementation("androidx.preference:preference-ktx:1.2.1")
 
     testImplementation("junit:junit:4.13.2")
+    // the panel layout tests (PanelLayoutTest): real layouts, measured and drawn on the JVM
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }
 
 // ── Rust core (../core) ─────────────────────────────────────────────────────

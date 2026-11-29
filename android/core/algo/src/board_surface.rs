@@ -216,7 +216,16 @@ impl BoardSurface {
     /// offset or tilt between them, so the best-fitting plane of the
     /// difference is removed first.
     pub fn max_difference(&self, other: &BoardSurface, width_mm: f64, height_mm: f64) -> f64 {
-        let diff: Vec<V3> = grid(width_mm, height_mm).map(|(x, y)| [x, y, self.height(x, y) - other.height(x, y)]).collect();
+        self.max_difference_within(other, [0.0, 0.0], [width_mm, height_mm])
+    }
+
+    /// [`Self::max_difference`] over the rectangle from `lo` to `hi` (mm),
+    /// e.g. the part of the board its inner corners cover.
+    pub fn max_difference_within(&self, other: &BoardSurface, lo: [f64; 2], hi: [f64; 2]) -> f64 {
+        let diff: Vec<V3> = grid(hi[0] - lo[0], hi[1] - lo[1])
+            .map(|(x, y)| (x + lo[0], y + lo[1]))
+            .map(|(x, y)| [x, y, self.height(x, y) - other.height(x, y)])
+            .collect();
         let Some((a, b, c)) = plane_fit(&diff) else { return 0.0 };
         diff.iter().map(|p| (p[2] - (a + b * p[0] + c * p[1])).abs()).fold(0.0, f64::max)
     }
@@ -281,8 +290,8 @@ pub struct SurfaceFit {
     pub rms_px: f64,
     /// … and with the board taken as flat (poses refined as well).
     pub flat_rms_px: f64,
-    /// Largest standard deviation of the fitted height over the board (mm):
-    /// how well the views pin the shape down.
+    /// Largest standard deviation of the fitted height over the part of the
+    /// board the corners cover (mm): how well the views pin the shape down.
     pub height_sigma_mm: f64,
 }
 
@@ -390,16 +399,29 @@ impl<'a> Bundle<'a> {
         (self.cost / (self.n_residuals / 2).max(1) as f64).sqrt()
     }
 
-    /// Largest σ of the surface height over the board, from the Schur
-    /// complement's inverse scaled by the residual variance.
+    /// Largest σ of the surface height over the part of the board the
+    /// views' corners cover (within `width_mm` × `height_mm`), from the
+    /// Schur complement's inverse scaled by the residual variance. The
+    /// heights are only ever used at the corners, so the margin outside the
+    /// grid, where the polynomial is extrapolated, does not count.
     fn height_sigma(&self, width_mm: f64, height_mm: f64) -> Option<f64> {
         let s = self.schur.as_ref()?;
         let cov = invert(s)?;
         let dof = self.n_residuals.saturating_sub(6 * self.poses.len() + s.len()).max(1);
         let var = self.cost / dof as f64;
+        let (mut lo, mut hi) = ([width_mm, height_mm], [0.0f64, 0.0f64]);
+        for p in self.views.iter().flat_map(|v| &v.xy) {
+            for a in 0..2 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+        if hi[0] <= lo[0] || hi[1] <= lo[1] {
+            return None;
+        }
         let mut basis = Vec::new();
         let mut worst: f64 = 0.0;
-        for (x, y) in grid(width_mm, height_mm) {
+        for (x, y) in grid(hi[0] - lo[0], hi[1] - lo[1]).map(|(x, y)| (x + lo[0], y + lo[1])) {
             self.surface.basis(x, y, &mut basis);
             let q: f64 = (0..basis.len()).map(|i| (0..basis.len()).map(|j| basis[i] * cov[i][j] * basis[j]).sum::<f64>()).sum();
             worst = worst.max((var * q.max(0.0)).sqrt());

@@ -1,50 +1,62 @@
 package com.rawmechatronics.easyscanner
 
 import com.rawmechatronics.easyscanner.FrameResult.Calib
+import com.rawmechatronics.easyscanner.FrameResult.CalibFit
+import com.rawmechatronics.easyscanner.FrameResult.CalibPhase
 import com.rawmechatronics.easyscanner.FrameResult.H
 
 /**
- * The camera calibration as the core reports it (`calib::LiveCalibrator`),
- * read from one frame's header.
+ * The guided camera calibration as the core reports it
+ * (`calib::LiveCalibrator` and `calib_guide::Guide`), read from one frame's
+ * header: where it stands, the target on screen and how the phone stands
+ * against it.
  */
 data class CalibrationStatus(
     /** A [Calib] state. */
     val state: Int,
+    /** Views taken. */
     val count: Int,
-    val target: Int,
-    /** A [Calib] `REJECT_*` reason, 0 unless [state] is [Calib.REJECTED]. */
-    val rejection: Int,
-    /** [Calib] `SIDE_*` bits: the sides still short of tilted views. */
-    val missingSides: Int,
-    /** The set is full: a rejection can only start over. */
-    val exhausted: Boolean,
-    /** Tilted views per side, in the order of [Calib.SIDES]. */
-    val sideViews: List<Int> = List(Calib.SIDES.size) { 0 },
-    /** Tilted views each side needs. */
-    val sideNeed: Int = 0,
-    /** The image cells still short of views, bits row by row from the frame's top left. */
-    val missingCells: Int = 0,
-    val gridCols: Int = 0,
-    val gridRows: Int = 0,
-    /** The board moves too fast in the picture: views wait for the phone to be held still. */
-    val moving: Boolean = false,
+    /** Targets in the plan, including those added after a rejection. */
+    val targets: Int,
+    /** The target on screen (0-based), null when none. */
+    val targetIndex: Int? = null,
+    /** Bits of the targets taken and skipped, in plan order. */
+    val doneMask: Int = 0,
+    val skippedMask: Int = 0,
+    /** The current target's tilt (degrees, 0 square-on) and the side of the phone it lowers (frame axes, degrees). */
+    val tiltDeg: Float = 0f,
+    val towardDeg: Float = 0f,
+    /** This frame's [CalibPhase]. */
+    val phase: Int = CalibPhase.NONE,
+    /** [CalibFit] bits. */
+    val fit: Int = 0,
+    /** The hold's progress, 0–1. */
+    val hold: Float = 0f,
+    /** −1 too close, 0 right, 1 too far. */
+    val rangeHint: Int = 0,
+    /** A [Calib] reason when the calibration stopped on a rejection, else 0. */
+    val rejection: Int = 0,
+    /** A [Calib] reason when targets were added after a rejection, else 0. */
+    val retryReason: Int = 0,
+    /** The last rejection stopped the calibration: only a fresh start helps. */
+    val exhausted: Boolean = false,
+    /** A view has set the distance every pose is held at. */
+    val distanceSet: Boolean = false,
 ) {
     val collecting get() = state == Calib.COLLECTING
 
     /** Views are held for a solve to come: the frame size must not change. */
-    val holdsViews get() = count > 0 && state in listOf(Calib.COLLECTING, Calib.SOLVING, Calib.PAUSED, Calib.REJECTED)
+    val holdsViews get() = count > 0 && state in listOf(Calib.COLLECTING, Calib.SOLVING, Calib.PAUSED)
 
-    /** Collecting, past the target, and tilted views are still missing. */
-    val needsTilt get() = collecting && count >= target && missingSides != 0 && !exhausted
+    /** The target on screen is the first one taken: its distance sets every other's. */
+    val firstTarget get() = targetIndex != null && !distanceSet
 
-    /** Collecting, past the target, and parts of the picture have not seen the board. */
-    val needsCells get() = collecting && count >= target && missingCells != 0 && !exhausted
+    val squareOn get() = tiltDeg < 1f
 
-    /** The parts of the picture still to visit are worth showing: views are being or were collected. */
-    val showsCells get() = missingCells != 0 && gridCols > 0 && gridRows > 0 && state in listOf(Calib.COLLECTING, Calib.PAUSED)
+    fun fits(bit: Int) = fit and bit != 0
 
-    /** Tilted views from `side`, a [Calib] `SIDE_*` bit. */
-    fun viewsFrom(side: Int) = sideViews.getOrElse(Calib.SIDES.indexOf(side)) { 0 }
+    /** Targets done (taken or skipped). */
+    val finished get() = Integer.bitCount(doneMask) + Integer.bitCount(skippedMask)
 
     /** What the main button does now. */
     val action: Action
@@ -52,30 +64,35 @@ data class CalibrationStatus(
             Calib.COLLECTING -> Action.PAUSE
             Calib.SOLVING -> Action.WAIT
             Calib.PAUSED -> Action.RESUME
-            Calib.REJECTED -> if (exhausted) Action.START_OVER else Action.ADD_VIEWS
+            Calib.REJECTED -> Action.START_OVER
             Calib.SAVED -> Action.START_AGAIN
             else -> Action.START
         }
 
     /** The main button's choices; every one but [WAIT] sends a command. */
-    enum class Action { START, PAUSE, WAIT, RESUME, ADD_VIEWS, START_OVER, START_AGAIN }
+    enum class Action { START, PAUSE, WAIT, RESUME, START_OVER, START_AGAIN }
 
     companion object {
-        fun of(r: FrameResult) = CalibrationStatus(
-            state = r[H.CALIB_STATE].toInt(),
-            count = r[H.CALIB_COUNT].toInt(),
-            target = r[H.CALIB_TARGET].toInt(),
-            rejection = r[H.CALIB_REJECTION].toInt(),
-            missingSides = r[H.CALIB_MISSING_SIDES].toInt(),
-            exhausted = r.flag(H.CALIB_EXHAUSTED),
-            sideViews = r[H.CALIB_SIDE_VIEWS].toIntOrZero().let { packed -> List(Calib.SIDES.size) { i -> packed shr (4 * i) and 0xF } },
-            sideNeed = r[H.CALIB_SIDE_NEED].toIntOrZero(),
-            missingCells = r[H.CALIB_CELLS_MISSING].toIntOrZero(),
-            gridCols = r[H.CALIB_GRID].toIntOrZero() and 0xF,
-            gridRows = r[H.CALIB_GRID].toIntOrZero() shr 4,
-            moving = r.viewMoving,
-        )
-
-        private fun Float.toIntOrZero() = if (isNaN()) 0 else toInt()
+        fun of(r: FrameResult): CalibrationStatus {
+            fun int(slot: Int) = r[slot].let { if (it.isNaN()) 0 else it.toInt() }
+            return CalibrationStatus(
+                state = int(H.CALIB_STATE),
+                count = int(H.CALIB_COUNT),
+                targets = int(H.CALIB_TARGET),
+                targetIndex = r[H.CALIB_TARGET_INDEX].takeUnless { it.isNaN() }?.toInt(),
+                doneMask = int(H.CALIB_DONE_MASK),
+                skippedMask = int(H.CALIB_SKIPPED_MASK),
+                tiltDeg = r[H.CALIB_TILT_DEG].takeUnless { it.isNaN() } ?: 0f,
+                towardDeg = r[H.CALIB_TILT_TOWARD_DEG].takeUnless { it.isNaN() } ?: 0f,
+                phase = int(H.CALIB_PHASE),
+                fit = int(H.CALIB_FIT),
+                hold = r[H.CALIB_HOLD].takeUnless { it.isNaN() } ?: 0f,
+                rangeHint = int(H.CALIB_RANGE_HINT),
+                rejection = int(H.CALIB_REJECTION),
+                retryReason = int(H.CALIB_RETRY_REASON),
+                exhausted = r.flag(H.CALIB_EXHAUSTED),
+                distanceSet = !r[H.CALIB_RANGE_MM].isNaN(),
+            )
+        }
     }
 }
