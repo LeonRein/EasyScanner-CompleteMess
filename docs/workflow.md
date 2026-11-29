@@ -618,7 +618,13 @@ Each step lists, in order:
 - `T-nav-redo`: a done step opened again stays on screen until it completes
   again, or until a step before it breaks.
 - `T-nav-leave-stops`: leaving a step pauses what it runs (calibration
-  collection, plane collection, scan). The scan session stays open.
+  collection, plane collection, scan). The core does this itself on every
+  `Cmd.STEP` that names another step: it clears `CALIB_STATE` COLLECTING,
+  `PLANE_ACTIVE` and `SCAN_ON`, keeps the views, lines and the open session
+  with its points, and checkpoints the session. On return the step shows its
+  paused state, and only *Resume* (or *Start*) continues; nothing resumes by
+  itself. The app may send the matching stop command first, but the flow
+  does not depend on it.
 - `T-nav-step-sent`: every step change sends `Cmd.STEP`. A frame that reports
   another step makes the app send it again.
 
@@ -913,3 +919,6 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
 23. `h::LASER_STATE` reports NONE (searching) where the laser detector is OFF.
     It must report OFF there, so the status never claims a search that does
     not run (P5).
+24. A step change stops collection, but the active flags stay set
+    (`PLANE_ACTIVE`, `SCAN_ON`), so collection resumes on return without
+    *Resume* (`T-nav-leave-stops`).
