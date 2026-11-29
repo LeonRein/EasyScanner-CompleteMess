@@ -524,6 +524,15 @@ Each step lists, in order:
 - **Exit:** *Finish*. The session is written and copied to
   Download/EasyScanner, and the flow shows SAVED (`T-5-finish`).
 - **Rules:**
+  - `T-5-pose-points`: an object hides the markers around it. At scan
+    distance a small object in the middle of a 45 mm board leaves only 8–9
+    ChArUco corners. The pose in LASER and SCAN, and the poses the gyro fit
+    trusts there, therefore use the ChArUco corners and the four corners of
+    every fully detected marker. The scan gate asks for at least 12 such
+    points from at least 3 markers, spread over at least a third of the
+    picture's width or height, and a reprojection RMS within its limit. P11
+    still holds for the corners used: a partly hidden marker contributes
+    nothing. The calibration (step 3) keeps using ChArUco corners only.
   - `T-5-placed`: placing the object may press a curled print flat, and it
     hides corners. On entry to `place` the shape views keep running, and the
     shape is checked anew on every entry, whether or not an object was placed:
@@ -886,3 +895,9 @@ document, and each gets a test named after the rule it breaks.
 19. Corners with a partly hidden marker are used (P11).
 20. Expert mode exists in the release build (`P12`, section 8).
 21. CI runs every test on every build; there are no tiers (section 10).
+22. The scan gate counts only ChArUco corners (`min_corners` 10), so an
+    object in the board's middle blocks almost every frame
+    (`T-5-pose-points`).
+23. `h::LASER_STATE` reports NONE (searching) where the laser detector is OFF.
+    It must report OFF there, so the status never claims a search that does
+    not run (P5).
