@@ -47,6 +47,7 @@ class Watcher {
     private val recentInstructions = ArrayDeque<Pair<String, Double>>()
     private var progressAt = 0.0
     private var progressKey = ""
+    private var stuckReported = false
 
     /** Report a finding unless the same kind was reported less than [REPEAT_S] ago. Returns whether it was new. */
     fun report(t: Double, kind: String, blocking: Boolean, text: String): Finding? {
@@ -104,7 +105,9 @@ class Watcher {
         if (key != progressKey) {
             progressKey = key
             progressAt = s.t
-        } else if (s.t - progressAt > STUCK_S) {
+            stuckReported = false
+        } else if (s.t - progressAt > STUCK_S && !stuckReported) {
+            stuckReported = true
             report(s.t, "stuck", true, "Nothing moved on for ${(s.t - progressAt).toInt()} s in step ${s.stepTitle}: \"${s.instruction}\" / \"${s.progressLabel}\" / \"${s.status}\"")?.let(out::add)
         }
 

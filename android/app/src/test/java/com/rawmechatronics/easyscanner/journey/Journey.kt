@@ -107,7 +107,8 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
                 save(capture(root), File(moments, "end.png"), 1f, jpeg = false)
                 break
             }
-            if (watcher.findings.any { it.kind == "stuck" && t - it.t > 30.0 }) break
+            // stuck for good: the person gives up half a minute after the watcher noticed
+            if (watcher.findings.any { it.kind == "stuck" && t - it.t > GIVE_UP_S }) break
             t += dt
             frame++
         }
@@ -302,6 +303,8 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
         const val SHOT_EVERY_S = 0.2
         /** The person reads an offered button this long before tapping it (s). */
         const val READ_S = 1.5
+        /** The person gives up this long after the flow got stuck (s). */
+        const val GIVE_UP_S = 30.0
         private val LASER_LAYERS = setOf(Layer.LASER_RAW, Layer.LASER_IN, Layer.LASER_OUT, Layer.LASER_FIT)
         private val HEADER = listOf(
             "detected" to FrameResult.H.DETECTED, "corners" to FrameResult.H.N_CORNERS, "k_ok" to FrameResult.H.K_OK,
