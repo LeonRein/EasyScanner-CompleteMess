@@ -14,16 +14,32 @@ what the engine is given and says, and changes nothing the engine decides.
 
 ## Recording on the phone
 
-1. Settings → *Development (debug build)* → **Field tape** on (default off).
+1. Settings → *Development (debug build)* → **Field tape** (on by default in debug builds: every real test is a regression source).
    From the next return to the scanner, every session is recorded.
 2. Use the app as usual. When something goes wrong or looks odd, tap the
    **red flag** over the picture (*Mark problem*). The full frames of the
    last 3 s and the next 1 s are saved with the mark.
-3. When done, **long-press the flag** → *Save tapes to Downloads*. Each tape
-   becomes one zip in `Download/EasyScanner/tapes/`; upload it as it is.
+3. Nothing has to be saved by hand. Each time the app goes to the
+   background (home, Settings, screen off) the tape is closed, its summary
+   written, and it is saved as one zip in `Download/EasyScanner/tapes/`; a
+   new tape starts on return. Upload the zips as they are. A long press on
+   the flag → *Save tapes to Downloads* does the same at once.
 
-The recorder also marks by itself (at most 3 times a tape, 20 s apart) when
-the engine refuses a camera calibration, stops a scan, or a call fails.
+Diagnostics must be complete exactly when things fail, so the tape is
+written failure-first:
+
+- every record reaches the file when it happens (written through, no
+  buffer), so a killed or crashed app loses at most the line it was writing;
+- a tape the app left open (killed, crashed, force-stopped) is closed at
+  the next start: the cut-off line is dropped, an `end` saying so is added,
+  the summary written, and the tape saved to Downloads like any other;
+- `summary.md` is brought up to date at every step change and every
+  automatic mark, so a tape pulled off the phone mid-session says what
+  happened up to then;
+- the recorder marks by itself, with a clip, when a camera calibration
+  solve is not accepted (refused, or more poses asked for), the engine
+  stops a scan, or a call fails: at most 6 times a tape, 20 s apart. A state
+  the engine was already in when the tape started is no new mark.
 
 ### What is recorded, and what it costs
 
@@ -34,10 +50,11 @@ the engine refuses a camera calibration, stops a scan, or a call fails.
 | each frame's overlay layers | once a second, and every clip frame | small |
 | status messages, guided step, panel text, notices, taps, pause/resume | when they change | small |
 | a luma thumbnail (1/4 size) | once a second | ~2 MB/min |
-| full frames (I420, lossless) | 3 s before and 1 s after a mark; at most 8 clips | ~2 MB per frame |
+| full frames (I420, lossless, stored as a grey PNG `width × height·3/2`) | 3 s before and 1 s after a mark; at most 8 clips | ~2 MB per megapixel |
 
-The frames before a mark are held in memory only (up to 600 MB). The app
-keeps the newest 5 unsaved tapes and deletes a tape once its zip is saved.
+The frames before a mark are held in memory only (up to 600 MB, so fewer
+seconds at large frame sizes). The app keeps the newest 5 unsaved tapes and
+deletes a tape once its zip is saved.
 
 ## On the computer
 
@@ -95,14 +112,23 @@ frames: that is the point of keeping tapes.
 
 ## Corpus
 
+**Privacy:** a real recording's frames, clips and thumbnails may show the
+user's home, and the corpus is in the public repository. They never go in:
+`tape trim` keeps pixels only of a simulated tape (the engine tests mark
+theirs `"source": "simulation"` in the header's `app`), so a real tape
+becomes an image-free case of its records (commands, headers, events,
+marks), and `tape corpus` fails a real case that holds any image file.
+Real tapes and calibration records themselves are git-ignored.
+
 `android/core/android/tests/field-corpus/` holds real cases that every build
 must replay as expected; the engine tests replay them in CI
 (`field_corpus_replays_as_expected`). It grows by problems, not by
 recordings: a recording earns a case only when it shows a failure no case
 covers yet.
 
-1. `tape trim <tape> <corpus>/<name> --mark N [--every K]`: the mark's clip,
-   every K-th frame's pixels. A case may hold at most 8 MB.
+1. `tape trim <tape> <corpus>/<name> --mark N [--every K]`: the records of
+   the mark's clip (a simulated tape's also with every K-th frame's
+   pixels). A case may hold at most 8 MB.
 2. Write `<case>/case.json`: what it shows and where it came from, and the
    checks that state the expected behaviour:
 

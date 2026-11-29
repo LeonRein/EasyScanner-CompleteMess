@@ -31,16 +31,17 @@ object ScanLibrary {
 
     fun list(files: File): List<Item> {
         val sessions = (File(files, "sessions").listFiles() ?: emptyArray()).filter { it.isDirectory }.mapNotNull { d ->
-            val cloud = cloudOf(d)
-            val photos = photos(d)
-            if (cloud == null && photos.isEmpty()) null
-            else Item(d.name, newest(d), d, cloud, cloud?.let(PlyCloud::vertexCount), photos)
+            if (!isScan(d)) null
+            else cloudOf(d).let { cloud -> Item(d.name, newest(d), d, cloud, cloud?.let(PlyCloud::vertexCount), photos(d)) }
         }
         val scans = (File(files, "scans").listFiles { f -> f.isFile && f.name.endsWith(".ply") } ?: emptyArray()).map {
             Item(it.name.removeSuffix(".ply"), it.lastModified(), null, it, PlyCloud.vertexCount(it), emptyList())
         }
         return (sessions + scans).sortedByDescending { it.modified }
     }
+
+    /** Whether the session [dir] holds a scan: a cloud or at least one photo. */
+    fun isScan(dir: File): Boolean = cloudOf(dir) != null || photos(dir).isNotEmpty()
 
     /**
      * The Z-up scan.ply when the session has one, else orbiter-recon's

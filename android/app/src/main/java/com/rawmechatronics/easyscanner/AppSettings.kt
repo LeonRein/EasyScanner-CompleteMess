@@ -131,6 +131,11 @@ data class AppSettings(
     companion object {
         /** Preference key of [debugOverlay], which the scanner screen also toggles. */
         const val KEY_DEBUG_OVERLAY = "debug_overlay"
+        /**
+         * Raw recordings (debug builds). A new key: the settings screen stored the
+         * old one's former default (off) on every phone that opened it.
+         */
+        const val KEY_RECORD_SESSIONS = "record_raw_data"
 
         fun load(ctx: Context): AppSettings {
             val p = PreferenceManager.getDefaultSharedPreferences(ctx)
@@ -181,8 +186,9 @@ data class AppSettings(
                     maxTurnDegS = dbl("photo_max_turn", 8.0),
                     withScan = p.getBoolean("photos_with_scan", true),
                 ),
-                // a development aid (docs/workflow.md, P12): off unless asked for
-                recordSessions = DevAids.available && p.getBoolean("record_sessions", false),
+                // a development aid (docs/workflow.md, P12): on in a debug build,
+                // where every real test is data to tune on; none in a release
+                recordSessions = DevAids.available && p.getBoolean(KEY_RECORD_SESSIONS, true),
                 // expert mode is a development aid: the release build has none (P12)
                 expertMode = DevAids.available && p.getBoolean("expert_mode", false),
                 debugOverlay = DevAids.available && p.getBoolean(KEY_DEBUG_OVERLAY, false),

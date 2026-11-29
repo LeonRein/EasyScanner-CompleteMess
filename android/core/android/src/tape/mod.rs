@@ -20,7 +20,7 @@ use scan_algo::laser::YuvFrame;
 use scan_algo::rolling::RowClock;
 use scan_algo::tape::{AppEvent, MarkCause};
 
-pub use recorder::{EngineState, StartArgs, TapeRecorder};
+pub use recorder::{EngineState, StartArgs, TapeRecorder, recover};
 
 /// What the bridge hands the tape: every call into the engine, and the
 /// recorder while one runs. It remembers the configuration and the frame
@@ -38,10 +38,14 @@ impl Tap {
     }
 
     /// Start a tape under `root` (`args`: the app's JSON, [`StartArgs`]).
-    /// A running tape is finished first. Returns the new tape's directory.
+    /// A running tape is finished first, and tapes a killed app left open
+    /// are closed ([`recover`]). Returns the new tape's directory.
     pub fn start(&mut self, root: &Path, args: &str) -> Result<PathBuf, String> {
         let args: StartArgs = serde_json::from_str(args).map_err(|e| format!("bad tape settings: {e}"))?;
         self.finish("a new tape started");
+        for dir in recover(root, None) {
+            log::info!("tape {} recovered: the app had ended without closing it", dir.display());
+        }
         let engine = EngineState { dir: &self.engine_dir, config: self.config.as_deref(), frames_before: self.frames };
         let rec = TapeRecorder::start(root, args, engine).map_err(|e| format!("tape not started: {e}"))?;
         let dir = rec.dir().to_path_buf();
@@ -72,10 +76,15 @@ impl Tap {
         self.check(done).ok_or_else(|| "the tape stopped: it could not be written".to_string())
     }
 
-    /// An app event (JSON with a `type`).
+    /// An app event (JSON with a `type`). A step change also brings the
+    /// summary up to date ([`TapeRecorder::checkpoint`]).
     pub fn note(&mut self, json: &str) -> Result<(), String> {
         let event: AppEvent = serde_json::from_str(json).map_err(|e| format!("bad app event: {e}"))?;
-        self.with(|r| r.app(event));
+        let step = event.kind == "step";
+        self.with(|r| {
+            r.app(event)?;
+            if step { r.checkpoint() } else { Ok(()) }
+        });
         Ok(())
     }
 

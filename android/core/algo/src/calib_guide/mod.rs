@@ -287,8 +287,8 @@ impl Guide {
             return if ts_ns - since >= self.cfg.no_board_ns { Phase::NoBoard } else { self.last_phase };
         };
         self.lost_since = None;
-        let a = align(obs.pose, obs.k, &target, self.patch_half_mm(), self.range_mm);
-        self.last = Some(a);
+        let half_mm = self.patch_half_mm();
+        let a = &*self.last.insert(align(obs.pose, obs.k, &target, half_mm, self.range_mm));
         let c = &self.cfg;
         let (tilt_enter, tilt_exit) =
             if target.tilt.is_square_on() { (c.square_on_enter, c.square_on_exit) } else { (c.tilt_enter, c.tilt_exit) };
@@ -338,7 +338,7 @@ impl Guide {
         if let Some(i) = self.current_index() {
             self.targets[i].1 = TargetState::Done;
             if self.range_mm.is_none() {
-                self.range_mm = self.last.map(|a| a.range_mm);
+                self.range_mm = self.last.as_ref().map(|a| a.range_mm);
             }
         }
         self.reset_fit();

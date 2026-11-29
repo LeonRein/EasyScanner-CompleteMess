@@ -3,8 +3,9 @@
 //! sharpness, the pose, the image speed and what the calibration did with
 //! the frame, plus a full grey frame every [`CalibRecorder::IMAGE_EVERY_NS`].
 //!
-//! It is written to `<sessions root>/calib-<UTC time>/`, where the app
-//! offers sessions not yet copied to Download:
+//! It is written to `<sessions root>/calib-<UTC time>/` (debug builds
+//! only; it is no scan, so the app does not offer it for Download: fetch it
+//! with adb; the newest [`CalibRecorder::KEEP`] are kept):
 //!
 //! * `calibration.jsonl`: JSON lines tagged by `kind`: one `header`, a
 //!   `frame` per frame while collecting, an `outcome` per solve;
@@ -82,9 +83,15 @@ impl CalibRecorder {
     /// At most this many grey frames (about 0.5 MB each).
     pub const MAX_IMAGES: usize = 150;
 
+    /// Records kept under the sessions root: the newest, the older ones
+    /// are deleted when a new one starts (up to 75 MB each).
+    pub const KEEP: usize = 5;
+
     /// Start a record under `root`, describing the calibration's `setup`
-    /// (board, camera guess, focus, frame size).
+    /// (board, camera guess, focus, frame size). Older records beyond
+    /// [`Self::KEEP`] are deleted first.
     pub fn start(root: &Path, setup: &Value) -> io::Result<CalibRecorder> {
+        prune(root, Self::KEEP - 1);
         let dir = (1..)
             .map(|i| {
                 let id = utc_id(SystemTime::now());
@@ -157,6 +164,21 @@ impl CalibRecorder {
     }
 }
 
+/// Delete all but the newest `keep` records under `root` (their names sort
+/// by time). A record that cannot be deleted stays: it only costs space.
+fn prune(root: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(root) else { return };
+    let mut records: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("calib-")))
+        .collect();
+    records.sort();
+    let old = records.len().saturating_sub(keep);
+    for dir in &records[..old] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +212,27 @@ mod tests {
             text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["kind"].as_str().unwrap().to_string()).collect();
         assert_eq!(kinds, ["header", "frame", "outcome"]);
         assert!(dir.join("frames/0.png").is_file());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_the_newest_records_are_kept() {
+        let root = std::env::temp_dir().join(format!("calib_prune_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let old: Vec<PathBuf> = (0..CalibRecorder::KEEP + 2).map(|i| root.join(format!("calib-20261129-0{i}0000"))).collect();
+        for d in &old {
+            fs::create_dir_all(d).unwrap();
+        }
+        // a scan session is never touched
+        fs::create_dir_all(root.join("20261129-000000")).unwrap();
+        let r = CalibRecorder::start(&root, &serde_json::json!({})).unwrap();
+        let mut left: Vec<PathBuf> = fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).collect();
+        left.sort();
+        let mut want: Vec<PathBuf> = old[old.len() - (CalibRecorder::KEEP - 1)..].to_vec();
+        want.push(r.dir().to_path_buf());
+        want.push(root.join("20261129-000000"));
+        want.sort();
+        assert_eq!(left, want);
         fs::remove_dir_all(&root).unwrap();
     }
 }

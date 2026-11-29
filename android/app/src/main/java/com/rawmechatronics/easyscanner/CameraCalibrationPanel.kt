@@ -4,6 +4,7 @@ import android.content.Context
 import com.rawmechatronics.easyscanner.FrameResult.Calib
 import com.rawmechatronics.easyscanner.FrameResult.CalibFit
 import com.rawmechatronics.easyscanner.FrameResult.CalibPhase
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -26,6 +27,9 @@ class CameraCalibrationPanel(private val ctx: Context) {
         s.state == Calib.SOLVING -> ctx.getString(R.string.instr_calibrate_solving)
         // what now; why is the notice, the highest of them (workflow 4.3, Screen)
         s.state == Calib.REJECTED -> ctx.getString(R.string.calib_start_over)
+        // stopped on the squares' size: the reason, with what to do (T-3-too-few-corners)
+        s.squaresTooBig -> s.maxSquareMm?.let { ctx.getString(R.string.calib_squares_too_big, floor(it).toInt()) }
+            ?: ctx.getString(R.string.calib_squares_too_big_any)
         s.state == Calib.PAUSED && s.targetIndex != null -> ctx.getString(R.string.instr_calibrate_paused, s.targetIndex + 1)
         s.state != Calib.COLLECTING || s.targetIndex == null -> null
         s.firstTarget -> ctx.getString(R.string.calib_instr_first)
@@ -41,10 +45,14 @@ class CameraCalibrationPanel(private val ctx: Context) {
         else -> if (s.targets > 0) {
             val pose = (s.targetIndex ?: s.targets - 1) + 1
             val skipped = Integer.bitCount(s.skippedMask)
-            val label = if (skipped > 0) {
-                ctx.getString(R.string.calib_progress_skipped, pose, s.targets, skipped)
-            } else {
-                ctx.getString(R.string.calib_progress, pose, s.targets)
+            val more = s.morePoses?.takeIf { it > 0 }
+            val res = ctx.resources
+            // after a solve its estimate of what is left, not the plan's growing total (4.3, Solve)
+            val label = when {
+                more != null && skipped > 0 -> res.getQuantityString(R.plurals.calib_progress_more_skipped, more, pose, more, skipped)
+                more != null -> res.getQuantityString(R.plurals.calib_progress_more, more, pose, more)
+                skipped > 0 -> ctx.getString(R.string.calib_progress_skipped, pose, s.targets, skipped)
+                else -> ctx.getString(R.string.calib_progress, pose, s.targets)
             }
             Progress.of(s.finished, s.targets, label)
         } else null
@@ -85,8 +93,12 @@ class CameraCalibrationPanel(private val ctx: Context) {
         // the board is there but blurred by motion: the same as the chip says ([BoardStatus.kindOf])
         s.phase == CalibPhase.NO_BOARD && boardBlurred -> Notice(ctx.getString(R.string.calib_board_blurred), Notice.Level.INFO, Rank.NO_BOARD)
         s.phase == CalibPhase.NO_BOARD -> Notice(ctx.getString(R.string.calib_no_board), Notice.Level.WARNING, Rank.NO_BOARD)
+        // not blur: the corners a view needs are not in the picture (T-3-few-corners)
+        s.fewCorners -> Notice(ctx.getString(R.string.calib_few_corners), Notice.Level.WARNING, Rank.FEW_CORNERS)
         lensMoving -> Notice(ctx.getString(R.string.calib_lens_settling), Notice.Level.INFO, Rank.LENS_SETTLING)
-        s.phase == CalibPhase.HOLDING && !s.fits(CalibFit.SHARP) -> Notice(
+        // at the first pose the distance is what is wrong (its check says so);
+        // later ones keep its distance, so it is not
+        s.blurred -> Notice(
             ctx.getString(if (s.firstTarget) R.string.calib_blurred_first else R.string.calib_blurred),
             Notice.Level.WARNING,
             Rank.BLURRED,
@@ -154,8 +166,9 @@ class CameraCalibrationPanel(private val ctx: Context) {
      * a higher one replaces a lower one at once, any other is read first.
      */
     object Rank {
-        const val FAILED = 6
-        const val NO_BOARD = 5
+        const val FAILED = 7
+        const val NO_BOARD = 6
+        const val FEW_CORNERS = 5
         const val LENS_SETTLING = 4
         const val BLURRED = 3
         const val HOLD_STILL = 2

@@ -34,10 +34,14 @@ object SessionExport {
     /** [names]: the top-level files copied (scan.ply, session.json, ...). */
     class Copied(val relativeDir: String, val files: Int, val photos: Int, val names: Set<String>, val scanUri: Uri?)
 
-    /** Sessions under [root] with something in them that was never copied out, oldest first. */
+    /**
+     * Scans under [root] that were never copied out, oldest first. Only what
+     * the library lists counts: a session that never got a cloud or a photo,
+     * or a debug build's calibration record (`calib-*`), is no scan to save.
+     */
     fun pending(root: File, except: File?): List<File> =
         (root.listFiles() ?: emptyArray())
-            .filter { it.isDirectory && it != except && !File(it, MARKER).exists() && contents(it).isNotEmpty() }
+            .filter { it.isDirectory && it != except && !File(it, MARKER).exists() && ScanLibrary.isScan(it) }
             .sortedBy { it.name }
 
     fun photoCount(dir: File) = File(dir, "photos").listFiles { f -> f.name.endsWith(".jpg") && !f.name.startsWith(".") }?.size ?: 0

@@ -2,5 +2,7 @@
 <!-- Resources of the debug build's development aids. -->
 <resources>
     <string name="dev_mark_problem">Mark problem (field tape)</string>
+    <!-- every real test is a regression source (docs/field-tape.md) -->
+    <bool name="field_tape_default">true</bool>
     <color name="dev_mark">#FFE53935</color>
 </resources>

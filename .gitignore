@@ -46,3 +46,11 @@ desktop.ini
 keystore.properties
 # …except the shared debug key, which is public by design (app/build.gradle.kts)
 !android/debug.keystore
+
+# ── Real recordings: never in the repository (privacy, docs/field-tape.md) ─
+# A phone's tapes, calibration records and pulled sessions may show the
+# user's home. Corpus cases are trimmed image-free (`tape trim`).
+tape-*/
+tape-*.zip
+calib-2*/
+*-leon-test/

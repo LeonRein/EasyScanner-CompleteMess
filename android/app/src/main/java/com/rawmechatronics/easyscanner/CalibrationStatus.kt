@@ -4,6 +4,7 @@ import com.rawmechatronics.easyscanner.FrameResult.Calib
 import com.rawmechatronics.easyscanner.FrameResult.CalibFit
 import com.rawmechatronics.easyscanner.FrameResult.CalibPhase
 import com.rawmechatronics.easyscanner.FrameResult.H
+import kotlin.math.ceil
 
 /**
  * The guided camera calibration as the core reports it
@@ -42,6 +43,10 @@ data class CalibrationStatus(
     val exhausted: Boolean = false,
     /** A view has set the distance every pose is held at. */
     val distanceSet: Boolean = false,
+    /** Poses still needed, from the last solve's estimate; null before it. */
+    val morePoses: Int? = null,
+    /** The largest square (mm) that works at this distance, when the core worked it out. */
+    val maxSquareMm: Float? = null,
 ) {
     val collecting get() = state == Calib.COLLECTING
 
@@ -58,9 +63,24 @@ data class CalibrationStatus(
     /**
      * The pose's three checks, the one state that both the panel's ticks and
      * the overlay's rings show (docs/workflow.md 4.3, Screen): neither turns
-     * green without the other.
+     * green without the other. The first pose takes any distance the board
+     * is sharp at, so there a blurred board is a distance that does not fit,
+     * as its notice says ([CameraCalibrationPanel.notice]).
      */
-    val poseChecks get() = PoseChecks(square = fits(CalibFit.AIM), distance = fits(CalibFit.RANGE), tilt = fits(CalibFit.TILT))
+    val poseChecks get() = PoseChecks(
+        square = fits(CalibFit.AIM),
+        distance = fits(CalibFit.RANGE) && !(firstTarget && blurred),
+        tilt = fits(CalibFit.TILT),
+    )
+
+    /** Everything fits, but fewer corners are in view than a view needs (`T-3-few-corners`): not blur. */
+    val fewCorners get() = phase == CalibPhase.HOLDING && !fits(CalibFit.CORNERS)
+
+    /** Everything fits, enough corners are in view, but they are not sharp enough (`T-3-blurred`). */
+    val blurred get() = phase == CalibPhase.HOLDING && fits(CalibFit.CORNERS) && !fits(CalibFit.SHARP)
+
+    /** The step stopped because the squares are too big for this distance (`T-3-too-few-corners`). */
+    val squaresTooBig get() = state == Calib.PAUSED && retryReason == Calib.REJECT_TOO_FEW_CORNERS
 
     /** Targets done (taken or skipped). */
     val finished get() = Integer.bitCount(doneMask) + Integer.bitCount(skippedMask)
@@ -80,7 +100,9 @@ data class CalibrationStatus(
     enum class Action { START, PAUSE, WAIT, RESUME, START_OVER, START_AGAIN }
 
     /** Whether the target's square, distance and tilt fit now; see [poseChecks]. */
-    data class PoseChecks(val square: Boolean, val distance: Boolean, val tilt: Boolean)
+    data class PoseChecks(val square: Boolean, val distance: Boolean, val tilt: Boolean) {
+        val all get() = square && distance && tilt
+    }
 
     companion object {
         fun of(r: FrameResult): CalibrationStatus {
@@ -102,6 +124,8 @@ data class CalibrationStatus(
                 retryReason = int(H.CALIB_RETRY_REASON),
                 exhausted = r.flag(H.CALIB_EXHAUSTED),
                 distanceSet = !r[H.CALIB_RANGE_MM].isNaN(),
+                morePoses = r[H.CALIB_MORE_POSES].takeIf { it.isFinite() && it >= 0f }?.let { ceil(it).toInt() },
+                maxSquareMm = r[H.CALIB_MAX_SQUARE_MM].takeIf { it.isFinite() && it > 0f },
             )
         }
     }
