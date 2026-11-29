@@ -105,6 +105,14 @@ impl Correction {
             .collect()
     }
 
+    /// Pixels as the camera would have seen them at the reference instant,
+    /// for a correction without a velocity ([`crate::fusion::PoseFusion::turn_correction`]):
+    /// a turn moves every pixel independently of its depth.
+    pub fn turned_pixels(&self, k: &Intrinsics, px: &[[f64; 2]]) -> Vec<[f64; 2]> {
+        debug_assert_eq!(self.motion.velocity, [0.0; 3], "a velocity needs the depths: use `corners`");
+        px.iter().map(|&[u, v]| k.project(self.motion.to_reference(k.ray(u, v), self.clock.dt(v))).unwrap_or([u, v])).collect()
+    }
+
     /// The board pose of the row at image height `v`, from the pose `mid`
     /// at the reference instant: the inverse of [`FrameMotion::to_reference`]
     /// applied to the board→camera map.
@@ -176,6 +184,40 @@ mod tests {
         let x = [12.0, -30.0, 400.0];
         let back = m.from_reference(m.to_reference(x, 0.012), 0.012);
         assert!(norm(sub(back, x)) < 1e-9);
+    }
+
+    /// A camera that only turns (a hand's tremor): the turn alone, without
+    /// depths, brings every pixel to where the middle row's camera sees it.
+    #[test]
+    fn turned_pixels_undo_a_pure_turn() {
+        let k = k();
+        let c = clock();
+        let rate = [0.15, -0.2, 0.08];
+        let mid = Pose { r: rodrigues([2.8, 0.3, -0.2]), t: [-140.0, 90.0, 220.0] };
+        let at = |dt: f64| {
+            let r = mat_mul(&rodrigues(scale(rate, -dt)), &mid.r);
+            Pose { r, t: scale(mat_vec(&r, mid.camera_position()), -1.0) }
+        };
+        let obj: Vec<V3> = (0..7).flat_map(|i| (0..7).map(move |j| [36.0 * (i + 1) as f64, 36.0 * (j + 1) as f64, 0.0])).collect();
+        let observed: Vec<[f64; 2]> = obj
+            .iter()
+            .map(|&o| {
+                let mut v = c.height / 2.0;
+                let mut q = [0.0; 2];
+                for _ in 0..6 {
+                    q = k.project(at(c.dt(v)).to_cam(o)).unwrap();
+                    v = q[1];
+                }
+                q
+            })
+            .collect();
+        let truth: Vec<[f64; 2]> = obj.iter().map(|&o| k.project(mid.to_cam(o)).unwrap()).collect();
+        let err = |px: &[[f64; 2]]| px.iter().zip(&truth).map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1])).fold(0.0, f64::max);
+        let corr = Correction { clock: c, motion: FrameMotion { rate, velocity: [0.0; 3] } };
+        let raw = err(&observed);
+        let fixed = err(&corr.turned_pixels(&k, &observed));
+        assert!(raw > 1.0, "the turn shears the view: {raw:.2} px");
+        assert!(fixed < 0.01, "{fixed:.4} px left after the correction");
     }
 
     /// Corners observed by a moving rolling-shutter camera: each pixel

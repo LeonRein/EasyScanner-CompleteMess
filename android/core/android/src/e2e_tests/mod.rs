@@ -261,8 +261,13 @@ fn engine(name: &str, guess: Intrinsics) -> (Engine, PathBuf) {
 /// The test camera with `guess` as its estimate, plus `extra` top-level
 /// settings (`,"key":value…`).
 fn configure(e: &mut Engine, guess: Intrinsics, extra: &str) {
+    configure_camera(e, guess, "", extra);
+}
+
+/// [`configure`] with `camera_extra` added to the camera's settings.
+fn configure_camera(e: &mut Engine, guess: Intrinsics, camera_extra: &str, extra: &str) {
     let cfg = format!(
-        r#"{{"camera":{{"id":"test","guess":{{"fx":{},"fy":{},"cx":{},"cy":{},"dist":[0,0,0,0,0],"width":{},"height":{}}}}}{extra}}}"#,
+        r#"{{"camera":{{"id":"test","guess":{{"fx":{},"fy":{},"cx":{},"cy":{},"dist":[0,0,0,0,0],"width":{},"height":{}}}{camera_extra}}}{extra}}}"#,
         guess.fx, guess.fy, guess.cx, guess.cy, guess.width, guess.height
     );
     e.configure(&cfg).unwrap();

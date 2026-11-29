@@ -692,6 +692,13 @@ impl Engine {
         if self.allows(Row::CornerSharpness) {
             self.measure_corner_sharpness(f.luma(), f.y_stride(), (w as usize, hgt as usize));
             self.mark(Row::CornerSharpness);
+            // the hand's tremor turns the phone while the rows are read
+            // out: each corner is moved to the middle row by the turn the
+            // gyro measured, or the shear goes into K
+            if let Some(c) = self.fusion.turn_correction(&clock) {
+                let px: Vec<[f64; 2]> = self.sharp_corners.iter().map(|p| [f64::from(p.x), f64::from(p.y)]).collect();
+                self.sharp_corners = c.turned_pixels(&k, &px).iter().map(|q| Point2f::new(q[0] as f32, q[1] as f32)).collect();
+            }
         } else {
             self.sharp_corners.clear();
             self.sharp_ids.clear();
@@ -1562,6 +1569,12 @@ impl Engine {
             drawn |= Row::OverlayLaser.bit();
         }
         self.ran |= drawn;
+    }
+
+    /// The board's shape in use, for tests.
+    #[cfg(test)]
+    pub(crate) fn board_shape(&self) -> &BoardSurface {
+        self.surface.surface()
     }
 
     /// The scan's cloud, for tests that need points without rendering an
