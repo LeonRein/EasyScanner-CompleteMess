@@ -20,7 +20,7 @@ use scan_algo::calib_guide::next_view::{self, Goal, NextPoses, Optimism, Viewing
 use scan_algo::calib_guide::{PlanCfg, Target};
 use scan_algo::config::{BoardSpec, intrinsics_plausible};
 use scan_algo::geom::{Intrinsics, Pose};
-use scan_algo::surface_monitor::SurfaceMonitor;
+use scan_algo::surface_monitor::{self, MeasuredSurface, SurfaceMonitor};
 
 use crate::board::{make_board, pose_from};
 
@@ -81,6 +81,9 @@ pub enum Rejection {
     /// K and the shape pass, but the phone's gyro is not fitted yet: the
     /// tilted poses that would help most follow.
     GyroUnfitted { rms: f64, next: NextPoses },
+    /// The earlier and the later views show two shapes (`T-3-board-moved`):
+    /// the board was moved or bent during the pass, by this much (mm).
+    BoardMoved { rms: f64, difference_mm: f64 },
 }
 
 impl Rejection {
@@ -95,6 +98,7 @@ impl Rejection {
             Rejection::ShapeUncertain { .. } => 6,
             Rejection::SizeChanged => 7,
             Rejection::GyroUnfitted { .. } => 8,
+            Rejection::BoardMoved { .. } => 9,
         }
     }
 
@@ -105,7 +109,8 @@ impl Rejection {
             | Rejection::Implausible { rms, .. }
             | Rejection::FocalUncertain { rms, .. }
             | Rejection::ShapeUncertain { rms, .. }
-            | Rejection::GyroUnfitted { rms, .. } => Some(*rms),
+            | Rejection::GyroUnfitted { rms, .. }
+            | Rejection::BoardMoved { rms, .. } => Some(*rms),
             Rejection::TooFewViews { .. } | Rejection::SolverFailed(_) | Rejection::SizeChanged => None,
         }
     }
@@ -122,6 +127,9 @@ impl std::fmt::Display for Rejection {
             Rejection::FocalUncertain { sigma, f: focal, .. } => write!(f, "focal length uncertain (±{sigma:.1} px of {focal:.0})"),
             Rejection::SolverFailed(e) => write!(f, "solver failed: {e}"),
             Rejection::GyroUnfitted { .. } => write!(f, "the gyro is not calibrated yet — it needs the phone turned more"),
+            Rejection::BoardMoved { difference_mm, .. } => {
+                write!(f, "the board seems to have moved or bent ({difference_mm:.1} mm) — the poses start again")
+            }
             Rejection::SizeChanged => write!(f, "the camera changed its picture size — the poses start again"),
             Rejection::ShapeUncertain { sigma_mm, at_mm, .. } => {
                 write!(f, "board shape uncertain (±{sigma_mm:.2} mm at {:.0}, {:.0} mm)", at_mm[0], at_mm[1])
@@ -226,6 +234,9 @@ pub fn solve(spec: BoardSpec, views: &[ViewCorners], (w, h): (u32, u32), seed: I
     // a shape the views leave open inflates the camera's uncertainty in
     // the joint fit; when no more views are asked for it, the camera of the
     // flat solve is saved and the shape left to the views that follow
+    if let Some(difference_mm) = joint.as_ref().and_then(|j| moved_during_pass(&spec, j, &obj_all, &img_all)) {
+        return Ok(Outcome::Rejected(Rejection::BoardMoved { rms: joint.as_ref().map_or(f64::NAN, |j| j.surface.rms_px), difference_mm }));
+    }
     let shape_open = joint.as_ref().is_some_and(|j| !determined(j.surface.height_sigma_mm));
     let (out, rms, sigma) = match &joint {
         Some(j) if surface_required || !shape_open => {
@@ -295,6 +306,9 @@ fn remeasure(
         return Ok(Outcome::Rejected(Rejection::SolverFailed("the shape fit failed".into())));
     };
     let rms = fit.surface.rms_px;
+    if let Some(difference_mm) = moved_during_pass(spec, &fit, obj, img) {
+        return Ok(Outcome::Rejected(Rejection::BoardMoved { rms, difference_mm }));
+    }
     if !determined(fit.surface.height_sigma_mm) && surface_required {
         let next = match (planning, solved.poses.last()) {
             (Some(plan), Some(last)) => {
@@ -435,6 +449,34 @@ fn joint_fit(
         }
     }
     best
+}
+
+/// How far the shape of the earlier half of the views (by capture time)
+/// differs from that of the later half, each refitted through the joint
+/// fit's camera, when that is beyond their uncertainty (`T-3-board-moved`).
+/// The residuals cannot show it: with partial views the poses absorb a
+/// shape changed by some 3 mm at 0.2 px. A board moved as a whole changes
+/// nothing a calibration measures, as every view has its own pose. `None`
+/// when the halves agree, or when either leaves the shape open.
+fn moved_during_pass(spec: &BoardSpec, joint: &CameraFit, obj: &Vector<Vector<Point3f>>, img: &Vector<Vector<Point2f>>) -> Option<f64> {
+    let views: Vec<SurfaceView> = obj
+        .iter()
+        .zip(img.iter())
+        .zip(&joint.surface.poses)
+        .map(|((o, i), pose)| SurfaceView {
+            xy: o.iter().map(|p| [f64::from(p.x), f64::from(p.y)]).collect(),
+            px: i.iter().map(|p| [f64::from(p.x), f64::from(p.y)]).collect(),
+            pose: *pose,
+        })
+        .collect();
+    let (bw, bh) = (spec.width_mm(), spec.height_mm());
+    let (earlier, later) = views.split_at(views.len() / 2);
+    let half = |views: &[SurfaceView]| {
+        board_surface::fit(&joint.k, &joint.surface.surface, views, bw, bh)
+            .filter(|f| determined(f.height_sigma_mm))
+            .map(MeasuredSurface::from)
+    };
+    surface_monitor::changed(&half(earlier)?, &half(later)?, bw, bh)
 }
 
 /// The part of the board the views' corners cover (mm, min and max corner).

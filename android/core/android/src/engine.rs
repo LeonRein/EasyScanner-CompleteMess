@@ -871,8 +871,12 @@ impl Engine {
             && self.cfg.view_gate.check_still(image_speed).is_ok()
             && let Some(s) = &board_stripe
         {
-            let before = self.plane_cal.n_lines();
+            let (before, repeating) = (self.plane_cal.n_lines(), self.plane_cal.repeating());
             let n_lines = self.plane_cal.add(&s.cam_pts, t_s);
+            if self.plane_cal.repeating() && !repeating {
+                self.events |= ev::MESSAGES;
+                self.msgs.plane = format!("{n_lines} lines — this height and tilt is taken: change both before the next hold");
+            }
             // only a new line changes the status: a fit's verdict stays
             // readable until the next line is in
             if n_lines != before {
@@ -1281,11 +1285,16 @@ impl Engine {
     }
 
     /// What the user should change while the laser plane calibration runs
-    /// (`h::PLANE_ADVICE`): only a fit that was tried over the lines so far
-    /// and not saved has advice.
+    /// (`h::PLANE_ADVICE`): a hold that repeats a line taken already, or a
+    /// fit that was tried over the lines so far and not saved.
     fn plane_advice(&self) -> f64 {
         let n_lines = self.plane_cal.n_lines();
-        if !self.plane_active || n_lines == 0 || n_lines != self.plane_solved_at {
+        if !self.plane_active || n_lines == 0 {
+            plane_advice::NONE
+        } else if self.plane_cal.repeating() {
+            // the phone is held as before: no line comes of it (T-4-need-tilt)
+            plane_advice::NEED_TILT
+        } else if n_lines != self.plane_solved_at {
             plane_advice::NONE
         } else if self.plane_fit_scattered() {
             plane_advice::NOT_FLAT

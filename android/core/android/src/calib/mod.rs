@@ -384,9 +384,17 @@ impl LiveCalibrator {
     }
 
     /// A rejection adds targets and collects on, until no round is left.
-    /// Too few views first brings back the targets the user skipped.
+    /// Too few views first brings back the targets the user skipped; a
+    /// board moved during the pass starts the poses again.
     fn rejected(&mut self, r: Rejection) {
         self.last_rms = r.rms().or(self.last_rms);
+        if matches!(r, Rejection::BoardMoved { .. }) {
+            // views of two shapes: the poses start again
+            self.clear_views();
+            self.rejection = Some(r);
+            self.state = CalibState::Collecting;
+            return;
+        }
         let too_few = matches!(r, Rejection::TooFewViews { .. });
         // the poses the solve found would help most, if it could tell
         let next = match &r {

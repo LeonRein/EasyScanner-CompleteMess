@@ -244,7 +244,8 @@ pub mod scan_stop {
 pub mod plane_advice {
     /// Collecting, or nothing tried yet.
     pub const NONE: f64 = 0.0;
-    /// The last fit was too uncertain: the lines need more height and tilt between them.
+    /// The last fit was too uncertain, or the phone is held as at an earlier
+    /// hold: the lines need more height and tilt between them.
     pub const NEED_TILT: f64 = 1.0;
     /// The lines do not lie on one plane: something other than the empty board is in the stripe.
     pub const NOT_FLAT: f64 = 2.0;

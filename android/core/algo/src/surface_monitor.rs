@@ -137,6 +137,12 @@ pub struct SurfaceMonitor {
     /// The shape in use is a [`Self::stand_in`]: the next fit replaces it.
     stand_in: bool,
     last_job_s: Option<f64>,
+    /// Every view of the last [`Self::POOL_S`], for a check of the shape
+    /// in use where the long-term set does not change (see [`Self::job`]).
+    recent: std::collections::VecDeque<(f64, SurfaceView)>,
+    /// The last job was a check of the recent views: the next one, when
+    /// both are due, measures from the long-term set.
+    last_was_check: bool,
 }
 
 impl SurfaceMonitor {
@@ -160,6 +166,20 @@ impl SurfaceMonitor {
     /// … or within this much above it (px): a sharp fit's RMS is small,
     /// and a few new corners vary more than that.
     pub const RECHECK_RMS_SLACK_PX: f64 = 0.15;
+    /// The recent views a check pools (s): a scan beside an object sees
+    /// part of the board from a few directions, so the long-term set,
+    /// one view per direction over minutes, keeps its old views and their
+    /// fit the old shape. The views of the last seconds are the board as
+    /// it lies now (workflow 11.29).
+    pub const POOL_S: f64 = 2.0;
+    /// … one every this often (s), not every frame.
+    pub const POOL_GAP_S: f64 = 0.1;
+    /// A check needs this many views in the pool…
+    pub const POOL_MIN_VIEWS: usize = 3;
+    /// … with this many corners together…
+    pub const POOL_MIN_CORNERS: usize = 24;
+    /// … covering this share of the board's width and of its height.
+    pub const POOL_MIN_EXTENT: f64 = 1.0 / 3.0;
 
     /// For a `width`×`height` mm board, with height terms up to `degree`
     /// (clamped to [`MIN_DEGREE`]..=[`MAX_DEGREE`]).
@@ -175,6 +195,8 @@ impl SurfaceMonitor {
             suspect: None,
             stand_in: false,
             last_job_s: None,
+            recent: std::collections::VecDeque::new(),
+            last_was_check: false,
         }
     }
 
@@ -251,6 +273,7 @@ impl SurfaceMonitor {
     /// or at another resolution); the shape in use stays.
     pub fn forget_views(&mut self) {
         self.views.clear();
+        self.recent.clear();
         self.last_job_s = None;
     }
 
@@ -259,41 +282,85 @@ impl SurfaceMonitor {
         if self.current.is_none() && self.state == SurfaceState::Unmeasured {
             self.state = SurfaceState::Measuring;
         }
+        while self.recent.front().is_some_and(|(t, _)| t_s - t > Self::POOL_S || *t > t_s) {
+            self.recent.pop_front();
+        }
+        if self.recent.back().is_none_or(|(t, _)| t_s - t >= Self::POOL_GAP_S) {
+            self.recent.push_back((t_s, view.clone()));
+        }
         self.views.offer(t_s, view)
     }
 
-    /// A fit of the views collected, at most every [`Self::REFIT_S`] and
-    /// only once they cover enough directions. The caller runs it (off the
-    /// frame thread) and hands the result to [`Self::accept`].
+    /// The recent views say enough to check the shape in use: enough of
+    /// them, with enough corners, over enough of the board.
+    fn pool_ready(&self) -> bool {
+        let corners = self.recent.iter().flat_map(|(_, v)| &v.xy);
+        let (lo, hi) = corners.clone().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| {
+            ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])])
+        });
+        self.recent.len() >= Self::POOL_MIN_VIEWS
+            && corners.count() >= Self::POOL_MIN_CORNERS
+            && hi[0] - lo[0] >= Self::POOL_MIN_EXTENT * self.width_mm
+            && hi[1] - lo[1] >= Self::POOL_MIN_EXTENT * self.height_mm
+    }
+
+    /// A fit, at most every [`Self::REFIT_S`]: of the views collected once
+    /// they cover enough directions, or, with a shape in use, of the
+    /// recent views ([`Self::POOL_S`]) once they say enough. Where both
+    /// are due they take turns. The caller runs it (off the frame thread)
+    /// and hands the result to [`Self::accept`]; a check's fit, too loose
+    /// to measure the shape, can still show that it changed.
     pub fn job(&mut self, t_s: f64) -> Option<FitJob> {
-        if !self.views.ready() || self.last_job_s.is_some_and(|t| (0.0..Self::REFIT_S).contains(&(t_s - t))) {
+        if self.last_job_s.is_some_and(|t| (0.0..Self::REFIT_S).contains(&(t_s - t))) {
             return None;
         }
+        let check = self.current.is_some() && self.pool_ready();
+        let measure = self.views.ready();
+        let is_check = match (measure, check) {
+            (false, false) => return None,
+            (true, true) => !self.last_was_check,
+            (_, check) => check,
+        };
+        self.last_was_check = is_check;
+        let views = if is_check { self.recent.iter().map(|(_, v)| v.clone()).collect() } else { self.views.views() };
         self.last_job_s = Some(t_s);
-        Some(FitJob { views: self.views.views(), start: self.start(), width_mm: self.width_mm, height_mm: self.height_mm })
+        Some(FitJob { views, start: self.start(), width_mm: self.width_mm, height_mm: self.height_mm })
     }
 
     /// Weigh a finished fit (`None` when it failed) against the shape in use.
+    ///
+    /// A fit must pin the shape down ([`Self::MAX_SIGMA_MM`]) to measure,
+    /// confirm or refine it. To show that the board changed it need not: a
+    /// difference beyond [`Self::tolerance`] is one whatever the fit's
+    /// uncertainty, which that tolerance already counts. Beside an object
+    /// at scan distance the views see only part of the board, and their
+    /// fits stay at 0.3–0.5 mm; a board laid down anew differs by mm.
     pub fn accept(&mut self, result: Option<SurfaceFit>) -> Verdict {
-        let Some(new) = result.filter(|f| f.height_sigma_mm.is_finite() && f.height_sigma_mm <= Self::MAX_SIGMA_MM) else {
+        let Some(new) = result.filter(|f| f.height_sigma_mm.is_finite()) else {
             return Verdict::Undetermined;
         };
         if new.rms_px.is_nan() || new.rms_px > Self::MAX_RMS_PX {
             self.views.clear();
+            self.recent.clear();
             self.suspect = None;
             self.state = SurfaceState::Measuring;
             return Verdict::Inconsistent { rms_px: new.rms_px };
         }
-        let Some(old) = self.current.as_ref().filter(|_| !self.stand_in) else {
-            self.current = Some(new.into());
-            self.stand_in = false;
-            self.suspect = None;
-            self.state = SurfaceState::Verified;
-            return Verdict::First;
-        };
+        let determined = new.height_sigma_mm <= Self::MAX_SIGMA_MM;
         let new = MeasuredSurface::from(new);
+        let Some(old) = self.current.as_ref() else {
+            return if determined { self.measured_first(new) } else { Verdict::Undetermined };
+        };
+        if self.stand_in && determined {
+            // the stand-in is replaced by a fit through the camera in use
+            return self.measured_first(new);
+        }
         let difference_mm = self.difference(old, &new);
         if difference_mm <= self.tolerance(old, &new) {
+            if !determined || self.stand_in {
+                // too loose a fit to verify anything
+                return Verdict::Undetermined;
+            }
             self.suspect = None;
             self.state = SurfaceState::Verified;
             // a better-determined measurement of the same shape refines it
@@ -309,10 +376,12 @@ impl SurfaceMonitor {
             // views taken from now on before replacing anything
             self.suspect = Some(new);
             self.views.clear();
+            self.recent.clear();
             self.state = SurfaceState::Measuring;
             return Verdict::Suspect { difference_mm };
         }
         self.suspect = None;
+        self.stand_in = false;
         self.current = Some(new);
         self.state = SurfaceState::Replaced;
         Verdict::Replaced { difference_mm }
@@ -390,27 +459,53 @@ impl SurfaceMonitor {
         self.forget_views();
     }
 
-    /// Largest height difference of two shapes (mm) where both were
-    /// measured: outside its corners a fit is extrapolated, and two fits
-    /// of one placement from different views (or of different degree)
-    /// part there however well they agree where they were measured.
-    fn difference(&self, a: &MeasuredSurface, b: &MeasuredSurface) -> f64 {
-        let whole = [[0.0, 0.0], [self.width_mm, self.height_mm]];
-        let [la, ha] = a.covered_mm.unwrap_or(whole);
-        let [lb, hb] = b.covered_mm.unwrap_or(whole);
-        let lo = [la[0].max(lb[0]), la[1].max(lb[1])];
-        let hi = [ha[0].min(hb[0]), ha[1].min(hb[1])];
-        if hi[0] <= lo[0] || hi[1] <= lo[1] {
-            // nothing measured by both: compare where either was
-            return a.surface.max_difference_within(&b.surface, [la[0].min(lb[0]), la[1].min(lb[1])], [ha[0].max(hb[0]), ha[1].max(hb[1])]);
-        }
-        a.surface.max_difference_within(&b.surface, lo, hi)
+    /// `new` becomes the shape in use, as the first one measured.
+    fn measured_first(&mut self, new: MeasuredSurface) -> Verdict {
+        self.current = Some(new);
+        self.stand_in = false;
+        self.suspect = None;
+        self.state = SurfaceState::Verified;
+        Verdict::First
     }
 
-    /// How far two measurements of one placement may differ (mm).
-    fn tolerance(&self, a: &MeasuredSurface, b: &MeasuredSurface) -> f64 {
-        Self::MIN_CHANGE_MM.max(3.0 * a.height_sigma_mm.hypot(b.height_sigma_mm))
+    fn difference(&self, a: &MeasuredSurface, b: &MeasuredSurface) -> f64 {
+        difference(a, b, self.width_mm, self.height_mm)
     }
+
+    fn tolerance(&self, a: &MeasuredSurface, b: &MeasuredSurface) -> f64 {
+        tolerance(a, b)
+    }
+}
+
+/// Largest height difference of two shapes (mm) where both were measured,
+/// on a `width_mm`×`height_mm` board: outside its corners a fit is
+/// extrapolated, and two fits of one placement from different views (or of
+/// different degree) part there however well they agree where they were
+/// measured.
+fn difference(a: &MeasuredSurface, b: &MeasuredSurface, width_mm: f64, height_mm: f64) -> f64 {
+    let whole = [[0.0, 0.0], [width_mm, height_mm]];
+    let [la, ha] = a.covered_mm.unwrap_or(whole);
+    let [lb, hb] = b.covered_mm.unwrap_or(whole);
+    let lo = [la[0].max(lb[0]), la[1].max(lb[1])];
+    let hi = [ha[0].min(hb[0]), ha[1].min(hb[1])];
+    if hi[0] <= lo[0] || hi[1] <= lo[1] {
+        // nothing measured by both: compare where either was
+        return a.surface.max_difference_within(&b.surface, [la[0].min(lb[0]), la[1].min(lb[1])], [ha[0].max(hb[0]), ha[1].max(hb[1])]);
+    }
+    a.surface.max_difference_within(&b.surface, lo, hi)
+}
+
+/// How far two measurements of one placement may differ (mm).
+fn tolerance(a: &MeasuredSurface, b: &MeasuredSurface) -> f64 {
+    SurfaceMonitor::MIN_CHANGE_MM.max(3.0 * a.height_sigma_mm.hypot(b.height_sigma_mm))
+}
+
+/// How far two measurements differ (mm, where both were measured) when
+/// that is beyond what their uncertainty allows: they are of two
+/// placements, or of a board bent anew. `None` when they agree.
+pub fn changed(a: &MeasuredSurface, b: &MeasuredSurface, width_mm: f64, height_mm: f64) -> Option<f64> {
+    let d = difference(a, b, width_mm, height_mm);
+    (d > tolerance(a, b)).then_some(d)
 }
 
 #[cfg(test)]
@@ -509,6 +604,84 @@ mod tests {
         // the next fit agrees with that one: now the board has moved
         let job = feed(&mut m, &other, 20.0, &mut rng).unwrap();
         assert!(matches!(m.accept(job.run(&k())), Verdict::Replaced { .. }));
+    }
+
+    #[test]
+    fn a_board_laid_down_anew_is_noticed_from_fits_too_loose_to_measure_it() {
+        // beside an object at scan distance the views see part of the board
+        // and the fits stay loose; a moved board still shows
+        let mut rng = Rng::new(13);
+        let mut m = SurfaceMonitor::new(W, H, 3);
+        // a print sagging by some 4 mm, as the e2e bench's
+        let sagging = warped().with_coeffs(warped().coeffs().iter().map(|c| 3.0 * c).collect()).unwrap();
+        m.restore(MeasuredSurface { surface: sagging.clone(), rms_px: 0.2, flat_rms_px: 0.4, height_sigma_mm: 0.1, covered_mm: None });
+        let loose = |m: &mut SurfaceMonitor, truth: &BoardSurface, t0: f64, rng: &mut Rng| {
+            let mut t = t0;
+            for (i, el) in [70.0, 80.0].into_iter().enumerate() {
+                for az in (0..6).map(|a| 60.0 * a as f64 + 30.0 * i as f64) {
+                    m.offer(t, observe(truth, &view_pose(el, az, 700.0), 0.6, rng));
+                    t += 0.1;
+                }
+            }
+            let fit = m.job(t).expect("enough views").run(&k());
+            let sigma = fit.as_ref().map_or(f64::NAN, |f| f.height_sigma_mm);
+            assert!(sigma > SurfaceMonitor::MAX_SIGMA_MM, "the test needs loose fits: σ {sigma:.2} mm");
+            fit
+        };
+        // a loose fit of the same board neither verifies nor moves anything
+        let same = loose(&mut m, &sagging, 0.0, &mut rng);
+        assert_eq!(m.accept(same), Verdict::Undetermined);
+        // laid down flat: noticed, and confirmed by fresh views
+        let flat = BoardSurface::flat();
+        let first = loose(&mut m, &flat, 10.0, &mut rng);
+        let v = m.accept(first);
+        assert!(matches!(v, Verdict::Suspect { .. }), "{v:?}");
+        let second = loose(&mut m, &flat, 20.0, &mut rng);
+        let v = m.accept(second);
+        assert!(matches!(v, Verdict::Replaced { .. }), "{v:?}");
+        assert_eq!(m.state(), SurfaceState::Replaced);
+    }
+
+    #[test]
+    fn a_scan_from_a_few_directions_notices_the_board_laid_down_anew() {
+        // the long-term set holds the old placement's views from all
+        // around; the scan then looks from one side only, and its views
+        // replace few of them, so their fit keeps the old shape. The
+        // recent views show the new one (workflow 11.29).
+        let mut rng = Rng::new(17);
+        let mut m = SurfaceMonitor::new(W, H, 3);
+        let job = feed(&mut m, &warped(), 0.0, &mut rng).unwrap();
+        assert_eq!(m.accept(job.run(&k())), Verdict::First);
+        let flat = BoardSurface::flat();
+        let mut verdicts = Vec::new();
+        let mut t = 10.0;
+        while t < 40.0 && !matches!(verdicts.last(), Some(Verdict::Replaced { .. })) {
+            // sweeping to and fro over one side of the board
+            let az = 20.0 * (t * 1.5f64).sin();
+            m.offer(t, observe(&flat, &view_pose(60.0, az, 420.0), 0.15, &mut rng));
+            if let Some(job) = m.job(t) {
+                verdicts.push(m.accept(job.run(&k())));
+            }
+            t += 0.1;
+        }
+        assert!(verdicts.iter().any(|v| matches!(v, Verdict::Suspect { .. })), "{verdicts:?}");
+        assert!(matches!(verdicts.last(), Some(Verdict::Replaced { .. })), "{verdicts:?}");
+        assert!(m.surface().max_difference(&flat, W, H) < 0.5, "{verdicts:?}");
+    }
+
+    #[test]
+    fn a_pool_too_small_says_nothing() {
+        let mut rng = Rng::new(19);
+        let mut m = SurfaceMonitor::new(W, H, 3);
+        m.restore(MeasuredSurface { surface: warped(), rms_px: 0.2, flat_rms_px: 0.4, height_sigma_mm: 0.05, covered_mm: None });
+        // two views only: no check, whatever they show
+        for (i, t) in [0.0, 0.5].into_iter().enumerate() {
+            m.offer(t, observe(&BoardSurface::flat(), &view_pose(60.0, 10.0 * i as f64, 420.0), 0.15, &mut rng));
+        }
+        assert!(m.job(1.0).is_none());
+        // spread over more than POOL_S: the old ones leave the pool
+        m.offer(3.0, observe(&BoardSurface::flat(), &view_pose(60.0, 30.0, 420.0), 0.15, &mut rng));
+        assert!(m.job(3.0).is_none());
     }
 
     #[test]

@@ -269,6 +269,9 @@ pub struct GyroFit {
     pub residual_deg: f64,
     /// Pose pairs it was fitted to.
     pub pairs: usize,
+    /// Pairs left out because the camera turned differently from the gyro
+    /// (see [`OUTLIER_FLOOR_DEG`]).
+    pub outliers: usize,
 }
 
 /// Camera rotation increment between two board frames.
@@ -445,25 +448,63 @@ fn mount_sigma_deg(increments: &[(V3, V3)], cam_from_imu: &M3) -> f64 {
     (sigma / weakest.sqrt()).to_degrees()
 }
 
+/// A pair whose camera turn differs from the gyro's by more than this, and
+/// by more than [`OUTLIER_MEDIANS`] times the median difference, did not
+/// come from the phone turning: the board itself moved between its two
+/// frames (pushed, picked up, laid down). Pose noise over a pair is a few
+/// hundredths of a degree, so 1° is far beyond it, and a pose that jumps
+/// with a misdetected corner moves by far more than 1° too.
+pub const OUTLIER_FLOOR_DEG: f64 = 1.0;
+/// See [`OUTLIER_FLOOR_DEG`]: with a fit that is still poor (a wrong offset
+/// while searching), the median difference is large too and few pairs fall
+/// beyond five times it, so leaving them out cannot make a wrong offset fit.
+pub const OUTLIER_MEDIANS: f64 = 5.0;
+
 /// The fit at one time offset with the `mount` given, or with the mount by
 /// Kabsch (the rotation that maps the gyro increments onto the camera's).
+///
+/// Robust: a first fit to all pairs, then the pairs beyond
+/// `max(OUTLIER_FLOOR_DEG, OUTLIER_MEDIANS · median)` of it are left out
+/// and the fit is made again from the rest. A board moved during a pass
+/// spoils only the few pairs that span the move, so the mount and the
+/// offset stay those of the phone.
 fn fit_at(pairs: &[PosePair], buf: &GyroBuffer, offset_ns: f64, mount: Option<(M3, MountSource)>) -> Option<GyroFit> {
     let increments: Vec<(V3, V3)> =
         pairs.iter().filter_map(|p| Some((p.cam, rotation_vector(&buf.rotation(p.t0_ns + offset_ns, p.t1_ns + offset_ns)?)))).collect();
-    if increments.len() < 3 {
-        return None;
-    }
-    let (cam_from_imu, mount) = mount.unwrap_or_else(|| {
-        let r = nearest_rotation(&increments.iter().fold([[0.0; 3]; 3], |acc, &(cam, imu)| mat_add(&acc, &outer(cam, imu))));
-        (r, MountSource::Fitted { sigma_deg: mount_sigma_deg(&increments, &r) })
-    });
-    let ss: f64 = increments.iter().map(|&(cam, imu)| norm(sub(cam, mat_vec(&cam_from_imu, imu))).powi(2)).sum();
+    let first = fit_increments(&increments, mount)?;
+    let residuals: Vec<f64> = increments.iter().map(|&(cam, imu)| residual(cam, imu, &first.0)).collect();
+    let mut sorted = residuals.clone();
+    sorted.sort_by(f64::total_cmp);
+    let limit = OUTLIER_FLOOR_DEG.to_radians().max(OUTLIER_MEDIANS * sorted[sorted.len() / 2]);
+    let inliers: Vec<(V3, V3)> = increments.iter().zip(&residuals).filter(|&(_, &r)| r <= limit).map(|(&inc, _)| inc).collect();
+    let outliers = increments.len() - inliers.len();
+    let (cam_from_imu, mount) = if outliers == 0 { first } else { fit_increments(&inliers, mount)? };
+    let ss: f64 = inliers.iter().map(|&(cam, imu)| residual(cam, imu, &cam_from_imu).powi(2)).sum();
     Some(GyroFit {
         calib: GyroCalib { cam_from_imu, offset_ns },
         mount,
-        residual_deg: (ss / increments.len() as f64).sqrt().to_degrees(),
-        pairs: increments.len(),
+        residual_deg: (ss / inliers.len() as f64).sqrt().to_degrees(),
+        pairs: inliers.len(),
+        outliers,
     })
+}
+
+/// The `mount` given, or the one by Kabsch with its standard error. `None`
+/// with fewer than three increments.
+fn fit_increments(increments: &[(V3, V3)], mount: Option<(M3, MountSource)>) -> Option<(M3, MountSource)> {
+    if increments.len() < 3 {
+        return None;
+    }
+    Some(mount.unwrap_or_else(|| {
+        let r = nearest_rotation(&increments.iter().fold([[0.0; 3]; 3], |acc, &(cam, imu)| mat_add(&acc, &outer(cam, imu))));
+        (r, MountSource::Fitted { sigma_deg: mount_sigma_deg(increments, &r) })
+    }))
+}
+
+/// How far (rad) the camera's turn `cam` is from the gyro's `imu` turned
+/// into the camera frame.
+fn residual(cam: V3, imu: V3, cam_from_imu: &M3) -> f64 {
+    norm(sub(cam, mat_vec(cam_from_imu, imu)))
 }
 
 #[cfg(test)]
@@ -580,6 +621,26 @@ mod tests {
         assert!(rotation_distance(&c.cam_from_imu, &rig.cam_from_imu).to_degrees() < 0.1, "{:?}", c.cam_from_imu);
         assert!((c.offset_ns - rig.offset_ns).abs() < 0.5e6, "offset {} ms", c.offset_ns * 1e-6);
         assert!(fit.residual_deg < 0.05, "{fit:?}");
+    }
+
+    #[test]
+    fn a_board_turned_during_the_pass_leaves_the_fit_intact() {
+        let rig = Rig::new(wandering);
+        let buf = rig.gyro(12.0, 200.0);
+        let times: Vec<f64> = (1..300).map(|i| f64::from(i) / 30.0).collect();
+        // the board is pushed: it turns 5° about an oblique axis at 5 s
+        // and lies still again
+        let push = rodrigues(scale([0.6, -0.48, 0.64], 5f64.to_radians()));
+        let mut cal = GyroCalibrator::new(400);
+        for (&t, r) in times.iter().zip(rig.cam_rotations(&times)) {
+            cal.add(t * 1e9, if t > 5.0 { mat_mul(&r, &push) } else { r });
+        }
+        let fit = cal.solve(&buf, &GyroCalibCfg::default(), None, None).expect("calibrates");
+        assert!(rotation_distance(&fit.calib.cam_from_imu, &rig.cam_from_imu).to_degrees() < 0.1, "{fit:?}");
+        assert!((fit.calib.offset_ns - rig.offset_ns).abs() < 0.5e6, "offset {} ms", fit.calib.offset_ns * 1e-6);
+        assert!(fit.residual_deg < 0.05, "{fit:?}");
+        // only the pairs spanning the push (100–200 ms at 30 fps) are left out
+        assert!((3..=6).contains(&fit.outliers), "{fit:?}");
     }
 
     #[test]
