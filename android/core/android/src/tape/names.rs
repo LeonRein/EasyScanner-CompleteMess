@@ -104,7 +104,23 @@ pub fn labels() -> BTreeMap<String, BTreeMap<String, String>> {
         ("SURFACE_STATE".to_string(), table(surface)),
         ("PLACE_CHECK".to_string(), table(place)),
         ("STEP".to_string(), table(steps)),
+        ("CALIB_REJECTION".to_string(), table(calib_rejections())),
+        ("CALIB_RETRY_REASON".to_string(), table(calib_rejections())),
     ])
+}
+
+/// The calibration's rejection codes (`calib::solve::Rejection::code`).
+fn calib_rejections() -> [(&'static str, i32); 8] {
+    [
+        ("TOO_FEW_VIEWS", 1),
+        ("HIGH_RMS", 2),
+        ("IMPLAUSIBLE", 3),
+        ("FOCAL_UNCERTAIN", 4),
+        ("SOLVER_FAILED", 5),
+        ("SHAPE_UNCERTAIN", 6),
+        ("SIZE_CHANGED", 7),
+        ("GYRO_UNFITTED", 8),
+    ]
 }
 
 fn gyro_name(s: GyroState) -> &'static str {

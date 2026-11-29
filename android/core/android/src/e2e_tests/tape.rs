@@ -26,7 +26,7 @@ fn record_session(root: &Path) -> std::path::PathBuf {
     fs::write(engine_dir.join("note.json"), "{\"saved\":true}").unwrap();
     let mut b = Bridge::new(engine_dir).unwrap();
     b.configure(&configure_json(k, "", "")).unwrap();
-    let settings = r#"{"app":{"build":"e2e"},"settings":{"pre_s":10,"post_s":10,"thumb_every_s":0.2}}"#;
+    let settings = r#"{"app":{"build":"e2e","source":"simulation"},"settings":{"pre_s":10,"post_s":10,"thumb_every_s":0.2}}"#;
     let dir = b.tap().start(&root.join("tapes"), settings).unwrap();
     b.tap().note(r#"{"type":"step","step":"CALIBRATE"}"#).unwrap();
     let r = Renderer::new();
@@ -108,6 +108,18 @@ fn a_recorded_session_replays_frame_for_frame_and_becomes_a_regression_case() {
     let changed = corpus::check(&corpus_dir, false).unwrap();
     assert!(!changed.passed());
     assert!(changed.text().contains("frame 12: N_CORNERS"), "{}", changed.text());
+
+    // the same case claimed as a phone's recording: its images may not be
+    // in the corpus at all (privacy)
+    let file = case.join(scan_algo::tape::TAPE_FILE);
+    let text = fs::read_to_string(&file).unwrap();
+    let (first, rest) = text.split_once('\n').unwrap();
+    let mut header: serde_json::Value = serde_json::from_str(first).unwrap();
+    header["app"] = serde_json::json!({ "build": "debug", "model": "Pixel" });
+    fs::write(&file, format!("{header}\n{rest}")).unwrap();
+    let real = corpus::check(&corpus_dir, false).unwrap();
+    assert!(!real.passed());
+    assert!(real.text().contains("privacy"), "{}", real.text());
     let _ = fs::remove_dir_all(root);
 }
 

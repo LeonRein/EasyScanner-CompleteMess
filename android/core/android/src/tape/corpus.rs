@@ -11,6 +11,12 @@
 //!   baseline is updated, so a change of what the engine sees in real frames
 //!   is always a reviewed diff.
 //!
+//! Privacy: a case from a real recording holds no image at all (its
+//! frames may show the user's home, and the corpus is in the public
+//! repository): `tape trim` leaves them out, and a case that holds one
+//! anyway fails ([`real_images`]). Only a simulated tape's case keeps
+//! pixels.
+//!
 //! A case may hold at most [`MAX_CASE_BYTES`]: the corpus has to stay quick
 //! to check and small enough for the repository. Keep a case to the few
 //! frames that show its problem (`tape trim --every`).
@@ -157,7 +163,24 @@ fn check_case(dir: &Path, work: &Path, update: bool) -> CaseResult {
         Ok(_) => {}
         Err(e) => result.failures.push(format!("size: {e}")),
     }
-    let replayed = match Tape::open(dir).map_err(|e| e.to_string()).and_then(|t| replay(&t, &work.join(&result.name))) {
+    let tape = match Tape::open(dir) {
+        Ok(t) => t,
+        Err(e) => {
+            result.failures.push(format!("tape: {e}"));
+            return result;
+        }
+    };
+    if !tape.header.is_simulated() {
+        let images = real_images(dir);
+        if !images.is_empty() {
+            result.failures.push(format!(
+                "a real recording's images may not be in the corpus (privacy), remove them: {}",
+                images.iter().map(|p| p.strip_prefix(dir).unwrap_or(p).display().to_string()).collect::<Vec<_>>().join(", ")
+            ));
+            return result;
+        }
+    }
+    let replayed = match replay(&tape, &work.join(&result.name)) {
         Ok(r) => r,
         Err(e) => {
             result.failures.push(format!("replay: {e}"));
@@ -191,6 +214,25 @@ fn check_case(dir: &Path, work: &Path, update: bool) -> CaseResult {
         }
     }
     result
+}
+
+/// Image files anywhere under `dir`.
+pub fn real_images(dir: &Path) -> Vec<PathBuf> {
+    const IMAGE: [&str; 7] = ["png", "jpg", "jpeg", "webp", "yuv", "i420", "raw"];
+    let mut found = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().filter_map(Result::ok) {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p.extension().is_some_and(|x| IMAGE.contains(&x.to_string_lossy().to_lowercase().as_str())) {
+                found.push(p);
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 fn run_check(check: &Check, tape: &Tape, story: &[String]) -> Option<String> {

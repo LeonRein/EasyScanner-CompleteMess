@@ -107,6 +107,16 @@ pub struct Header {
 }
 
 impl Header {
+    /// What a simulated session puts into [`Header::app`] as `source`.
+    pub const SIMULATION: &str = "simulation";
+
+    /// Whether the tape was recorded from simulated frames (the engine
+    /// tests). Anything else is a real recording: its pixels may show the
+    /// user's home and never leave their machine (see [`super::trim`]).
+    pub fn is_simulated(&self) -> bool {
+        self.app.get("source").and_then(Value::as_str) == Some(Self::SIMULATION)
+    }
+
     pub fn slot(&self, name: &str) -> Option<usize> {
         self.slots.get(name).copied()
     }
@@ -154,7 +164,7 @@ impl Default for TapeSettings {
             pre_s: 3.0,
             post_s: 1.0,
             max_clips: 8,
-            max_auto_marks: 3,
+            max_auto_marks: 6,
             auto_mark_gap_s: 20.0,
             thumb_every_s: 1.0,
             thumb_scale: 4,

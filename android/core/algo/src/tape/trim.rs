@@ -1,5 +1,10 @@
 //! Cut a tape down to a window of frames, so a real recording can become a
 //! small, fixed regression case (`tape trim`).
+//!
+//! Privacy: a real recording's pixels (clip frames, thumbnails) may show
+//! the user's home, and a case goes into the public repository. So a trim
+//! keeps pixels only of a simulated tape ([`super::Header::is_simulated`]); a real
+//! one becomes an image-free case of its records alone.
 
 use std::fs;
 use std::io;
@@ -27,7 +32,8 @@ impl Window {
 
 /// Write the part of `tape` in `window` as a new tape in `out` (which must
 /// not exist). The header starts it from the configuration in force at the
-/// window's first frame; the records in the window are kept as they are.
+/// window's first frame; the records in the window are kept as they are,
+/// and the pixels only of a simulated tape (see the module's docs).
 pub fn trim(tape: &Tape, window: Window, out: &Path) -> io::Result<()> {
     if out.exists() {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} exists", out.display())));
@@ -51,7 +57,7 @@ pub fn trim(tape: &Tape, window: Window, out: &Path) -> io::Result<()> {
             _ => {}
         }
     }
-    let pixels = tape.clip_frames();
+    let pixels = if tape.header.is_simulated() { tape.clip_frames() } else { Default::default() };
     fs::create_dir_all(out)?;
     let mut clip = ClipInfo { id: 1, first_seq: window.first_seq, last_seq: window.first_seq, frames: 0 };
     for seq in (window.first_seq..=window.last_seq).filter(|s| (s - window.first_seq).is_multiple_of(every)) {
@@ -93,8 +99,12 @@ pub fn size_on_disk(dir: &Path) -> io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{frame, header, text};
-    use super::super::{Mark, MarkCause};
+    use super::super::{Header, Mark, MarkCause};
     use super::*;
+
+    fn simulated() -> Header {
+        Header { app: serde_json::json!({ "source": Header::SIMULATION }), ..header() }
+    }
 
     #[test]
     fn keeps_the_window_its_pixels_and_the_configuration_in_force() {
@@ -109,7 +119,7 @@ mod tests {
         records.extend((10..20).map(|i| frame(i, [1.0; 6])));
         records.push(Record::Clip(ClipInfo { id: 2, first_seq: 6, last_seq: 13, frames: 8 }));
         fs::create_dir_all(&src).unwrap();
-        fs::write(src.join(TAPE_FILE), text(&header(), &records)).unwrap();
+        fs::write(src.join(TAPE_FILE), text(&simulated(), &records)).unwrap();
         for seq in 6..=13 {
             let p = clip_frame_path(&src, 2, seq);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -124,6 +134,14 @@ mod tests {
         assert_eq!(cut.clip_frames().keys().copied().collect::<Vec<_>>(), vec![6, 8, 10, 12]);
         assert_eq!(cut.marks().next().unwrap().clip, Some(1));
         assert!(cut.records.iter().any(|r| matches!(r, Record::Configure { json, .. } if json == "{\"a\":2}")));
+        let _ = fs::remove_dir_all(&out);
+        // the same frames from a phone: the records only, never a pixel
+        fs::write(src.join(TAPE_FILE), text(&header(), &records)).unwrap();
+        trim(&Tape::open(&src).unwrap(), window, &out).unwrap();
+        let cut = Tape::open(&out).unwrap();
+        assert_eq!(cut.frames().count(), 8);
+        assert!(cut.clip_frames().is_empty());
+        assert!(!out.join(super::super::CLIPS_DIR).exists());
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&out);
     }

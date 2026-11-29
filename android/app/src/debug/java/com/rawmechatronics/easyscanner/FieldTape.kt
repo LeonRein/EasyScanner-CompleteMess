@@ -13,18 +13,21 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.preference.PreferenceManager
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
 
 /**
  * The field tape's side in the app (docs/field-tape.md): starts and finishes
  * the core's recorder with the scanner screen, tells it what the app shows
- * and does, and adds the *Mark problem* button over the picture. A long press
- * on the button saves the finished tapes to Downloads.
+ * and does, and adds the *Mark problem* button over the picture. Finished
+ * tapes go to Downloads by themselves (see [lifecycle]); a long press on the
+ * button closes the running one and saves it too.
  *
  * Everything here runs on the main thread; the core is reached through
  * [FrameProcessor.withCore].
  */
 internal class FieldTape {
     private val main = Handler(Looper.getMainLooper())
+    private val exports = Executors.newSingleThreadExecutor()
     private var activity: AppCompatActivity? = null
     private var processor: FrameProcessor? = null
     private var topActions: ViewGroup? = null
@@ -52,13 +55,19 @@ internal class FieldTape {
         topActions = null
     }
 
+    /**
+     * The tape follows the screen: it is closed and saved to Downloads when
+     * the app goes to the background (the process may not come back), and a
+     * new one starts on return. Nothing waits for a save by hand.
+     */
     fun lifecycle(state: String) {
-        // the switch may have changed in the settings meanwhile
-        val act = activity
-        if (state == "resume" && act != null && enabled(act) != (running != null || starting)) {
-            if (enabled(act)) start() else finish("switched off in the settings")
-        }
         note(JSONObject().put("type", "lifecycle").put("state", state))
+        val act = activity ?: return
+        when {
+            state == "pause" -> finish("the app went to the background") { exportFinished() }
+            // the switch may have changed in the settings meanwhile
+            state == "resume" && enabled(act) && running == null && !starting -> start()
+        }
     }
 
     fun step(name: String) {
@@ -108,6 +117,8 @@ internal class FieldTape {
                     lastPanel = null
                     lastNotice = null
                     addButton()
+                    // tapes a killed process left were closed by the start: save them now
+                    exportFinished()
                 }.onFailure { toast("Field tape not started: ${it.message}") }
             }
         }
@@ -141,25 +152,32 @@ internal class FieldTape {
         }
     }
 
-    /** Finish the running tape, start a new one, and save every finished tape to Downloads. */
-    private fun saveTapes() {
+    /**
+     * Save every finished tape to Downloads (each is deleted here once its
+     * zip is written), off the main thread; one that fails stays for the
+     * next try. [done] gets the zips' paths and the number tried.
+     */
+    private fun exportFinished(done: (saved: List<String>, tried: Int) -> Unit = { _, _ -> }) {
         val act = activity ?: return
         val ctx = act.applicationContext
+        // listed now, while no new tape can have started; saved one after the
+        // other, so a tape an earlier save already took (and deleted) is passed over
+        val tapes = TapeExport.finished(tapesRoot(act), running)
+        exports.execute {
+            val saved = tapes.filter { it.exists() }.mapNotNull { tape ->
+                runCatching { TapeExport.save(ctx, tape) }.onFailure { Log.w(TAG, "tape ${tape.name} not saved", it) }.getOrNull()
+            }
+            main.post { done(saved, tapes.size) }
+        }
+    }
+
+    /** Finish the running tape, start a new one, and save every finished tape to Downloads. */
+    private fun saveTapes() {
         finish("saved to Downloads") {
-            // listed before the next tape starts: every one of them is finished
-            val tapes = TapeExport.finished(tapesRoot(act), null)
+            exportFinished { saved, tried ->
+                toast(if (tried == 0) "No finished tape to save" else "${saved.size} of $tried tapes saved to Download/${TapeExport.DOWNLOADS_DIR}")
+            }
             start()
-            Thread {
-                val saved = tapes.mapNotNull { tape ->
-                    runCatching { TapeExport.save(ctx, tape) }.onFailure { Log.w(TAG, "tape ${tape.name} not saved", it) }.getOrNull()
-                }
-                main.post {
-                    toast(
-                        if (tapes.isEmpty()) "No finished tape to save"
-                        else "${saved.size} of ${tapes.size} tapes saved to Download/${TapeExport.DOWNLOADS_DIR}",
-                    )
-                }
-            }.start()
         }
     }
 
