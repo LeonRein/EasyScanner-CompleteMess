@@ -351,6 +351,27 @@ fn a_moved_board_is_measured_again_without_the_camera() {
 }
 
 #[test]
+fn a_moved_board_is_measured_again_without_the_camera() {
+    // the camera was calibrated at this focus before; the board was moved:
+    // only its shape is measured again, from a few square-on views
+    let k = phone_k();
+    let cam = PhoneCamera::new(A2, k, Lens::PHONE_20CM, 0.016, Light::ROOM, printed_a2());
+    let (run, dir, e) = calibrate_pass("remeasure", Pass::ShapeOnly, Person::CAREFUL, &cam, 215.0, 120.0);
+    let done = run.saved_after_s.unwrap_or_else(|| panic!("no shape after 120 s: {run:?}\n{}", e.messages()));
+    assert_eq!(run.target_jumps, 0);
+    // the square-on poses and a few next best ones: fewer than a full calibration
+    assert!((5..13).contains(&run.captures.len()), "{run:?}");
+    assert!(done < 60.0, "{done:.0} s");
+    // the camera stayed as it was
+    let f = config::load_intrinsics(&dir, "test").unwrap();
+    assert_eq!((f.fx, f.cx), (k.fx, k.cx));
+    let measured = config::load_surface(&dir, &A2).expect("the shape was measured");
+    let err = measured.surface.max_difference(&printed_a2(), A2.width_mm(), A2.height_mm());
+    eprintln!("shape off by {err:.2} mm (sigma {:.2})", measured.height_sigma_mm);
+    assert!(err < 0.8, "shape off by {err:.2} mm");
+}
+
+#[test]
 fn a_shaky_hand_in_dim_light_still_gets_there() {
     // a longer exposure (dim room, ~1/30 s) blurs every movement, the hand
     // trembles more and the light is poorer
