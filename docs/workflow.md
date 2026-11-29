@@ -132,11 +132,24 @@ unless the user opened an earlier step to redo it (section 4.7).
   other (13 in all). Each pose is shown in the picture, not described in
   side names: a blue square drawn on the board must be brought into a fixed
   circle in the middle of the picture, and the circle's size is the distance;
-  a level in the top-right corner shows a ball for the phone's tilt and a
-  ring where the ball must go. When the square and the ball sit in their
-  rings, both turn green, a ring around the circle fills while the phone is
-  held still (0.4 s), and the view is taken with a flash, a tick and a short
-  vibration. The next pose appears only after that.
+  a level in a right-hand corner of the picture (top right below the
+  buttons, else bottom right, smaller on a small screen, never over the
+  circle) shows a ball for the phone's tilt and a ring where the ball must
+  go. When the square and the ball sit in their rings, both turn green, a
+  ring around the circle fills while the phone is held still (0.4 s), and
+  the view is taken with a flash, a tick and a short vibration. The next
+  pose appears only after that.
+- **Still:** the hold runs only on frames whose corners move at most
+  75 px/s (at 1920 px; 50 px/s at the 1280 px analysis width), half the
+  scan's limit: the rolling shutter shears a moving picture and a long
+  exposure smears it, and both would go into K. Of the hold's frames the one
+  that moved least is taken, since a hand's tremor passes through slower and
+  faster moments. Known limit: a hand that trembles strongly (0.15° at
+  ~10 Hz, the core's "shaky" e2e run) still shears every view by up to
+  ~1 px, and f comes out up to ~0.7 % off (the same run without a rolling
+  shutter: 0.06 %). The frames cannot measure a 10 Hz tremor at 30 fps;
+  undoing the shear needs the gyro's rate at each row, which is not
+  implemented.
 - **Plan:** the first pose is square-on over the middle of the board; its
   distance (where the board is sharp) becomes the distance of every other
   pose. Four more square-on poses move the square to the four quarters of the
