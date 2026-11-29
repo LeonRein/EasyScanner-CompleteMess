@@ -5,6 +5,8 @@
 //! tracking ROI so a found board is searched for near where it was, and the
 //! rolling-shutter correction of the corners (`scan_algo::rolling`).
 
+use std::collections::HashMap;
+
 use opencv::core::{self, Mat, Point2f, Point3f, Rect, Vector};
 use opencv::prelude::*;
 use opencv::{calib3d, objdetect};
@@ -13,6 +15,23 @@ use scan_algo::config::BoardSpec;
 use scan_algo::geom::{Intrinsics, M3, Pose, V3, norm, rodrigues};
 use scan_algo::ippe::{self, Branch};
 use scan_algo::rolling::{Correction, solve_corrected};
+
+/// The markers whose centres lie within this many squares of a marker's
+/// check it for [`BoardTracker::is_whole`]: its ring of eight neighbours,
+/// near enough that lens distortion and a bent print stay below the
+/// tolerance.
+const NEIGHBOUR_SQUARES: f64 = 2.9;
+
+/// A whole marker's corners lie this close (a fraction of its side) to where
+/// its neighbours put them …
+const WHOLE_TOLERANCE: f64 = 0.05;
+
+/// … or this close (px), for small markers and blurred ones.
+const WHOLE_MIN_PX: f64 = 2.0;
+
+/// Whole markers enough to track the board by when its corners are hidden:
+/// the scan gate's fewest ([`scan_algo::gate::ScanGateCfg::min_markers`]).
+const MIN_TRACKED_MARKERS: usize = 3;
 
 pub fn make_board(spec: &BoardSpec) -> opencv::Result<objdetect::CharucoBoard> {
     let dict = objdetect::get_predefined_dictionary_i32(spec.dict)?;
@@ -25,16 +44,22 @@ pub struct PoseResult {
     /// Runner-up IPPE branch's error / the chosen one's: ≫1 unambiguous,
     /// ≈1 near-frontal and genuinely flippable.
     pub margin: Option<f64>,
-    /// The corners the pose was solved from: nominal board positions (mm)…
+    /// The points the pose was solved from: nominal board positions (mm)…
     pub xy: Vec<[f64; 2]>,
     /// … and their pixels, rolling-shutter corrected when the pose is.
     pub px: Vec<[f64; 2]>,
+    /// The first this many of them are ChArUco corners; the rest are the
+    /// corners of whole markers ([`BoardTracker::solve_pose`]).
+    pub charuco: usize,
+    /// The markers the points belong to.
+    pub markers: usize,
 }
 
 impl PoseResult {
-    /// The corners and pose, for measuring the board's shape.
+    /// The ChArUco corners and the pose, for measuring the board's shape:
+    /// a marker's corners are located less precisely than the chessboard's.
     pub fn surface_view(&self) -> SurfaceView {
-        SurfaceView { xy: self.xy.clone(), px: self.px.clone(), pose: self.pose }
+        SurfaceView { xy: self.xy[..self.charuco].to_vec(), px: self.px[..self.charuco].to_vec(), pose: self.pose }
     }
 }
 
@@ -43,6 +68,13 @@ pub struct BoardTracker {
     board: objdetect::CharucoBoard,
     /// The ids of the board's markers, sorted.
     board_ids: Vec<i32>,
+    /// Each marker's corners on the board (mm), by id.
+    marker_mm: HashMap<i32, [[f64; 2]; 4]>,
+    /// The two markers next to each ChArUco corner, by corner id.
+    corner_markers: Vec<[i32; 2]>,
+    /// The markers of the current frame that are whole (P11), by id, in
+    /// full-frame pixels.
+    pub whole: Vec<(i32, [Point2f; 4])>,
     /// Markers off the board in the latest full-frame detection (a tracking
     /// window may crop them away), or more seen since.
     foreign: usize,
@@ -65,7 +97,25 @@ pub struct BoardTracker {
 impl BoardTracker {
     pub fn new(spec: BoardSpec, aruco3: bool, roi_tracking: bool) -> opencv::Result<Self> {
         let board = make_board(&spec)?;
-        let mut board_ids = board.get_ids()?.to_vec();
+        let ids = board.get_ids()?.to_vec();
+        let marker_mm = ids
+            .iter()
+            .zip(board.get_obj_points()?.iter())
+            .map(|(&id, q)| {
+                let c: Vec<[f64; 2]> = q.iter().map(|p| [f64::from(p.x), f64::from(p.y)]).collect();
+                (id, [c[0], c[1], c[2], c[3]])
+            })
+            .collect();
+        let corner_markers = board
+            .get_nearest_marker_idx()?
+            .iter()
+            .map(|near| {
+                let near = near.to_vec();
+                // every inner corner of a ChArUco board touches two markers
+                [ids[near[0] as usize], ids[near[near.len() - 1] as usize]]
+            })
+            .collect();
+        let mut board_ids = ids;
         board_ids.sort_unstable();
         let mut params = objdetect::DetectorParameters::default()?;
         // sub-pixel marker corners feed the ChArUco interpolation and the pose
@@ -81,6 +131,9 @@ impl BoardTracker {
             spec,
             board,
             board_ids,
+            marker_mm,
+            corner_markers,
+            whole: Vec::new(),
             foreign: 0,
             detector,
             roi_tracking,
@@ -106,12 +159,15 @@ impl BoardTracker {
         if let (true, Some(r)) = (windowed, window) {
             let sub = Mat::roi(gray, r)?;
             self.detect_in(&sub)?;
-            if self.corners.len() >= 4 {
+            if self.corners.len() >= 4 || self.whole.len() >= MIN_TRACKED_MARKERS {
+                let shift = Point2f::new(r.x as f32, r.y as f32);
                 for i in 0..self.corners.len() {
-                    let mut p = self.corners.get(i)?;
-                    p.x += r.x as f32;
-                    p.y += r.y as f32;
-                    self.corners.set(i, p)?;
+                    self.corners.set(i, self.corners.get(i)? + shift)?;
+                }
+                for (_, quad) in &mut self.whole {
+                    for p in quad {
+                        *p += shift;
+                    }
                 }
                 self.frames_since_full += 1;
                 self.foreign = self.foreign.max(self.count_foreign());
@@ -131,19 +187,88 @@ impl BoardTracker {
         self.ids.clear();
         self.marker_corners.clear();
         self.marker_ids.clear();
-        self.detector.detect_board(img, &mut self.corners, &mut self.ids, &mut self.marker_corners, &mut self.marker_ids)
+        self.detector.detect_board(img, &mut self.corners, &mut self.ids, &mut self.marker_corners, &mut self.marker_ids)?;
+        self.keep_sure_corners()
     }
 
-    /// Next frame's search window: the corners' bounding box grown by a
-    /// border-square's worth (markers extend past the outer corners) plus
-    /// room for motion.
+    /// P11 (docs/workflow.md): a corner counts only when both markers next
+    /// to it are whole. The detector already wants both found, but a marker
+    /// with a sliver of its border hidden (by the object, or the frame's
+    /// edge) is still decoded, its quad drawn to the hiding edge. That quad
+    /// no longer agrees with its neighbours: a marker is whole when its
+    /// corners lie where the homography of the markers around it puts them.
+    fn keep_sure_corners(&mut self) -> opencv::Result<()> {
+        let found: HashMap<i32, [Point2f; 4]> = self
+            .marker_ids
+            .iter()
+            .zip(self.marker_corners.iter())
+            .filter_map(|(id, q)| Some((id, <[Point2f; 4]>::try_from(q.to_vec()).ok()?)))
+            .collect();
+        let mut whole = Vec::with_capacity(found.len());
+        for (&id, quad) in &found {
+            if self.is_whole(id, &found)? {
+                whole.push((id, *quad));
+            }
+        }
+        whole.sort_unstable_by_key(|&(id, _)| id);
+        let is_whole = |id: &i32| whole.binary_search_by_key(id, |&(m, _)| m).is_ok();
+        let sure = |c: i32| usize::try_from(c).ok().and_then(|c| self.corner_markers.get(c)).is_some_and(|m| m.iter().all(is_whole));
+        let (corners, ids): (Vec<Point2f>, Vec<i32>) = self.corners.iter().zip(self.ids.iter()).filter(|&(_, id)| sure(id)).unzip();
+        self.corners = corners.into();
+        self.ids = ids.into();
+        self.whole = whole;
+        Ok(())
+    }
+
+    /// Marker `id`'s detected quad agrees with the markers found around it
+    /// (within [`NEIGHBOUR_SQUARES`]): their homography puts its corners
+    /// within [`WHOLE_TOLERANCE`] of its side, or [`WHOLE_MIN_PX`].
+    fn is_whole(&self, id: i32, found: &HashMap<i32, [Point2f; 4]>) -> opencv::Result<bool> {
+        let (Some(own_mm), Some(own_px)) = (self.marker_mm.get(&id), found.get(&id)) else {
+            return Ok(false);
+        };
+        let centre = |q: &[[f64; 2]; 4]| [q.iter().map(|p| p[0]).sum::<f64>() / 4.0, q.iter().map(|p| p[1]).sum::<f64>() / 4.0];
+        let c = centre(own_mm);
+        let reach = NEIGHBOUR_SQUARES * f64::from(self.spec.square_mm);
+        let (mut src, mut dst): (Vector<Point2f>, Vector<Point2f>) = (Vector::new(), Vector::new());
+        for (other, px) in found {
+            let Some(mm) = self.marker_mm.get(other).filter(|_| *other != id) else { continue };
+            let o = centre(mm);
+            if (o[0] - c[0]).hypot(o[1] - c[1]) > reach {
+                continue;
+            }
+            for (m, p) in mm.iter().zip(px) {
+                src.push(Point2f::new(m[0] as f32, m[1] as f32));
+                dst.push(*p);
+            }
+        }
+        // a lone marker: nothing to check it against, so not sure. The two
+        // markers of a ChArUco corner are each other's neighbours
+        if src.len() < 4 {
+            return Ok(false);
+        }
+        let h = calib3d::find_homography(&src, &dst, &mut core::no_array(), 0, 3.0)?;
+        if h.empty() {
+            return Ok(false);
+        }
+        let own: Vector<Point2f> = own_mm.iter().map(|m| Point2f::new(m[0] as f32, m[1] as f32)).collect();
+        let mut predicted: Vector<Point2f> = Vector::new();
+        core::perspective_transform(&own, &mut predicted, &h)?;
+        let side = (0..4).map(|i| (own_px[i] - own_px[(i + 1) % 4]).norm()).sum::<f64>() / 4.0;
+        let worst = predicted.iter().zip(own_px).map(|(q, p)| (q - *p).norm()).fold(0.0, f64::max);
+        Ok(worst <= (WHOLE_TOLERANCE * side).max(WHOLE_MIN_PX))
+    }
+
+    /// Next frame's search window: the bounding box of the corners and
+    /// whole markers grown by a border-square's worth (markers extend past
+    /// the outer corners) plus room for motion.
     fn update_search(&mut self, w: i32, h: i32) -> opencv::Result<()> {
-        if self.corners.len() < 4 {
+        if self.corners.len() < 4 && self.whole.len() < MIN_TRACKED_MARKERS {
             self.search = None;
             return Ok(());
         }
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for p in self.corners.iter() {
+        for p in self.corners.iter().chain(self.whole.iter().flat_map(|(_, q)| q.iter().copied())) {
             x0 = x0.min(p.x);
             y0 = y0.min(p.y);
             x1 = x1.max(p.x);
@@ -183,7 +308,10 @@ impl BoardTracker {
     }
 
     /// Board→camera pose from the current detection, with the board's
-    /// corners lying on `surface`.
+    /// corners lying on `surface`. `with_markers` adds the four corners of
+    /// every whole marker to the ChArUco corners (`T-5-pose-points`): an
+    /// object hides most corners around it, but leaves the markers further
+    /// out. The camera calibration measures ChArUco corners only.
     ///
     /// `expected` is the rotation the camera should have now (the last pose
     /// turned on by the gyro); without it the last pose this tracker solved
@@ -195,20 +323,36 @@ impl BoardTracker {
         surface: &BoardSurface,
         expected: Option<&M3>,
         corr: Option<&Correction>,
+        with_markers: bool,
     ) -> opencv::Result<Option<PoseResult>> {
-        if self.corners.len() < 4 {
-            return Ok(None);
-        }
         self.obj.clear();
         self.img.clear();
-        self.board.match_image_points(&self.corners, &self.ids, &mut self.obj, &mut self.img)?;
-        if self.obj.len() < 4 {
+        if !self.corners.is_empty() {
+            self.board.match_image_points(&self.corners, &self.ids, &mut self.obj, &mut self.img)?;
+        }
+        let mut xy: Vec<[f64; 2]> = self.obj.iter().map(|p| [f64::from(p.x), f64::from(p.y)]).collect();
+        let mut img: Vec<[f64; 2]> = self.img.iter().map(|p| [f64::from(p.x), f64::from(p.y)]).collect();
+        let charuco = xy.len();
+        let markers = if with_markers {
+            for (id, quad) in &self.whole {
+                let Some(mm) = self.marker_mm.get(id) else { continue };
+                xy.extend_from_slice(mm);
+                img.extend(quad.iter().map(|p| [f64::from(p.x), f64::from(p.y)]));
+            }
+            self.whole.len()
+        } else {
+            let mut near: Vec<i32> =
+                self.ids.iter().filter_map(|c| self.corner_markers.get(usize::try_from(c).ok()?)).flatten().copied().collect();
+            near.sort_unstable();
+            near.dedup();
+            near.len()
+        };
+        if xy.len() < 4 {
             return Ok(None);
         }
-        let xy: Vec<[f64; 2]> = self.obj.iter().map(|p| [f64::from(p.x), f64::from(p.y)]).collect();
-        let img: Vec<[f64; 2]> = self.img.iter().map(|p| [f64::from(p.x), f64::from(p.y)]).collect();
         let expected = expected.copied().or(self.prev_r);
-        let obj_cv = &self.obj;
+        let obj_cv: Vector<Point3f> = xy.iter().map(|&[x, y]| Point3f::new(x as f32, y as f32, 0.0)).collect();
+        let obj_cv = &obj_cv;
         // the corners where they are (for the rolling-shutter depths), and on the plane (for IPPE)
         let obj: Vec<V3> = xy.iter().map(|&[x, y]| surface.point(x, y)).collect();
         let flat: Vec<V3> = xy.iter().map(|&[x, y]| [x, y, 0.0]).collect();
@@ -217,7 +361,7 @@ impl BoardTracker {
             // IPPE assumes a plane: refine against the board's real shape
             // (on a flat board this is the iterative refinement IPPE lacks)
             let (pose, reproj_rms) = refine_pose(k, surface, &xy, px, planar.pose).unwrap_or((planar.pose, planar.reproj_rms));
-            Ok(Some(PoseResult { pose, reproj_rms, margin: planar.margin, xy: xy.clone(), px: px.to_vec() }))
+            Ok(Some(PoseResult { pose, reproj_rms, margin: planar.margin, xy: xy.clone(), px: px.to_vec(), charuco, markers }))
         };
         let res = solve_corrected(corr, k, &obj, &img, solve, |r| r.pose)?;
         if let Some(r) = &res {
@@ -325,6 +469,30 @@ mod tests {
     use super::*;
     use scan_algo::geom::{mat_mul, rotation_distance, scale};
     use scan_algo::ippe::AMBIGUOUS_MARGIN;
+
+    /// The replay bench counts the markers next to recorded corners from the
+    /// board's layout alone: it must name the markers OpenCV interpolates from.
+    #[test]
+    fn the_layout_names_the_markers_next_to_each_corner() {
+        use scan_algo::recording::BoardDims;
+        let spec = BoardSpec::default();
+        let board = make_board(&spec).unwrap();
+        let obj = board.get_obj_points().unwrap();
+        let dims = BoardDims::from(spec);
+        for (corner, near) in board.get_nearest_marker_idx().unwrap().iter().enumerate() {
+            let mut squares: Vec<(u32, u32)> = near
+                .iter()
+                .map(|m| {
+                    let p = obj.get(m as usize).unwrap().get(0).unwrap();
+                    ((f64::from(p.x) / spec.square_mm as f64) as u32, (f64::from(p.y) / spec.square_mm as f64) as u32)
+                })
+                .collect();
+            squares.sort_unstable();
+            let mut expected = dims.corner_markers(corner as u32);
+            expected.sort_unstable();
+            assert_eq!(squares, expected, "corner {corner}");
+        }
+    }
 
     /// A small patch of board corners seen nearly head-on from afar, with
     /// pixel noise: the textbook case of IPPE's two-fold ambiguity.

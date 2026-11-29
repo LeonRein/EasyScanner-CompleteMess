@@ -15,8 +15,13 @@ pub struct ScanGateCfg {
     pub enabled: bool,
     /// Board pose reprojection RMS above this (px) rejects the frame.
     pub max_reproj_px: f64,
-    /// Fewer ChArUco corners than this rejects the frame.
+    /// Fewer pose points ([`FrameQuality::corners`]) than this rejects the frame.
     pub min_corners: usize,
+    /// … or points from fewer markers than this …
+    pub min_markers: usize,
+    /// … or points reaching across less of the picture than this
+    /// ([`spread`]): a pose from a small patch tilts easily.
+    pub min_spread: f64,
     /// Runner-up IPPE branch error / chosen branch error below this rejects
     /// the frame: near-frontal views where the two planar solutions tie and
     /// the tilt can flip. A pose from the iterative fallback (no margin) is
@@ -39,11 +44,14 @@ impl Default for ScanGateCfg {
             // synthetic views fit at < 0.5 px; a real phone at 1080p well
             // under 1 px — 1.5 lets through all but the clearly broken
             max_reproj_px: 1.5,
-            // at scanning distance, with the focus locked there and the
-            // object in the middle, a partial view shows about a dozen
-            // corners (docs/workflow.md 1.3); the pose checks (RMS, IPPE
-            // margin) judge whether they pin the pose down
-            min_corners: 10,
+            // at scanning distance a small object in the middle of the
+            // board leaves 8–9 ChArUco corners; with the corners of the
+            // whole markers around it there are a few dozen points
+            // (docs/workflow.md, T-5-pose-points). The pose checks (RMS,
+            // IPPE margin, spread) judge whether they pin the pose down
+            min_corners: 12,
+            min_markers: 3,
+            min_spread: 1.0 / 3.0,
             // board.rs already treats < 3 as ambiguous and disambiguates
             // against the previous pose; below 1.5 that guess is weak
             min_ippe_margin: 1.5,
@@ -60,11 +68,34 @@ impl Default for ScanGateCfg {
 #[derive(Clone, Copy, Debug)]
 pub struct FrameQuality {
     pub reproj_rms: f64,
+    /// The points the pose was solved from: the ChArUco corners, and in
+    /// LASER and SCAN also the four corners of every whole marker
+    /// (docs/workflow.md, `T-5-pose-points`).
     pub corners: usize,
+    /// The markers those points belong to.
+    pub markers: usize,
+    /// How far they reach across the picture ([`spread`]).
+    pub spread: f64,
     /// NaN when IPPE gave no alternative branch (iterative fallback).
     pub margin: f64,
     /// Camera speed (mm/s, deg/s) over the recent window, if known.
     pub speed: Option<(f64, f64)>,
+}
+
+/// How far `px` reach across a `w`×`h` picture: the larger of their
+/// extent's fractions of the width and of the height. 0 without points.
+pub fn spread(px: impl IntoIterator<Item = [f64; 2]>, w: f64, h: f64) -> f64 {
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in px {
+        for i in 0..2 {
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
+        }
+    }
+    if lo[0] > hi[0] {
+        return 0.0;
+    }
+    ((hi[0] - lo[0]) / w).max((hi[1] - lo[1]) / h)
 }
 
 /// Why a frame was not kept. The numeric codes go into the frame header.
@@ -110,6 +141,14 @@ impl ScanGateCfg {
         self.check_motion(q.speed)
     }
 
+    /// The gate for a scan without a usable gyro (docs/workflow.md 4.3):
+    /// nothing corrects the rolling shutter then, so the stripe shears
+    /// against the board in proportion to the motion. Half the speed and
+    /// turn rate keep that shear where the corrected scan has it.
+    pub fn without_gyro(&self) -> ScanGateCfg {
+        ScanGateCfg { max_speed_mm_s: 0.5 * self.max_speed_mm_s, max_turn_deg_s: 0.5 * self.max_turn_deg_s, ..*self }
+    }
+
     /// The motion limits alone: camera `speed` (mm/s, deg/s) within them.
     /// Applied whether or not the gate is enabled.
     pub fn check_motion(&self, speed: Option<(f64, f64)>) -> Result<(), Reject> {
@@ -131,9 +170,14 @@ impl ScanGateCfg {
         }
     }
 
-    /// Corners and IPPE margin.
+    /// Enough points, from enough markers, spread far enough.
+    pub fn enough_points(&self, q: &FrameQuality) -> bool {
+        q.corners >= self.min_corners && q.markers >= self.min_markers && (!on(self.min_spread) || at_most(self.min_spread, q.spread))
+    }
+
+    /// Points, markers, spread and IPPE margin.
     fn check_geometry(&self, q: &FrameQuality) -> Result<(), Reject> {
-        if self.min_corners > 0 && q.corners < self.min_corners {
+        if !self.enough_points(q) {
             return Err(Reject::FewCorners);
         }
         if on(self.min_ippe_margin) && !at_most(self.min_ippe_margin, q.margin) {
@@ -249,8 +293,37 @@ impl GateStats {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_small_object_in_the_middle_leaves_a_pose_to_scan_with() {
+        // T-5-pose-points: 9 ChArUco corners alone are too few, with the
+        // corners of the six whole markers around them they are enough
+        let g = ScanGateCfg::default();
+        let charuco = FrameQuality { corners: 9, markers: 6, spread: 0.5, ..good() };
+        assert_eq!(g.check(&charuco), Err(Reject::FewCorners));
+        assert_eq!(g.check(&FrameQuality { corners: 9 + 6 * 4, ..charuco }), Ok(()));
+    }
+
+    #[test]
+    fn spread_is_the_larger_reach() {
+        assert_eq!(spread([[100.0, 100.0], [740.0, 200.0]], 1280.0, 960.0), 0.5);
+        assert_eq!(spread([[0.0, 0.0], [10.0, 480.0]], 1280.0, 960.0), 0.5);
+        assert_eq!(spread([], 1280.0, 960.0), 0.0);
+    }
+
+    #[test]
+    fn without_a_gyro_only_slower_motion_passes() {
+        let gate = ScanGateCfg::default();
+        let q = FrameQuality { speed: Some((0.7 * gate.max_speed_mm_s, 5.0)), ..good() };
+        assert_eq!(gate.check(&q), Ok(()));
+        assert_eq!(gate.without_gyro().check(&q), Err(Reject::Moving));
+        let turning = FrameQuality { speed: Some((10.0, 0.7 * gate.max_turn_deg_s)), ..good() };
+        assert_eq!(gate.without_gyro().check(&turning), Err(Reject::Moving));
+        let slow = FrameQuality { speed: Some((0.4 * gate.max_speed_mm_s, 5.0)), ..good() };
+        assert_eq!(gate.without_gyro().check(&slow), Ok(()));
+    }
+
     fn good() -> FrameQuality {
-        FrameQuality { reproj_rms: 0.4, corners: 40, margin: 12.0, speed: Some((30.0, 5.0)) }
+        FrameQuality { reproj_rms: 0.4, corners: 40, markers: 8, spread: 0.6, margin: 12.0, speed: Some((30.0, 5.0)) }
     }
 
     #[test]
@@ -263,7 +336,10 @@ mod tests {
         let g = ScanGateCfg::default();
         assert_eq!(g.check(&FrameQuality { reproj_rms: 2.0, ..good() }), Err(Reject::PoseRms));
         assert_eq!(g.check(&FrameQuality { reproj_rms: f64::NAN, ..good() }), Err(Reject::PoseRms));
-        assert_eq!(g.check(&FrameQuality { corners: 9, ..good() }), Err(Reject::FewCorners));
+        assert_eq!(g.check(&FrameQuality { corners: 11, ..good() }), Err(Reject::FewCorners));
+        assert_eq!(g.check(&FrameQuality { markers: 2, ..good() }), Err(Reject::FewCorners));
+        assert_eq!(g.check(&FrameQuality { spread: 0.3, ..good() }), Err(Reject::FewCorners));
+        assert_eq!(g.check(&FrameQuality { spread: f64::NAN, ..good() }), Err(Reject::FewCorners));
         assert_eq!(g.check(&FrameQuality { margin: 1.1, ..good() }), Err(Reject::Ambiguous));
         assert_eq!(g.check(&FrameQuality { margin: f64::NAN, ..good() }), Err(Reject::Ambiguous), "iterative fallback");
         assert_eq!(g.check(&FrameQuality { speed: Some((300.0, 5.0)), ..good() }), Err(Reject::Moving));
@@ -298,10 +374,12 @@ mod tests {
 
     #[test]
     fn checks_switch_off_one_by_one() {
-        let bad = FrameQuality { reproj_rms: 9.0, corners: 4, margin: 1.0, speed: None };
+        let bad = FrameQuality { reproj_rms: 9.0, corners: 4, markers: 1, spread: 0.05, margin: 1.0, speed: None };
         let all_off = ScanGateCfg {
             max_reproj_px: 0.0,
             min_corners: 0,
+            min_markers: 0,
+            min_spread: 0.0,
             min_ippe_margin: 0.0,
             max_speed_mm_s: 0.0,
             max_turn_deg_s: 0.0,
@@ -333,7 +411,7 @@ mod tests {
     #[test]
     fn a_partial_view_is_enough_to_read_the_motion_from() {
         let g = ViewGateCfg::default();
-        let q = |corners, reproj_rms, margin| FrameQuality { reproj_rms, corners, margin, speed: Some((300.0, 40.0)) };
+        let q = |corners, reproj_rms, margin| FrameQuality { reproj_rms, corners, margin, speed: Some((300.0, 40.0)), ..good() };
         // a dozen corners at scanning distance, the phone turning: fine for the gyro
         assert_eq!(g.check_gyro_pose(&q(12, 0.8, 4.0), 1.5), Ok(()));
         assert_eq!(g.check_gyro_pose(&q(5, 0.8, 4.0), 1.5), Err(Reject::FewCorners));

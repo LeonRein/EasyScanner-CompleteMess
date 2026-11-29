@@ -202,6 +202,23 @@ impl BoardDims {
         self.squares_y as f64 * self.square_mm
     }
 
+    /// The two marker squares (column, row) next to ChArUco corner `id`: of
+    /// the four squares around a corner, the white ones, which hold the
+    /// markers (OpenCV's layout: square (0, 0) is black).
+    pub fn corner_markers(&self, id: u32) -> [(u32, u32); 2] {
+        let nx = self.squares_x - 1;
+        let (i, j) = (id % nx, id / nx);
+        if (i + j) % 2 == 0 { [(i + 1, j), (i, j + 1)] } else { [(i, j), (i + 1, j + 1)] }
+    }
+
+    /// The markers the ChArUco corners `ids` lie next to.
+    pub fn markers_of(&self, ids: impl IntoIterator<Item = u32>) -> usize {
+        let mut squares: Vec<(u32, u32)> = ids.into_iter().flat_map(|id| self.corner_markers(id)).collect();
+        squares.sort_unstable();
+        squares.dedup();
+        squares.len()
+    }
+
     /// The inner ChArUco corners with OpenCV's ids (row-major, x fastest).
     pub fn corners(&self) -> impl Iterator<Item = (u32, V3)> + '_ {
         let nx = self.squares_x - 1;

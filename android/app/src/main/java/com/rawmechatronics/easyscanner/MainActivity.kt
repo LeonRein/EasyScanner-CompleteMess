@@ -375,22 +375,22 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             }
         }
         if (r.events() and Ev.CALIBRATION_ADOPTED != 0) {
-            // as for a solve: the shape so far was seen through the old calibration
+            // a solve or an adopted file: the shape so far was seen through the old calibration
             main.post { session.newCalibration() }
         }
-        val saved = r.events() and (Ev.INTRINSICS_SAVED or Ev.PLANE_SAVED)
+        // a solve counts for this session whether or not its file could be
+        // written (workflow 4.3, Exit 1): the file is only a later start value
+        val solved = r.events() and Ev.CALIBRATION_SOLVED != 0
+        val saved = (r.events() and Ev.PLANE_SAVED) or (if (solved) Ev.INTRINSICS_SAVED else 0)
         if (saved != 0) {
-            val rms = r[if (saved and Ev.INTRINSICS_SAVED != 0) H.CALIB_RMS else H.PLANE_RMS]
+            val rms = r[if (solved) H.CALIB_RMS else H.PLANE_RMS]
+            val kept = r.events() and Ev.INTRINSICS_SAVED != 0
             main.post {
-                // the shape so far was seen through the old calibration: the core measures it again
-                if (saved and Ev.INTRINSICS_SAVED != 0) session.newCalibration()
                 // a calibration step is complete: say so, as the guided flow moves on to the next step
-                showNote(savedNote(saved, rms))
+                showNote(if (solved && !kept) getString(R.string.note_camera_not_kept) else savedNote(saved, rms))
                 // only the step that ran it moves on: a solve that lands while
                 // the user looks at another step leaves them there
-                if (wizard.step == Step.CALIBRATE && saved and Ev.INTRINSICS_SAVED != 0 ||
-                    wizard.step == Step.LASER && saved and Ev.PLANE_SAVED != 0
-                ) {
+                if (wizard.step == Step.CALIBRATE && solved || wizard.step == Step.LASER && saved and Ev.PLANE_SAVED != 0) {
                     wizard.completed(currentReadiness())
                 }
             }
@@ -406,12 +406,17 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     /**
-     * One size per calibration set (a new size starts it over), and per
-     * photo session (its stills share one K).
+     * One size per calibration set and per set of board-shape views (a new
+     * size starts them over), and per photo session (its stills share one K).
+     * A scan keeps the governor free: it needs the frame rate, and the
+     * shape is measured again from the views that follow a switch.
      */
     private fun holdsFrameSize(r: FrameResult): Boolean {
         val photos = r[H.PHOTO_STATE].toInt()
-        return CalibrationStatus.of(r).holdsViews || (photos != Photo.OFF && photos != Photo.NO_PHOTOS)
+        // the board-shape views are pixels at one size too: a switch drops them
+        val shapeViews = !r.flag(H.SCAN_ON) &&
+            r[H.SURFACE_STATE].toInt() == FrameResult.Surface.MEASURING && r[H.SURFACE_VIEWS] > 0f
+        return CalibrationStatus.of(r).holdsViews || shapeViews || (photos != Photo.OFF && photos != Photo.NO_PHOTOS)
     }
 
     /**
@@ -642,6 +647,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun renderPanel() {
         if (expert) {
             stepBack.isEnabled = false
+            syncCoreStep(processor.results.latest(), null)
             panel.render(expertPanel())
         } else {
             renderWizard()
@@ -724,7 +730,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             focusLockable = info?.manualFocus,
             lockedFocus = st?.focusDiopters?.takeIf { st.manualFocus },
             calibrated = r.flag(H.K_OK),
-            shapeMeasured = surface == FrameResult.Surface.VERIFIED || surface == FrameResult.Surface.REPLACED,
+            // an approximate shape does not block (workflow 4.3, Exit 2)
+            shapeMeasured = surface == FrameResult.Surface.VERIFIED || surface == FrameResult.Surface.REPLACED ||
+                surface == FrameResult.Surface.APPROXIMATE,
             gyroSettled = motion.settled,
             planeUsable = r.flag(H.PLANE_OK),
         )
@@ -794,12 +802,24 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             .show()
     }
 
+    /**
+     * Tell the core which step is on screen: what runs and what is drawn
+     * follows it (docs/workflow.md, step × component matrix). Sent again
+     * whenever a frame shows the core on another step.
+     */
+    private fun syncCoreStep(r: FrameResult?, step: Step?) {
+        val code = step?.let { it.ordinal + 1 } ?: 0
+        if (r != null && r[H.STEP].toInt() == code) return
+        processor.command(Cmd.STEP, step?.name?.lowercase() ?: "expert")
+    }
+
     /** The guided panel for the step the wizard is on. */
     private fun renderWizard() {
         if (expert) return
         val r = processor.results.latest()
         val rd = readinessFrom(r)
         val step = wizard.update(rd)
+        syncCoreStep(r, step)
         stepBack.isEnabled = step != Step.BOARD && step != Step.DONE
         if (modeFor(step) != mode) {
             // setMode renders the panel itself, from a newer frame than r
@@ -836,8 +856,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         endedReason = endedReason,
         // engine.rs: a calibration the core ended by itself (the setup changed under it)
         calibStopped = messages.optString("calib", "").takeIf { it.startsWith("camera calibration stopped") },
-        // engine.rs surface_settled: a fit that disagreed, measured again
-        shapeRechecking = messages.optString("surface", "").let { it.contains("views disagree") || it.contains("— checking") },
         result = SavedResult(copyNote, copyDetail, copied?.scanUri),
     )
 
@@ -868,11 +886,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
 
         override fun calibration(cmd: Cmd) = processor.command(cmd) { renderWizard() }
-
-        override fun measureShapeAgain() {
-            session.forgetShape()
-            processor.command(Cmd.FORGET_SURFACE) { renderWizard() }
-        }
 
         override fun togglePlane() {
             if (planeActive) {

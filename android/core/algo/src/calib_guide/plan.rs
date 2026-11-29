@@ -99,7 +99,7 @@ pub fn patch_half_squares(spec: &BoardSpec) -> i32 {
 /// board, kept far enough from the edge that the whole patch lies on it
 /// and the picture around it is filled with the board
 /// ([`PlanCfg::edge_margin_mm`]); on a small board, its middle.
-fn aim(spec: &BoardSpec, cfg: &PlanCfg, fx: f64, fy: f64) -> [f64; 2] {
+pub(crate) fn aim(spec: &BoardSpec, cfg: &PlanCfg, fx: f64, fy: f64) -> [f64; 2] {
     let s = spec.square_mm as f64;
     let k = patch_half_squares(spec).max((cfg.edge_margin_mm / s).ceil() as i32);
     let snap = |frac: f64, squares: i32| -> f64 {

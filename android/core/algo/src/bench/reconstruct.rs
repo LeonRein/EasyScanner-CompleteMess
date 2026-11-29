@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board_surface::{BoardSurface, refine_pose};
 use crate::fusion::{FusionCfg, PoseFusion};
-use crate::gate::{FrameQuality, ScanGateCfg};
+use crate::gate::{self, FrameQuality, ScanGateCfg};
 use crate::geom::{Intrinsics, Pose, V3};
 use crate::imu::GyroFit;
 use crate::recording::{BoardDims, FrameRec, Recording, ScanOutcome};
@@ -71,6 +71,10 @@ pub struct FramePose {
     pub pose: Pose,
     pub reproj_rms: f64,
     pub corners: usize,
+    /// The markers next to those corners, and their reach across the
+    /// picture ([`crate::gate::spread`]).
+    pub markers: usize,
+    pub spread: f64,
     /// IPPE's ambiguity margin; infinite for this build's PnP (one solution),
     /// NaN for a recorded pose without one.
     pub margin: f64,
@@ -102,10 +106,15 @@ pub fn frame_pose(
     from: PoseFrom,
     corr: Option<&Correction>,
 ) -> Option<FramePose> {
+    // a recording holds the ChArUco corners only, each with both its markers found
+    let markers = board.markers_of(f.corners.iter().map(|c| c.id));
+    let spread = gate::spread(f.corners.iter().map(|c| [c.u, c.v]), f64::from(f.width), f64::from(f.height));
     let recorded = f.pose.map(|p| FramePose {
         pose: p.pose(),
         reproj_rms: p.reproj_rms,
         corners: f.corners.len(),
+        markers,
+        spread,
         margin: p.margin.unwrap_or(f64::NAN),
     });
     let solve = || {
@@ -116,7 +125,7 @@ pub fn frame_pose(
         let (flat, px): (Vec<V3>, Vec<[f64; 2]>) =
             f.corners.iter().filter_map(|c| ids.get(c.id as usize).map(|&(_, p)| (p, [c.u, c.v]))).unzip();
         let (pose, rms) = solve_on(surface, k, &flat, &px, corr)?;
-        Some(FramePose { pose, reproj_rms: rms, corners: flat.len(), margin: f64::INFINITY })
+        Some(FramePose { pose, reproj_rms: rms, corners: flat.len(), markers, spread, margin: f64::INFINITY })
     };
     match from {
         PoseFrom::Recorded => recorded,
@@ -188,7 +197,14 @@ pub fn reconstruct(rec: &Recording, cfg: &ReplayCfg) -> Reconstruction {
         let fp = frame_pose(f, &h.board, surface, &k, cfg.pose_from, corr.as_ref());
         // the fusion learns only from poses the gate's pose checks trust, as on the device
         let trusted = fp.filter(|p| {
-            let q = FrameQuality { reproj_rms: p.reproj_rms, corners: p.corners, margin: p.margin, speed: None };
+            let q = FrameQuality {
+                reproj_rms: p.reproj_rms,
+                corners: p.corners,
+                markers: p.markers,
+                spread: p.spread,
+                margin: p.margin,
+                speed: None,
+            };
             cfg.gate.check_pose(&q).is_ok()
         });
         fusion.observe(&clock, trusted.as_ref().map(|p| &p.pose));

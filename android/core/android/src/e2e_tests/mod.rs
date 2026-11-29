@@ -27,7 +27,7 @@ mod hand;
 
 use crate::board::make_board;
 use crate::engine::{Engine, cmd};
-use crate::frame_out::{ev, h, photo_state, scan_stop};
+use crate::frame_out::{ev, h, laser_state, photo_state, scan_stop};
 use scan_algo::surface_monitor::SurfaceState;
 
 const W: usize = 1280;
@@ -183,6 +183,7 @@ fn bent_board() -> BoardSurface {
 }
 
 /// Camera-ISP-like YUV 4:2:0 (JFIF matrix, 2x2-averaged chroma).
+#[derive(Clone)]
 struct Yuv {
     w: usize,
     h: usize,
@@ -356,6 +357,46 @@ fn laser_plane_calibration_recovers_the_plane_and_scan_classifies() {
     assert_eq!(out[h::IN_VOLUME], 0.0, "board points classified as object");
 }
 
+/// The camera calibration runs with the laser off: nothing on the board
+/// is a stripe then, so the detector does not look for one and nothing of
+/// it is drawn. Even a real stripe in view is left alone, and found again
+/// once the calibration is paused.
+#[test]
+fn the_camera_calibration_looks_for_no_laser_stripe() {
+    let k = truth_k();
+    let (mut e, _) = engine("calib_no_laser", k);
+    let r = Renderer::new();
+    let yuv = r.render(&k, &viewpoints(1)[0], Some(truth_plane()));
+    let out = step(&mut e, &yuv);
+    assert!(out[h::LASER_POINTS] > 20.0, "the stripe is in view: {} points", out[h::LASER_POINTS]);
+    e.command(cmd::CALIB_START, "");
+    for _ in 0..3 {
+        let out = step(&mut e, &yuv);
+        assert_eq!(out[h::LASER_POINTS], 0.0, "laser points found while calibrating the camera");
+    }
+    e.command(cmd::CALIB_STOP, "");
+    let out = step(&mut e, &yuv);
+    assert!(out[h::LASER_POINTS] > 20.0, "the stripe is looked for again: {} points", out[h::LASER_POINTS]);
+}
+
+#[test]
+fn the_laser_status_says_off_where_no_stripe_is_looked_for() {
+    // deviation 23 (P5): a step without the laser detector reports OFF,
+    // never "searching"
+    let k = truth_k();
+    let (mut e, _) = engine("laser_off", k);
+    let yuv = Renderer::new().render(&k, &viewpoints(1)[0], Some(truth_plane()));
+    for step_name in ["board", "focus", "calibrate", "saved"] {
+        e.command(cmd::STEP, step_name);
+        let out = step(&mut e, &yuv);
+        assert_eq!(out[h::LASER_STATE], laser_state::OFF as f32, "{step_name}");
+        assert_eq!(out[h::LASER_POINTS], 0.0, "{step_name}");
+    }
+    e.command(cmd::STEP, "laser");
+    let out = step(&mut e, &yuv);
+    assert_eq!(out[h::LASER_STATE], laser_state::FOUND as f32);
+}
+
 #[test]
 fn tracking_survives_a_resolution_switch() {
     // board tracked on the right of a 1280x960 frame, then the governor drops
@@ -374,6 +415,112 @@ fn tracking_survives_a_resolution_switch() {
         assert_eq!(out[h::FRAME_W], 640.0);
         assert_eq!(out[h::DETECTED], 1.0, "frame {i} after the switch");
     }
+}
+
+#[test]
+fn a_corner_counts_only_where_both_its_markers_are_whole() {
+    // P11: an object lying over the board hides part of one marker; the
+    // corners next to that marker are dropped, the rest of the board stays
+    use crate::board::BoardTracker;
+    let k = truth_k();
+    let p = pose(450.0, 0.15, -0.1, 0.05, [0.0, 0.0]);
+    let clean = Renderer::new().render(&k, &p, None);
+    let board = make_board(&spec()).unwrap();
+    let ids = board.get_ids().unwrap().to_vec();
+    let markers = board.get_obj_points().unwrap();
+    let nearest = board.get_nearest_marker_idx().unwrap();
+    // the marker nearest the board's middle
+    let mid = [spec().width_mm() / 2.0, spec().height_mm() / 2.0];
+    let centre = |m: usize| {
+        let q = markers.get(m).unwrap();
+        let (x, y) = q.iter().fold((0.0, 0.0), |(x, y), c| (x + f64::from(c.x) / 4.0, y + f64::from(c.y) / 4.0));
+        [x, y]
+    };
+    let hidden = (0..markers.len())
+        .min_by(|&a, &b| {
+            let d = |m| (centre(m)[0] - mid[0]).hypot(centre(m)[1] - mid[1]);
+            d(a).total_cmp(&d(b))
+        })
+        .unwrap();
+    let px: Vec<[f64; 2]> =
+        markers.get(hidden).unwrap().iter().map(|c| k.project(p.to_cam([c.x.into(), c.y.into(), 0.0])).unwrap()).collect();
+    let (x0, x1) = px.iter().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q[0]), b.max(q[0])));
+    let (y0, y1) = px.iter().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q[1]), b.max(q[1])));
+    // an object's edge runs through it, from a sliver of its border to most of it
+    for covered in [0.1, 0.25, 0.5, 0.8] {
+        let mut yuv = clean.clone();
+        let edge = x1 - covered * (x1 - x0);
+        for y in (y0 - 40.0) as usize..(y1 + 40.0) as usize {
+            for x in edge as usize..(x1 + 40.0) as usize {
+                yuv.y[y * yuv.w + x] = 150;
+            }
+        }
+        let gray = Mat::new_rows_cols_with_data(yuv.h as i32, yuv.w as i32, &yuv.y).unwrap().try_clone().unwrap();
+        let mut tracker = BoardTracker::new(spec(), false, false).unwrap();
+        let n = tracker.detect(&gray).unwrap();
+        let next_to_hidden: Vec<i32> =
+            tracker.ids.iter().filter(|&c| nearest.get(c as usize).unwrap().iter().any(|m| m as usize == hidden)).collect();
+        eprintln!("marker {} hidden by {covered}: {n} corners, next to it {next_to_hidden:?}", ids[hidden]);
+        assert!(next_to_hidden.is_empty(), "{covered} of a marker hidden, its corners are used: {next_to_hidden:?}");
+        assert!(n >= 30, "the rest of the board is still found: {n} corners");
+    }
+    // the whole board loses no corner to the check
+    let gray = Mat::new_rows_cols_with_data(clean.h as i32, clean.w as i32, &clean.y).unwrap().try_clone().unwrap();
+    let mut tracker = BoardTracker::new(spec(), false, false).unwrap();
+    let all = (spec().squares_x - 1) * (spec().squares_y - 1);
+    assert_eq!(tracker.detect(&gray).unwrap(), all as usize);
+}
+
+#[test]
+fn an_object_in_the_middle_leaves_a_pose_to_scan_with() {
+    // T-5-pose-points: the object hides the corners around it; the scan
+    // poses from the corners of the whole markers further out as well
+    let k = truth_k();
+    let (mut e, _) = engine("pose_points", k);
+    let p = pose(450.0, 0.12, -0.08, 0.05, [0.0, 0.0]);
+    let mut yuv = Renderer::new().render(&k, &p, None);
+    let mid = k.project(p.to_cam([spec().width_mm() / 2.0, spec().height_mm() / 2.0, 0.0])).unwrap();
+    // an object 190 mm across, flat grey, over the board's middle
+    let r_px = 95.0 * k.fx / 450.0;
+    for y in 0..yuv.h {
+        for x in 0..yuv.w {
+            if (x as f64 - mid[0]).hypot(y as f64 - mid[1]) < r_px {
+                yuv.y[y * yuv.w + x] = 150;
+            }
+        }
+    }
+    let gate_in = |e: &mut Engine, step_name: &str| {
+        e.command(cmd::STEP, step_name);
+        // a few still frames: the camera's speed is known
+        let out = (0..6).map(|_| step(e, &yuv)).last().unwrap();
+        (out[h::N_CORNERS], out[h::SCAN_GATE])
+    };
+    let (charuco, verdict) = gate_in(&mut e, "board");
+    eprintln!("ChArUco corners {charuco}, gate {verdict} without the markers");
+    assert!(charuco < 12.0, "the object must hide most corners: {charuco}");
+    assert_eq!(verdict, Reject::FewCorners as i32 as f32, "ChArUco corners alone are too few");
+    let (_, verdict) = gate_in(&mut e, "scan");
+    assert_eq!(verdict, 0.0, "with the markers' corners the frame is kept");
+}
+
+#[test]
+fn a_calibration_is_never_scaled_to_another_picture_size() {
+    // T-3-size-changed, docs/workflow.md 4.3: K holds only at the size it
+    // was measured at
+    let k = truth_k();
+    let (mut e, dir) = engine("size_changed", k);
+    calibrated(&mut e, &dir, k);
+    let r = Renderer::new();
+    let p = pose(520.0, 0.2, 0.25, 0.1, [0.0, 0.0]);
+    assert_eq!(step(&mut e, &r.render(&k, &p, None))[h::K_OK], 1.0, "{}", e.messages());
+    let small = k.for_frame(640, 480);
+    let out = step(&mut e, &r.render(&small, &p, None));
+    assert_eq!(out[h::K_OK], 0.0, "a calibration scaled to 640×480 is not one: {}", e.messages());
+    assert!(e.messages().contains("picture size"), "and the user is told why: {}", e.messages());
+    // nor can the saved one be adopted at this size
+    let msg = e.command(cmd::ADOPT_SAVED, "");
+    assert!(msg.contains("not at 640×480"), "{msg}");
+    assert_eq!(step(&mut e, &r.render(&small, &p, None))[h::K_OK], 0.0);
 }
 
 #[test]
@@ -635,6 +782,49 @@ fn another_focus_ends_the_session_calibration_and_the_plane() {
     configure_focus(&mut e, k, 3.0);
     let out = step(&mut e, &yuv);
     assert_eq!((out[h::K_OK], out[h::PLANE_OK]), (0.0, 0.0), "{}", e.messages());
+}
+
+#[test]
+fn leaving_a_step_stops_what_it_collects() {
+    // T-nav-leave-stops: another step pauses the calibration, the laser
+    // lines and the scan; they keep what they have and do not resume by
+    // themselves on return
+    let k = truth_k();
+    let (n_true, d_true) = truth_plane();
+    let (mut e, dir) = engine("leave_stops", k);
+    config::save_plane(&dir, "test", &config::SavedPlane { n: n_true, d: d_true, k: Some(k) }, 0.3, 1000).unwrap();
+    calibrated(&mut e, &dir, k);
+    let still = Renderer::new().render(&k, &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), Some((n_true, d_true)));
+
+    e.command(cmd::STEP, "laser");
+    e.command(cmd::PLANE_START, "");
+    assert_eq!(step(&mut e, &still)[h::PLANE_ACTIVE], 1.0);
+    e.command(cmd::STEP, "scan");
+    assert_eq!(step(&mut e, &still)[h::PLANE_ACTIVE], 0.0, "the laser lines stop in another step");
+    e.command(cmd::STEP, "laser");
+    assert_eq!(step(&mut e, &still)[h::PLANE_ACTIVE], 0.0, "and do not resume on return");
+
+    e.command(cmd::STEP, "scan");
+    assert!(e.command(cmd::SCAN_START, "").starts_with("scanning"), "{}", e.messages());
+    let mut out = Vec::new();
+    for _ in 0..10 {
+        out = step(&mut e, &still);
+    }
+    assert_eq!(out[h::SCAN_ON], 1.0);
+    let points = out[h::CLOUD_POINTS];
+    e.command(cmd::STEP, "laser");
+    let out = step(&mut e, &still);
+    assert_eq!(out[h::SCAN_ON], 0.0, "the scan pauses in another step");
+    assert_eq!(out[h::CLOUD_POINTS], points, "and keeps its points");
+    e.command(cmd::STEP, "scan");
+    assert_eq!(step(&mut e, &still)[h::SCAN_ON], 0.0, "nothing resumes by itself");
+
+    e.command(cmd::STEP, "calibrate");
+    e.command(cmd::CALIB_START, "");
+    assert_eq!(step(&mut e, &still)[h::CALIB_STATE], 1.0, "collecting");
+    e.command(cmd::STEP, "laser");
+    e.command(cmd::STEP, "calibrate");
+    assert_ne!(step(&mut e, &still)[h::CALIB_STATE], 1.0, "paused, not collecting");
 }
 
 #[test]
