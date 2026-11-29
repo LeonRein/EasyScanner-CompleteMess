@@ -259,11 +259,21 @@ mod tests {
                 let corners: Vec<[f32; 2]> = f.corners.iter().map(|c| [c.u as f32, c.v as f32]).collect();
                 let near = crate::stripe::near_corners(&s.footprint_px, &corners);
                 let pts: Vec<V3> = s.footprint_cam_pts.iter().zip(&near).filter(|&(_, &b)| b).map(|(&p, _)| p).collect();
+                judged += usize::from(pts.len() >= MIN_POINTS);
                 c.observe(&pts, saved);
-                judged += 1;
             }
         }
         (c.verdict(), judged)
+    }
+
+    #[test]
+    fn a_large_object_seen_from_afar_leaves_enough_board_to_judge() {
+        // from 500 mm the object hides all but a few rows of corners
+        let (v, judged) = replay_at(big_box(), 0.0, 500.0);
+        assert!(judged > 30, "{judged} frames");
+        assert!(matches!(v, PlaneVerdict::Holds { offset_mm } if offset_mm < 0.5), "{v:?}");
+        let (v, _) = replay_at(big_box(), 4.0, 500.0);
+        assert!(matches!(v, PlaneVerdict::Off { offset_mm } if offset_mm > 2.0), "{v:?}");
     }
 
     fn big_box() -> Vec<crate::bench::scene::Shape> {

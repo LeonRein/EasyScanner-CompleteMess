@@ -105,15 +105,16 @@ pub fn on_board(
 
 /// How close to a detected board corner (in its image square sizes) a
 /// stripe pixel must be for [`near_corners`] to take it as on the board.
-pub const CORNER_REACH: f32 = 0.4;
+pub const CORNER_REACH: f32 = 0.5;
 
 /// Which of the stripe `pixels` lie on the board itself, as far as the
 /// image shows: within [`CORNER_REACH`] of a detected ChArUco corner. An
 /// object on the board hides the corners under it, so its pixels are not
 /// taken for the board however flat and low it is; the board's own pixels
 /// near the corners it shows are. The square size is the median distance
-/// from a corner to its nearest neighbour. All false with fewer than two
-/// corners.
+/// from a corner to its nearest neighbour (a lower quantile would follow the
+/// far, foreshortened squares and shrink the reach). All false with fewer
+/// than two corners.
 pub fn near_corners(pixels: &[[f32; 2]], corners: &[[f32; 2]]) -> Vec<bool> {
     let d2 = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2);
     let mut nearest: Vec<f32> = corners

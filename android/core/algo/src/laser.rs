@@ -477,7 +477,7 @@ impl LaserDetector {
                     if best == 0 {
                         continue;
                     }
-                    let line = ScanLine { lo: sx0, hi: sx1, win, min_mass, chroma_per_luma: color.chroma_per_luma() };
+                    let line = ScanLine { lo: sx0, hi: sx1, win, min_mass };
                     let resp = |x: usize| row_out[x];
                     let luma = |x: usize| y_row[x];
                     if let Some((pk, ridge)) = line.stripe_peak(&resp, &luma, best_x, p.thresh)
@@ -533,7 +533,7 @@ impl LaserDetector {
                 self.col_resp[yy] = self.resp[yy * w + x];
                 self.col_luma[yy] = f.y[yy * f.layout.y_stride + x];
             }
-            let line = ScanLine { lo: y0, hi: y1, win, min_mass, chroma_per_luma: color.chroma_per_luma() };
+            let line = ScanLine { lo: y0, hi: y1, win, min_mass };
             let (col_resp, col_luma) = (&self.col_resp, &self.col_luma);
             let resp = |yy: usize| col_resp[yy];
             let luma = |yy: usize| col_luma[yy];
@@ -589,25 +589,6 @@ struct ScanLine {
     win: usize,
     /// Least summed response (above the floor) a centre is accepted with.
     min_mass: f32,
-    /// Least chroma the stripe adds per unit of luma it adds, in eighths
-    /// ([`LaserColor::chroma_per_luma`]).
-    chroma_per_luma: i32,
-}
-
-impl LaserColor {
-    /// Least `Δchroma / Δluma` (in eighths) of the light a stripe adds to a
-    /// surface. Laser light is nearly one primary: red adds ~2.3 times as
-    /// much chroma as luma on a grey or dark surface (~1.2 on a bright one,
-    /// where red clips), green ~1.4. A reddish or greenish object seen
-    /// against a dark surface adds its own colour, far less saturated
-    /// (~0.7): the tip of a red object between black squares, or a stripe of
-    /// its shading, is a ridge of the response, but not of laser light.
-    fn chroma_per_luma(self) -> i32 {
-        match self {
-            LaserColor::Red | LaserColor::Auto => 8,
-            LaserColor::Green => 7,
-        }
-    }
 }
 
 impl ScanLine {
@@ -760,9 +741,10 @@ impl ScanLine {
     /// pink object between grey surfaces, whose chroma alone is a ridge of
     /// the same shape, is darker than them (its green and blue are
     /// missing). A shaded red object's own brightness hump is both, but
-    /// much wider than the line. And the light added must be laser light,
-    /// saturated ([`LaserColor::chroma_per_luma`]): a red object's narrow
-    /// tip between dark squares adds light too, but of its own pale colour.
+    /// much wider than the line. Not told apart: a red object's narrow,
+    /// lit tip between dark squares is a ridge of the same shape. Its colour
+    /// is paler than laser light, but a test on that loses real stripes on
+    /// bright, chroma-smoothed or low-contrast surfaces, which is worse.
     fn is_stripe(&self, resp: &impl Fn(usize) -> u8, luma: &impl Fn(usize) -> u8, i: usize, thresh: u8) -> bool {
         if !self.is_ridge(resp, i, thresh) {
             return false;
@@ -771,13 +753,8 @@ impl ScanLine {
         if b - a > Self::MAX_WIDTH * self.win {
             return false;
         }
-        // light added over the surface on either side, and of the laser's
-        // colour: against the side the stripe lies on, if it ends at an edge
-        [a.saturating_sub(1).max(self.lo), b.min(self.hi - 1)].into_iter().any(|side| {
-            let lift = i32::from(luma(i)) - i32::from(luma(side));
-            let chroma = i32::from(resp(i)) - i32::from(resp(side));
-            lift >= i32::from(Self::LIT_MARGIN) && 8 * chroma >= self.chroma_per_luma * lift
-        })
+        let beside = luma(a.saturating_sub(1).max(self.lo)).min(luma(b.min(self.hi - 1)));
+        luma(i) >= beside.saturating_add(Self::LIT_MARGIN)
     }
 
     /// The contiguous run `a..b` around `peak` where the response stays
@@ -1110,30 +1087,6 @@ mod tests {
             let worst = wide_stripe_worst_on(surface, gain, sigma);
             assert!(worst < 2.5, "surface {surface}, σ {sigma}: {worst:.2} px");
         }
-    }
-
-    #[test]
-    fn a_red_objects_tip_between_dark_squares_is_not_the_line() {
-        // a terracotta object's narrow edge on a black square, brighter in
-        // the response than the stripe crossing a grey square elsewhere in
-        // the same columns: a ridge of its own pale colour, not laser light
-        let line = |u: usize| 110.0 + 0.02 * u as f64;
-        let out = detect_in(|u, v| {
-            let d = (-0.5 * ((v as f64 - line(u)) / 1.5).powi(2)).exp();
-            let g = 45.0 * d;
-            let tip = (40..44).contains(&v) && (100..420).contains(&u);
-            let base = if tip {
-                [150.0, 82.0, 75.0]
-            } else if v < 80 {
-                [18.0, 18.0, 18.0]
-            } else {
-                GREY
-            };
-            [base[0] + g, base[1] + 0.12 * g, base[2] + 0.12 * g]
-        });
-        let off = out.iter().filter(|q| (q[1] as f64 - line(q[0] as usize)).abs() > 1.0).count();
-        assert_eq!(off, 0, "{off} of {} points on the object's tip", out.len());
-        assert!(out.len() >= 200, "{}", out.len());
     }
 
     #[test]
