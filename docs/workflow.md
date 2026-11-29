@@ -344,7 +344,8 @@ Each step lists, in order:
     state. They use the same tolerance and the same hysteresis
     (*Steadiness* below); neither may turn green without the other.
   - Notice, at most one, in this order of precedence (highest first): the
-    solve failed because …; board not found; focus is settling; blurred
+    solve failed because …; board not found; too few corners in view; focus
+    is settling; blurred
     (left the focus distance); hold the phone still; more poses follow
     because …. A higher notice replaces a lower one at once; otherwise every
     notice stays its 2.5 s minimum (P9), so two causes never make the slot
@@ -392,6 +393,12 @@ Each step lists, in order:
     says *Hold the phone still*. The pose stays.
   - `T-3-board-lost`: a frame without the board changes nothing. After 0.15 s
     the notice reads *Board not found*. After 0.5 s the hold starts over.
+  - `T-3-few-corners`: a fitting pose with fewer corners in view than a
+    view needs (8) is not blur. The core reports it apart
+    (`calib_fit::CORNERS`, record verdict `holding_few_corners`), and the
+    notice reads *Too few corners in view: show more of the board*, never
+    *blurred*. On a board whose squares are too big for the distance this is
+    what the user sees most; `T-3-too-few-corners` then names the cause.
   - `T-3-blurred`: the board is blurred at an otherwise fitting pose. The view
     is not taken, and the notice says the phone left the focus distance.
   - `T-3-skip`: *Skip this pose* moves on. Skipped poses come back once
