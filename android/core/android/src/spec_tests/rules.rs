@@ -59,7 +59,6 @@ const AWAITING: &[(&str, &str)] = &[
     ("T-expert-isolated", JOURNEY),
     ("T-4-dark", EXPOSURE),
     ("T-5-dark", EXPOSURE),
-    ("T-3-few-corners", CORE_TODO),
     ("T-4-shape-refined", CORE_TODO),
     ("T-5-placed-timeout", CORE_TODO),
 ];
