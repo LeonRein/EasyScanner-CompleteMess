@@ -508,7 +508,11 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val discarded = stopReason == ScanStop.SETUP_DISCARDED && stopReasonShown != ScanStop.SETUP_DISCARDED
         if (discarded) endedReason = stopReasonText(stopReason)
         stopReasonShown = stopReason
-        if (!closedByCore && (scanOn && !newScan || discarded)) stopReasonText(stopReason)?.let { showNote(it) }
+        if (!closedByCore && (scanOn && !newScan || discarded)) {
+            // a setup change that leaves the session open could not write it (engine.rs end_scan)
+            val unsaved = photoDir != null && (stopReason == ScanStop.SETUP_CHANGED || stopReason == ScanStop.BOARD_MOVED)
+            (if (unsaved) getString(R.string.scan_stopped_not_saved) else stopReasonText(stopReason))?.let { showNote(it) }
+        }
         if (newCalib != calibActive || newPlane != planeActive || newScan != scanOn) {
             calibActive = newCalib
             planeActive = newPlane
@@ -733,14 +737,18 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      * just ended (a calibration at the old focus), so until the first new
      * frame the last readiness stands.
      */
-    private fun currentReadiness(): Readiness {
-        freshFrame()?.let { readiness = readinessOf(it) }
+    private fun currentReadiness(): Readiness = readinessFrom(processor.results.latest())
+
+    /**
+     * The readiness after frame [r], when it was processed with the current
+     * settings. A caller that goes on reading [r] passes it here rather than
+     * taking the latest frame again: that hands [r]'s buffer back to the
+     * frame thread.
+     */
+    private fun readinessFrom(r: FrameResult?): Readiness {
+        r?.takeIf { it.generation == processor.generation }?.let { readiness = readinessOf(it) }
         return readiness
     }
-
-    /** The latest frame result, when it was processed with the current settings. */
-    private fun freshFrame(): FrameResult? =
-        processor.results.latest()?.takeIf { it.generation == processor.generation }
 
     private fun modeFor(s: Step) = when (s) {
         Step.CALIBRATE -> ExpertMode.CAMERA
@@ -789,7 +797,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private fun renderWizard() {
         if (expert) return
         val r = processor.results.latest()
-        val rd = currentReadiness()
+        val rd = readinessFrom(r)
         val step = wizard.update(rd)
         stepBack.isEnabled = step != Step.BOARD && step != Step.DONE
         if (modeFor(step) != mode) {

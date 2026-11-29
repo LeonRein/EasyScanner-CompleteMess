@@ -58,6 +58,16 @@ class WizardTest {
     }
 
     @Test
+    fun theResultGoesBackWhenAStepBeforeTheScanBreaks() {
+        val w = Wizard()
+        w.update(ready)
+        w.finished()
+        assertEquals(Step.DONE, w.update(ready))
+        // another board in the settings while the result is on screen
+        assertEquals(Step.BOARD, w.update(ready.copy(boardConfirmed = false, calibrated = false, shapeMeasured = false, planeReady = false)))
+    }
+
+    @Test
     fun leavingExpertModeResumesAtTheFirstOpenStep() {
         val w = Wizard()
         w.update(ready)

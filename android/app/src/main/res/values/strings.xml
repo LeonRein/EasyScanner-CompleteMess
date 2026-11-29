@@ -96,6 +96,7 @@
     <string name="board_focus_locked">The locked focus may blur the board here. Open the Focus step and switch to autofocus.</string>
     <string name="act_open_focus">Open the Focus step</string>
     <string name="instr_focus_fixed">This camera has no adjustable focus: nothing to lock.</string>
+    <string name="laser_moved_notice">The laser line left its calibration during the scan. Calibrate the laser again: that ends and saves the scan.</string>
     <string name="scan_laser_moved_notice">The laser line left its calibration. If the laser moved, calibrate it again: that ends and saves this scan.</string>
     <string name="act_calibrate_laser">Calibrate the laser again</string>
     <string name="scan_stopped_setup_discarded">The scan ended: the board, camera, focus or a calibration changed. Its points were measured with the old setup and were discarded; start a new scan.</string>
@@ -191,6 +192,7 @@
     <string name="scan_stopped_full">The scan stopped: the point cloud is full. Finish the scan to save it.</string>
     <string name="scan_stopped_board_moved">The scan stopped: the board was moved, so the points so far belong to its old position. They were saved with the scan; start a new scan.</string>
     <string name="instr_scan_full">The point cloud is full. Press Finish to save this scan.</string>
+    <string name="scan_stopped_not_saved">The scan stopped: the board, camera, focus or a calibration changed, and its points could not be saved. They are still here: free up storage on the phone, then finish the scan.</string>
     <string name="scan_not_saved_notice">The scan could not be saved: %1$s. Its points are still here. Free up storage on the phone, then finish the scan.</string>
     <string name="act_finishing">Saving…</string>
     <string name="scan_stopped_laser_moved">The scan paused: the laser line on the board no longer matches the laser calibration. The laser probably moved in its holder. Calibrate the laser again (this ends the scan and saves it), or resume if it did not move.</string>

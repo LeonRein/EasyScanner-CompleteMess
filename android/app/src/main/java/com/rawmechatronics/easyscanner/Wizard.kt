@@ -76,7 +76,8 @@ class Wizard {
      * until a step before it breaks, which the flow goes back to.
      */
     fun update(r: Readiness): Step {
-        if (step == Step.DONE) return step
+        // the result stays on screen until New scan, unless a step before the scan broke
+        if (step == Step.DONE && r.firstOpen >= Step.SCAN) return step
         if (redoing) {
             val done = r.done(step)
             // a step that held when the user opened this one broke: go back to it

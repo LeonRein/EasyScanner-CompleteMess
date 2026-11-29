@@ -202,6 +202,12 @@ abstract class PanelLayoutTest(
     )
 
     @Test
+    fun laserAfterTheScanSawItMove() = check(
+        "laser-moved",
+        screen(Step.LASER, ready, frame(*board, H.SCAN_STOP_REASON to ScanStop.LASER_MOVED.toFloat())).copy(sessionOpen = true),
+    )
+
+    @Test
     fun laserDone() = check("laser-done", screen(Step.LASER, ready, frame(*board)))
 
     @Test

@@ -267,7 +267,9 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val lines = s.f(H.PLANE_LINES)
         val started = s.planeActive || lines > 0f
         val again = PanelAction(ctx.getString(R.string.act_calibrate_again)) { actions.togglePlane() }
-        if (s.readiness.planeReady && !s.planeActive) {
+        // the scan's plane check paused it: the plane still counts as saved, but the user came to replace it
+        val laserMoved = s.sessionOpen && !s.scanOn && s.f(H.SCAN_STOP_REASON).toInt() == ScanStop.LASER_MOVED
+        if (s.readiness.planeReady && !s.planeActive && !laserMoved) {
             // opened again from the step list: the plane holds; going on is the main way
             return PanelContent(
                 title = ctx.getString(R.string.title_laser),
@@ -284,7 +286,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             help = ctx.getString(R.string.help_laser),
             progress = countProgress(lines, s.f(H.PLANE_TARGET), R.string.laser_progress),
             // what to change, once a fit over the lines so far was not saved
-            notice = planeAdvice(s.f(H.PLANE_ADVICE).toInt())?.let { Notice(it, Notice.Level.INFO) },
+            notice = planeAdvice(s.f(H.PLANE_ADVICE).toInt())?.let { Notice(it, Notice.Level.INFO) }
+                ?: Notice(ctx.getString(R.string.laser_moved_notice), Notice.Level.WARNING).takeIf { laserMoved && !started },
             primary = PanelAction(
                 ctx.getString(
                     when {

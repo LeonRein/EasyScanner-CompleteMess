@@ -1728,6 +1728,8 @@ impl Engine {
             return "the open scan's points were measured before the setup changed — finish it first".to_string();
         }
         self.close_photos("replaced");
+        // the reason the last scan ended belongs to it (closed above, or by the core before)
+        self.scan_stop = scan_stop::NONE;
         let vol = self.volume();
         let info = SessionInfo {
             session_id: a.session_id,
