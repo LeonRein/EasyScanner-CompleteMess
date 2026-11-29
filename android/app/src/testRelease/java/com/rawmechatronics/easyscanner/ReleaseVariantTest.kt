@@ -5,7 +5,6 @@ import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceGroup
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.experimental.categories.Category
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -19,8 +18,6 @@ import org.robolectric.annotation.Config
  * files, is checked on the APK itself (.github/scripts/release-has-no-dev-aids.sh).
  */
 // spec: P12
-// deviation: §11.8, §11.20
-@Category(KnownDeviation::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ReleaseVariantTest {

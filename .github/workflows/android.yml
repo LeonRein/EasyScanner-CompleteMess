@@ -339,7 +339,7 @@ jobs:
         if: needs.tier.outputs.full == 'true'
         run: |
           ./gradlew --no-daemon assembleRelease testReleaseUnitTest
-          ../.github/scripts/release-has-no-dev-aids.sh --known-deviation app/build/outputs/apk/release/*.apk
+          ../.github/scripts/release-has-no-dev-aids.sh app/build/outputs/apk/release/*.apk
 
       # every guided step and expert tab as laid out on a Pixel 10 Pro and a
       # small phone (PanelLayoutTest), for review; kept when a layout check fails
