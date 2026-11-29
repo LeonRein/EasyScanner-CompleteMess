@@ -5,36 +5,74 @@ name: Android build
 # against a host OpenCV), and uploads the APK so every pull request and every commit on
 # main yields a testable build.
 #
+# Not every test runs on every build (docs/workflow.md, section 10):
+#
+# - Fast, on every push to a PR: formatting and lint, the unit tests of both
+#   crates and of the app, the spec checks that need no rendered frames
+#   (the matrix against the core's step table, rule coverage), and the debug
+#   APK. Target: 10 minutes.
+# - Changed area, on a PR, by path: a representative subset of the engine's
+#   rendered-frame e2e tests (about a minute) when the core or its harness
+#   change; the
+#   rendered panel tests when layouts, strings or the panel code change.
+# - Full, on every push to main, nightly, and from "Run workflow" (before
+#   every APK handed to a tester), or on a PR labelled `full-e2e`:
+#   everything, including the workflow e2e suite, the known deviations, the
+#   e2e tests in a module named `full` (long realistic runs) and the
+#   release-variant test.
+#
+# A draft pull request runs nothing; marking it ready for review runs it.
+# Known deviations of the spec (section 11) only report: their steps go red
+# only when one is fixed but still marked as a deviation.
+#
 # Feature branches are built through their pull request only: a push trigger
 # on all branches would build every PR commit twice (push + pull_request run
 # different refs, so the concurrency group does not deduplicate them). A
 # branch without a PR can still be built via "Run workflow".
 #
-# Paths the app does not build from are ignored. protocol/ stays included
-# because the app's Rust core is meant to share the laser-link crate.
+# Paths the app does not build from are ignored, except docs/workflow.md,
+# which the spec tests read. protocol/ stays included because the app's Rust
+# core is meant to share the laser-link crate.
 
 on:
   push:
     branches: [main]
-    paths-ignore: &ignored
-      - "cad/**"
-      - "charuco/**"
-      - "docs/**"
-      - "firmware/**"
-      - ".github/workflows/firmware.yml"
-      - "**/*.md"
+    # later patterns win: the specification the tests read is built from
+    paths: &built
+      - "**"
+      - "!cad/**"
+      - "!charuco/**"
+      - "!docs/**"
+      - "!firmware/**"
+      - "!.github/workflows/firmware.yml"
+      - "!**/*.md"
+      - "docs/workflow.md"
   pull_request:
-    paths-ignore: *ignored
+    # a draft runs nothing: work in progress pushes no CI (and no failure
+    # mails); marking it ready runs it
+    # labeled: the `full-e2e` label runs the Full tier on a PR
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    paths: *built
+  schedule:
+    - cron: "23 1 * * *"
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A label other than `full-e2e` (e.g. `journey`) starts a run that does
+  # nothing: it gets a group of its own, so it cannot cancel the PR's
+  # running build.
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}${{
+    github.event.action == 'labeled' && github.event.label.name != 'full-e2e'
+    && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 env:
+  # the Robolectric runtimes' cache (apk job): every Gradle call reads it
+  ORG_GRADLE_PROJECT_robolectricRuntimeDir: /home/runner/robolectric-runtime
   # keep in sync with android/app/build.gradle.kts
   NDK_VERSION: "28.2.13676358"
   BUILD_TOOLS: "36.1.0"
@@ -43,9 +81,54 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Which tiers this run takes: Full off a PR, else Fast plus the areas the
+  # PR changes. docs/workflow.md changes the tests' expectations: it counts
+  # as a change of the engine.
+  tier:
+    name: Test tiers
+    # a label other than `full-e2e` runs nothing
+    if: >-
+      github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'full-e2e'))
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.pick.outputs.full }}
+      engine: ${{ steps.pick.outputs.engine }}
+      panels: ${{ steps.pick.outputs.panels }}
+      app: ${{ steps.pick.outputs.app }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # a PR's checkout is its merge commit: the first parent is the base
+          fetch-depth: 2
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-e2e') }}
+        run: |
+          if [ "$EVENT" != pull_request ] || [ "$FULL_LABEL" = true ]; then
+            echo "full=true" >> "$GITHUB_OUTPUT"
+            echo "engine=true" >> "$GITHUB_OUTPUT"
+            echo "panels=true" >> "$GITHUB_OUTPUT"
+            echo "app=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          touches() { grep -qE "$1" <<<"$changed" && echo true || echo false; }
+          {
+            echo "full=false"
+            echo "engine=$(touches '^(android/core/|docs/workflow\.md$|\.github/)')"
+            echo "panels=$(touches '^android/app/(src/main/res/|src/main/java/.*/(GuidedPanels|OverlayView|.*Panel[^/]*)\.kt$|src/test/.*/PanelLayoutTest\.kt$|build\.gradle\.kts$)|^\.github/')"
+            echo "app=$(touches '^(android/app/|docs/workflow\.md$|\.github/)')"
+          } >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  # Fast
   rust-host-tests:
     name: Rust algorithm tests (host)
+    needs: tier
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: android/core
@@ -65,16 +148,12 @@ jobs:
       - run: cargo clippy --locked -p scan-algo --all-targets --all-features -- -D warnings
       - run: cargo test --locked -p scan-algo --all-features
 
-  # The engine (JNI crate) and its end-to-end tests against a host build of
-  # OpenCV: the e2e tests render ChArUco frames and push them through the
-  # whole engine, so they need the objdetect module (4.7+), which Ubuntu's
-  # packages lack. The build is cached by version.
+  # Fast: the engine's unit tests and the spec checks, without rendered frames
   engine-host-tests:
     name: Engine tests (host OpenCV)
+    needs: tier
     runs-on: ubuntu-latest
-    env:
-      OPENCV_VERSION: "4.12.0"
-      OPENCV_PREFIX: ${{ github.workspace }}/../opencv-install
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: android/core
@@ -83,73 +162,74 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-
-      # restore and save separately: a run whose tests fail still keeps the build
-      - name: Restore the OpenCV build
-        id: opencv-cache
-        uses: actions/cache/restore@v6
+      - uses: ./.github/actions/host-opencv
         with:
-          path: ${{ env.OPENCV_PREFIX }}
-          key: opencv-${{ env.OPENCV_VERSION }}-core-imgproc-calib3d-objdetect-v1
-
-      - name: Build OpenCV
-        if: steps.opencv-cache.outputs.cache-hit != 'true'
-        working-directory: ${{ runner.temp }}
-        run: |
-          set -o pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ninja-build > /dev/null
-          curl -sSfL "https://github.com/opencv/opencv/archive/refs/tags/$OPENCV_VERSION.tar.gz" | tar xz
-          cmake -S "opencv-$OPENCV_VERSION" -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$OPENCV_PREFIX" \
-            -DBUILD_LIST=core,imgproc,calib3d,features2d,flann,objdetect \
-            -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_opencv_apps=OFF \
-            -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_OPENCL=OFF -DWITH_ADE=OFF -DWITH_PROTOBUF=OFF \
-            -DWITH_FFMPEG=OFF -DWITH_GTK=OFF -DBUILD_JAVA=OFF -DBUILD_opencv_python3=OFF | tail -n 20
-          # Ninja prints a failed command's output on stdout: keep its end
-          cmake --build build --target install | tail -n 60
-
-      - name: Save the OpenCV build
-        if: steps.opencv-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ env.OPENCV_PREFIX }}
-          key: ${{ steps.opencv-cache.outputs.cache-primary-key }}
-
-      # the opencv crate generates its bindings with libclang
-      - name: libclang
-        run: |
-          python3 -m pip install --quiet "libclang==$LIBCLANG_WHEEL"
-          dir=$(python3 -c 'import clang, os; print(os.path.join(os.path.dirname(clang.__file__), "native"))')
-          echo "LIBCLANG_PATH=$dir" >> "$GITHUB_ENV"
-
-      - name: Point the opencv crate at the build
-        run: |
-          {
-            echo "OPENCV_LINK_LIBS=opencv_core,opencv_imgproc,opencv_calib3d,opencv_features2d,opencv_flann,opencv_objdetect"
-            echo "OPENCV_LINK_PATHS=$OPENCV_PREFIX/lib"
-            echo "OPENCV_INCLUDE_PATHS=$OPENCV_PREFIX/include/opencv4"
-            echo "LD_LIBRARY_PATH=$OPENCV_PREFIX/lib"
-          } >> "$GITHUB_ENV"
-
+          libclang-wheel: ${{ env.LIBCLANG_WHEEL }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: android/core
           # the opencv crate's build script does not watch OpenCV's headers:
           # its generated bindings must not outlive a version bump
-          key: engine-host-opencv-${{ env.OPENCV_VERSION }}
-
+          key: engine-host-opencv-4.12.0
       # both builds of the core (docs/workflow.md, P12): release without the
-      # development aids, debug with them
+      # development aids, debug with them (and the field tape's tests)
       - run: cargo clippy --locked -p easyscanner-core --all-targets -- -D warnings
+      # each aid on its own too: a feature must not lean on another's code
+      - run: cargo clippy --locked -p easyscanner-core --all-targets --features recording -- -D warnings
+      - run: cargo clippy --locked -p easyscanner-core --all-targets --features field-tape -- -D warnings
       - run: cargo clippy --locked -p easyscanner-core --all-targets --features recording,field-tape -- -D warnings
-      # the test profile is optimised already; --release would build it all twice.
-      # With the field tape: its tests, and the replay of the field corpus.
-      - run: cargo test --locked -p easyscanner-core
-      - run: cargo test --locked -p easyscanner-core --features recording,field-tape
+      # the test profile is optimised already; --release would build it all twice
+      - run: cargo test --locked -p easyscanner-core -- --skip 'e2e_tests::'
+      - run: cargo test --locked -p easyscanner-core --features recording,field-tape -- --skip 'e2e_tests::'
 
+  # Changed area (engine) and Full: rendered frames through the whole engine
+  engine-e2e-tests:
+    name: Engine e2e tests (rendered frames)
+    needs: tier
+    if: needs.tier.outputs.engine == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: android/core
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/host-opencv
+        with:
+          libclang-wheel: ${{ env.LIBCLANG_WHEEL }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/core
+          key: engine-host-opencv-4.12.0
+          save-if: false
+      # A PR runs a representative subset of about a minute: the engine's
+      # own e2e tests. The workflow suite (every matrix column and rule on
+      # the realistic bench), the guided calibration runs and the `full`
+      # modules take about an hour on a runner: Full only (main, nightly,
+      # "Run workflow", or a PR labelled `full-e2e`).
+      - name: e2e tests
+        env:
+          FULL: ${{ needs.tier.outputs.full }}
+        run: |
+          if [ "$FULL" = true ]; then
+            cargo test --locked -p easyscanner-core --features recording,field-tape e2e_tests::
+          else
+            # the debug build's core, with the field tape: the replay of the field corpus
+            cargo test --locked -p easyscanner-core --features recording,field-tape e2e_tests:: -- \
+              --skip ::full:: --skip e2e_tests::workflow:: --skip e2e_tests::guided_calibration::
+          fi
+      # report-only: expected failures, red only when one passes (a fixed
+      # deviation whose mark is still there), see the script. They are
+      # workflow tests, so Full only.
+      - name: Known deviations (docs/workflow.md, section 11)
+        if: needs.tier.outputs.full == 'true' && (success() || failure())
+        run: ../../.github/scripts/known-deviations.sh
+
+  # Fast; the rendered panels when they change, and in Full
   apk:
     name: APK (arm64-v8a)
+    needs: tier
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -193,10 +273,40 @@ jobs:
         with:
           cache-provider: basic
 
+      # The Robolectric runtimes (about 200 MB) in a cache of their own: the
+      # Gradle cache is read-only off main, and Maven Central answers repeated
+      # downloads with HTTP 429. Fetched with backoff when the cache misses.
+      - name: Restore the Robolectric runtimes
+        id: robolectric
+        if: hashFiles('android/app/robolectric-sdks.txt') != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/robolectric-runtime
+          key: robolectric-${{ hashFiles('android/app/robolectric-sdks.txt') }}
+
+      - name: Fetch the Robolectric runtimes
+        if: steps.robolectric.outputs.cache-hit != 'true' && hashFiles('android/app/robolectric-sdks.txt') != ''
+        run: |
+          for wait in 30 60 120 0; do
+            ./gradlew --no-daemon :app:collectRobolectricRuntime -ProbolectricRuntimeDir="$HOME/robolectric-runtime" && exit 0
+            [ "$wait" = 0 ] && exit 1
+            echo "fetch failed, again in $wait s"
+            sleep "$wait"
+          done
+
+      - name: Save the Robolectric runtimes
+        if: steps.robolectric.outputs.cache-hit != 'true' && hashFiles('android/app/robolectric-sdks.txt') != ''
+        uses: actions/cache/save@v6
+        with:
+          path: ~/robolectric-runtime
+          key: ${{ steps.robolectric.outputs.cache-primary-key }}
+
       # the release build's Kotlin is compiled too (its Rust core is not built
       # here): it must compile without the debug build's development aids
       - name: Build APK and run unit tests
-        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest compileReleaseKotlin -x copyRustLibsRelease
+        env:
+          PANELS: ${{ needs.tier.outputs.panels }}
+        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest compileReleaseKotlin -x copyRustLibsRelease -PrenderedPanels="$PANELS"
 
       - name: Check the Rust core is packaged
         run: |
@@ -218,6 +328,21 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      # report-only: expected failures, red only when one passes (see the script)
+      - name: Known deviations of the app (docs/workflow.md, section 11)
+        if: (success() || failure()) && needs.tier.outputs.app == 'true'
+        run: |
+          rm -rf app/build/test-results
+          ./gradlew --no-daemon --continue testDebugUnitTest testReleaseUnitTest -PknownDeviations=true || true
+          ../.github/scripts/known-deviations-junit.py app/build/test-results
+
+      # Full: the build a tester gets has no development aid (P12)
+      - name: Release variant (P12)
+        if: needs.tier.outputs.full == 'true'
+        run: |
+          ./gradlew --no-daemon assembleRelease testReleaseUnitTest
+          ../.github/scripts/release-has-no-dev-aids.sh app/build/outputs/apk/release/*.apk
 
       # every guided step and expert tab as laid out on a Pixel 10 Pro and a
       # small phone (PanelLayoutTest), for review; kept when a layout check fails

@@ -358,6 +358,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val REJECT_SIZE_CHANGED = 7
         /** The gyro is not fitted yet: more tilted poses follow. */
         const val REJECT_GYRO_UNFITTED = 8
+        /** The board's shape from the earlier and the later views disagree: it moved or bent, the poses start again. */
+        const val REJECT_BOARD_MOVED = 9
     }
 }
 

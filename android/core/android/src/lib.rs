@@ -15,6 +15,9 @@ mod size_benchmark;
 mod surface;
 #[cfg(feature = "field-tape")]
 pub mod tape;
+// the time ids of the development records (calibration records, field tapes)
+#[cfg(any(feature = "recording", feature = "field-tape"))]
+mod utc;
 mod workflow;
 
 // the simulated phone and person: the end-to-end tests' frames, and with
@@ -22,6 +25,8 @@ mod workflow;
 #[cfg(any(test, feature = "sim"))]
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
 mod e2e_tests;
+#[cfg(test)]
+mod spec_tests;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;

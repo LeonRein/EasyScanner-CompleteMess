@@ -6,6 +6,12 @@
 //! They need OpenCV with the objdetect module (4.7 or later): on an Android
 //! device or emulator, or on the host against a local build (see README →
 //! Toolchain).
+//!
+//! In CI they run in the *Changed area* tier, when the core or this harness
+//! changes, and in *Full* (docs/workflow.md, section 10). A long realistic
+//! run (many seeds, tremor, a whole guided session) goes into a module named
+//! `full`: those run in *Full* only. `#[ignore]` marks a known deviation of
+//! section 11 and nothing else: the CI runs those as strict expected failures.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -29,6 +35,7 @@ mod hand;
 mod sim_jni;
 #[cfg(feature = "field-tape")]
 mod tape;
+mod workflow;
 
 use crate::board::make_board;
 use crate::engine::{Engine, cmd};
@@ -904,6 +911,7 @@ fn a_scan_without_a_session_ends_when_the_setup_changes() {
     assert_eq!(out[h::K_OK], 0.0, "a calibration against the old board's geometry does not carry over");
 }
 
+// spec: T-5-setup-changed
 #[test]
 fn a_scan_in_a_session_ends_with_its_reason_when_the_setup_changes() {
     let k = truth_k();
@@ -981,6 +989,7 @@ fn save_error(e: &Engine) -> serde_json::Value {
     serde_json::from_str::<serde_json::Value>(&e.messages()).unwrap()["save_error"].clone()
 }
 
+// spec: T-5-save-failed
 #[test]
 fn a_finish_that_cannot_write_keeps_the_session_and_finishing_again_saves() {
     let (mut e, session) = session_with_points("finish_fails", 50);
@@ -1001,6 +1010,7 @@ fn a_finish_that_cannot_write_keeps_the_session_and_finishing_again_saves() {
     assert!(save_error(&e).is_null(), "{}", e.messages());
 }
 
+// spec: T-5-save-failed
 #[test]
 fn a_setup_change_after_a_failed_finish_keeps_the_points_for_finish() {
     let (mut e, session) = session_with_points("finish_fails_then_setup", 50);
