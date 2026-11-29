@@ -347,33 +347,6 @@ fn a_board_turned_on_the_table_during_the_pass_keeps_its_views() {
     assert_eq!(last[h::CALIB_RETRY_REASON], 0.0, "a rigid turn of the board gave a reason to start again");
 }
 
-// spec: T-3-too-few-corners, P10
-#[test]
-#[ignore = "spec §11.32: there is no too-few-corners stop"]
-fn squares_too_big_for_the_distance_stop_the_pass_after_three_views_until_continued() {
-    // the A2 sheet printed with 72 mm squares: at 20 cm a view holds only a
-    // few sharp corners, too few for the focal gate in any number of poses
-    let big = BoardSpec { squares_x: 5, squares_y: 6, square_mm: 72.0, marker_mm: 53.0, dict: 5 };
-    let mut rig = Rig::with_board("big_squares", SCENE, big);
-    assert!(rig.engine.command(cmd::STEP, "calibrate").starts_with("step"));
-    assert!(rig.engine.command(cmd::CALIB_START, "").starts_with("calibrating"));
-    take_views(&mut rig, 3);
-    let w = rig.follow(Person::CAREFUL, 20.0, &mut (), |o| o[h::CALIB_RETRY_REASON] != 0.0);
-    let last = w.frames.last().unwrap();
-    assert_ne!(last[h::CALIB_RETRY_REASON], 0.0, "the pass went on with too few corners: {}", rig.engine.messages());
-    assert_eq!(last[h::CALIB_EXHAUSTED], 0.0, "too few corners counted as a failed calibration");
-    assert_eq!(last[h::CALIB_COUNT], 3.0, "the three views were not kept");
-    assert!(rig.engine.messages().contains("squares"), "the reason does not name the square size: {}", rig.engine.messages());
-    // stopped: no further view is taken while the person keeps holding
-    let w = rig.follow(Person::CAREFUL, 10.0, &mut (), |_| false);
-    assert!(!w.frames.iter().any(|o| captured(o)), "a view was taken after the stop");
-    // Continue anyway: collecting resumes with the views, and the early stop does not come back
-    assert!(rig.engine.command(cmd::CALIB_START, "").starts_with("calibrating"));
-    take_views(&mut rig, 2);
-    let w = rig.follow(Person::CAREFUL, 5.0, &mut (), |_| false);
-    assert!(w.frames.last().unwrap()[h::CALIB_COUNT] >= 5.0, "the views before Continue anyway were dropped");
-}
-
 // spec: T-3-again, I-new-calibration
 #[test]
 fn calibrating_again_keeps_the_old_calibration_in_use_until_replaced() {
@@ -435,7 +408,37 @@ mod full {
         assert!(offset_ms.abs() < 1.0, "the clock offset is {offset_ms:.2} ms off");
     }
 
-    // spec: T-3-start, T-3-done, I-new-calibration
+    // spec: T-3-too-few-corners, P10
+    #[test]
+    #[ignore = "spec §11.32: there is no too-few-corners stop"]
+    fn squares_too_big_for_the_distance_stop_the_pass_after_the_plan_until_continued() {
+        // the A2 sheet printed with 72 mm squares: at 20 cm a view holds only
+        // a few sharp corners, too few for the focal gate in any number of poses
+        let big = BoardSpec { squares_x: 5, squares_y: 6, square_mm: 72.0, marker_mm: 53.0, dict: 5 };
+        let mut rig = Rig::with_board("big_squares", SCENE, big);
+        assert!(rig.engine.command(cmd::STEP, "calibrate").starts_with("step"));
+        assert!(rig.engine.command(cmd::CALIB_START, "").starts_with("calibrating"));
+        let stopped =
+            |o: &[f32]| o[h::CALIB_RETRY_REASON] != 0.0 || events(o) & ev::CALIBRATION_ADOPTED != 0 || o[h::CALIB_EXHAUSTED] == 1.0;
+        let w = rig.follow(Person::CAREFUL, 400.0, &mut (), stopped);
+        let last = w.frames.last().unwrap();
+        assert!(events(last) & ev::CALIBRATION_ADOPTED == 0, "a calibration from too few corners was kept: {}", rig.engine.messages());
+        assert_ne!(last[h::CALIB_RETRY_REASON], 0.0, "the pass went on with too few corners: {}", rig.engine.messages());
+        assert_eq!(last[h::CALIB_EXHAUSTED], 0.0, "too few corners counted as a failed calibration");
+        let kept = last[h::CALIB_COUNT];
+        assert!(kept >= 13.0, "stopped before the plan's 13 views ({kept}), or the views were not kept");
+        assert!(rig.engine.messages().contains("squares"), "the reason does not name the square size: {}", rig.engine.messages());
+        // stopped: no further view is taken while the person keeps holding
+        let w = rig.follow(Person::CAREFUL, 10.0, &mut (), |_| false);
+        assert!(!w.frames.iter().any(|o| captured(o)), "a view was taken after the stop");
+        // Continue anyway: collecting goes on with the views kept
+        assert!(rig.engine.command(cmd::CALIB_START, "").starts_with("calibrating"));
+        take_views(&mut rig, 2);
+        let w = rig.follow(Person::CAREFUL, 5.0, &mut (), |_| false);
+        assert!(w.frames.last().unwrap()[h::CALIB_COUNT] >= kept + 2.0, "the views before Continue anyway were dropped");
+    }
+
+    // spec: T-3-start, T-3-done, T-3-too-few-corners, I-new-calibration
     #[test]
     fn a_careful_person_calibrates_camera_shape_and_gyro_in_one_pass() {
         let mut rig = calibrating("one_pass");
