@@ -529,7 +529,8 @@ impl Engine {
         let Some(file) = self.k_file.clone() else {
             return "no saved camera calibration for this camera".to_string();
         };
-        let calibration = SessionCalibration::new(self.next_calibration, file.intrinsics(), &self.cfg.camera.id, file.focus_diopters);
+        let calibration = SessionCalibration::new(self.next_calibration, file.intrinsics(), &self.cfg.camera.id, file.focus_diopters)
+            .with_scan_error(file.scan_error_mm.unwrap_or(f64::NAN));
         if !calibration.holds_for(&self.cfg.camera.id, focus) {
             return "the saved camera calibration was taken at another focus".to_string();
         }
@@ -1087,7 +1088,8 @@ impl Engine {
         match self.calib.poll() {
             Some(Outcome::Solved(c)) if c.k_fixed => self.shape_remeasured(c.surface),
             Some(Outcome::Solved(c)) => {
-                let Calibration { k, rms, sigma, dropped, surface, .. } = *c;
+                let approximate = c.approximate();
+                let Calibration { k, rms, sigma, dropped, surface, scan_error_mm, .. } = *c;
                 let file = IntrinsicsFile {
                     fx: k.fx,
                     fy: k.fy,
@@ -1101,11 +1103,14 @@ impl Engine {
                     focus_diopters: self.cfg.camera.focus_diopters,
                     rms_px: Some(rms),
                     sigma_px: Some(sigma),
+                    scan_error_mm: Some(scan_error_mm).filter(|e| e.is_finite()),
                 };
                 let saved = config::save_intrinsics(&self.dir, &file);
                 // this session's calibration, whether or not the file could be written
-                self.session_k =
-                    Some(SessionCalibration::new(self.next_calibration, k, &self.cfg.camera.id, self.cfg.camera.focus_diopters));
+                self.session_k = Some(
+                    SessionCalibration::new(self.next_calibration, k, &self.cfg.camera.id, self.cfg.camera.focus_diopters)
+                        .with_scan_error(scan_error_mm),
+                );
                 self.next_calibration += 1;
                 self.k_base = k;
                 self.camera_model_changed("camera re-calibrated");
@@ -1126,7 +1131,17 @@ impl Engine {
                         // calibration that the next settings change reloads away
                         self.events |= ev::INTRINSICS_SAVED;
                         let outliers = if dropped > 0 { format!(", {dropped} poor views dropped") } else { String::new() };
-                        format!("saved | fx {:.0} ±{:.1} cx {:.0} ±{:.1} rms {rms:.2}px{outliers}{record}", k.fx, sigma[0], k.cx, sigma[2])
+                        let approximate = if approximate {
+                            format!(
+                                " | approximate: more poses could not pin the focal length down, scans err by up to {scan_error_mm:.2} mm more"
+                            )
+                        } else {
+                            String::new()
+                        };
+                        format!(
+                            "saved | fx {:.0} ±{:.1} cx {:.0} ±{:.1} rms {rms:.2}px{outliers}{approximate}{record}",
+                            k.fx, sigma[0], k.cx, sigma[2]
+                        )
                     }
                     Err(e) => format!("solved (rms {rms:.2}px) and in use, but not kept for later: {e}{record}"),
                 };
@@ -1447,6 +1462,8 @@ impl Engine {
         };
         o.set(h::CALIB_MAX_SQUARE_MM, max_square_mm);
         o.set(h::CALIB_MORE_POSES, self.calib.more_poses().map_or(f64::NAN, |n| n as f64));
+        let k_scan_error = self.session_k.as_ref().filter(|_| k_ok).map_or(f64::NAN, SessionCalibration::scan_error_mm);
+        o.set(h::K_SCAN_ERROR_MM, k_scan_error);
         o.set(h::CALIB_SHARP_CORNERS, self.sharp_corners.len() as f64);
         guidance_header(o, &self.calib, self.calib_step);
         o.set(h::VIEW_SPEED, self.view_speed.unwrap_or(f64::NAN));

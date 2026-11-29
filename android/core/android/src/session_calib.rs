@@ -21,11 +21,24 @@ pub struct SessionCalibration {
     k: Intrinsics,
     camera_id: String,
     focus_diopters: Option<f64>,
+    /// What the focal length's uncertainty may add to a scan (mm RMS);
+    /// NaN when not known.
+    scan_error_mm: f64,
 }
 
 impl SessionCalibration {
     pub fn new(serial: u32, k: Intrinsics, camera_id: &str, focus_diopters: Option<f64>) -> Self {
-        SessionCalibration { serial, k, camera_id: camera_id.to_owned(), focus_diopters }
+        SessionCalibration { serial, k, camera_id: camera_id.to_owned(), focus_diopters, scan_error_mm: f64::NAN }
+    }
+
+    /// With what its focal uncertainty may add to a scan (mm RMS).
+    pub fn with_scan_error(self, scan_error_mm: f64) -> Self {
+        SessionCalibration { scan_error_mm, ..self }
+    }
+
+    /// See [`Self::with_scan_error`]; NaN when not known.
+    pub fn scan_error_mm(&self) -> f64 {
+        self.scan_error_mm
     }
 
     pub fn serial(&self) -> u32 {

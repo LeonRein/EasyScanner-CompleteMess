@@ -39,7 +39,13 @@ const FOCAL_SCAN_ERROR_PER_MM: f64 = 0.085;
 /// What a focal length one σ off may add to the scan (mm, RMS): a hand-held
 /// scan with every other error source at a phone's level reaches 0.18 mm
 /// (`scan_bench run --realistic`), so this adds 4 % in quadrature.
-const MAX_FOCAL_SCAN_ERROR_MM: f64 = 0.05;
+pub const MAX_FOCAL_SCAN_ERROR_MM: f64 = 0.05;
+/// A focal length no more poses of the rounds left can pin down is still
+/// saved, *approximate*, within this many times its gate: the scan then
+/// errs by up to 0.10 mm more from it (0.21 mm in all instead of 0.18 in
+/// the realistic bench), which is far better than no scan. Beyond it the
+/// pass stops for too few corners.
+const APPROXIMATE_FOCAL_FACTOR: f64 = 2.0;
 /// A view reprojecting this many times worse than the median view (and at
 /// least `OUTLIER_MIN_PX`) is dropped and K solved again without it.
 const OUTLIER_FACTOR: f64 = 3.0;
@@ -62,6 +68,20 @@ pub struct Calibration {
     pub surface: Option<SurfaceFit>,
     /// `k` was held fixed: only the shape was measured.
     pub k_fixed: bool,
+    /// What the focal length's σ may add to a scan at the views' distance
+    /// (mm RMS, [`FOCAL_SCAN_ERROR_PER_MM`]); above
+    /// [`MAX_FOCAL_SCAN_ERROR_MM`] the calibration is approximate: saved
+    /// because more poses could not pin it down, with the scan's accuracy
+    /// reduced. NaN with `k_fixed`.
+    pub scan_error_mm: f64,
+}
+
+impl Calibration {
+    /// Saved with the focal length short of its gate (see
+    /// [`Self::scan_error_mm`]).
+    pub fn approximate(&self) -> bool {
+        self.scan_error_mm > MAX_FOCAL_SCAN_ERROR_MM
+    }
 }
 
 /// Why a solve's result was not saved.
@@ -306,15 +326,19 @@ pub fn solve(spec: BoardSpec, views: &[ViewCorners], (w, h): (u32, u32), seed: I
         _ => NextPoses::default(),
     };
     let focal_open = (sigma[0] / (goal.max_focal_sigma_rel * out.fx)).max(sigma[1] / (goal.max_focal_sigma_rel * out.fy));
-    if focal_open.is_nan() || focal_open > 1.0 {
-        let more = views_to_reach(obj_all.len(), focal_open);
-        let sigma = sigma[0].max(sigma[1]);
-        if more > views_left && !few_corners_accepted {
+    let scan_error_mm = focal_open * MAX_FOCAL_SCAN_ERROR_MM;
+    let more = views_to_reach(obj_all.len(), focal_open);
+    let sigma_f = sigma[0].max(sigma[1]);
+    match focal_verdict(focal_open, more, views_left, few_corners_accepted) {
+        FocalVerdict::Pinned | FocalVerdict::Approximate => {}
+        FocalVerdict::MorePoses => {
+            return Ok(Outcome::Rejected(Rejection::FocalUncertain { rms, sigma: sigma_f, f: out.fx, more, next: next(Want::Goal) }));
+        }
+        FocalVerdict::TooFewCorners => {
             let corners = median_corners(&obj_all);
             let max_square_mm = max_square_mm(distance_mm, w, out.fx);
             return Ok(Outcome::Rejected(Rejection::TooFewCorners { rms, corners, max_square_mm, more, next: next(Want::Goal) }));
         }
-        return Ok(Outcome::Rejected(Rejection::FocalUncertain { rms, sigma, f: out.fx, more, next: next(Want::Goal) }));
     }
     if surface_required {
         let (sigma_mm, at_mm) = surface
@@ -327,7 +351,7 @@ pub fn solve(spec: BoardSpec, views: &[ViewCorners], (w, h): (u32, u32), seed: I
     if gyro_required {
         return Ok(Outcome::Rejected(Rejection::GyroUnfitted { rms, next: next(|_| Want::Turns) }));
     }
-    Ok(Outcome::Solved(Box::new(Calibration { k: out, rms, sigma, dropped, surface, k_fixed: false })))
+    Ok(Outcome::Solved(Box::new(Calibration { k: out, rms, sigma, dropped, surface, k_fixed: false, scan_error_mm })))
 }
 
 /// The board's shape through the camera `k` held fixed (`T-3-remeasure`):
@@ -373,7 +397,15 @@ fn remeasure(
         let more = views_to_reach(obj.len(), sigma_mm / SurfaceMonitor::MAX_SIGMA_MM);
         return Ok(Outcome::Rejected(Rejection::ShapeUncertain { rms, sigma_mm, at_mm, more, next }));
     }
-    Ok(Outcome::Solved(Box::new(Calibration { k, rms, sigma: [0.0; 4], dropped: 0, surface: Some(fit.surface), k_fixed: true })))
+    Ok(Outcome::Solved(Box::new(Calibration {
+        k,
+        rms,
+        sigma: [0.0; 4],
+        dropped: 0,
+        surface: Some(fit.surface),
+        k_fixed: true,
+        scan_error_mm: f64::NAN,
+    })))
 }
 
 /// One `calibrateCamera` result.
@@ -467,6 +499,37 @@ fn goal(distance_mm: f64) -> Goal {
 /// See [`goal`].
 fn max_focal_sigma_rel(distance_mm: f64) -> f64 {
     MAX_FOCAL_SCAN_ERROR_MM / (FOCAL_SCAN_ERROR_PER_MM * distance_mm)
+}
+
+/// What a solve's focal length allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FocalVerdict {
+    /// Within its gate.
+    Pinned,
+    /// Short of it, but the rounds left can give the poses it needs.
+    MorePoses,
+    /// Short of it, beyond the rounds left, but within
+    /// [`APPROXIMATE_FOCAL_FACTOR`]: saved approximate.
+    Approximate,
+    /// Far short and beyond the rounds left (`T-3-too-few-corners`).
+    TooFewCorners,
+}
+
+/// The focal length's σ at `open` times its gate, `more` views from it,
+/// with `views_left` to give; `accepted`: *Continue anyway* was chosen,
+/// so a focal length out of reach asks for poses again.
+fn focal_verdict(open: f64, more: usize, views_left: usize, accepted: bool) -> FocalVerdict {
+    if open <= 1.0 {
+        FocalVerdict::Pinned
+    } else if more <= views_left {
+        FocalVerdict::MorePoses
+    } else if open <= APPROXIMATE_FOCAL_FACTOR {
+        FocalVerdict::Approximate
+    } else if accepted {
+        FocalVerdict::MorePoses
+    } else {
+        FocalVerdict::TooFewCorners
+    }
 }
 
 /// About how many views more of the kind taken so far bring a σ that is
@@ -725,65 +788,37 @@ mod field_replay {
         }
     }
 
+    /// Leon's second calibration (17 cm, nine sharp corners per view): the
+    /// focal length is out of reach of the rounds but within twice its
+    /// gate, so K is saved approximate after the planned 13 views.
     #[test]
-    fn a_focal_length_out_of_reach_stops_for_too_few_corners() {
-        let field = leon_a2_45mm_19cm();
-        // with no round left to give the poses it needs
-        let views: Vec<ViewCorners> =
-            field.views[..13].iter().map(|v| ViewCorners { corners: v.corners.clone(), ids: v.ids.clone() }).collect();
-        let (w, h) = field.wh;
-        let seed = Intrinsics {
-            fx: 1210.0,
-            fy: 1210.0,
-            cx: f64::from(w) / 2.0,
-            cy: f64::from(h) / 2.0,
-            dist: [0.0; 5],
-            width: f64::from(w),
-            height: f64::from(h),
-        };
-        let limits = |few_corners_accepted| Limits {
-            min_corners: 8,
-            min_views: 8,
-            surface_degree: Some(3),
-            surface_required: true,
-            planning: None,
-            fixed_k: None,
-            gyro_required: false,
-            views_left: 0,
-            few_corners_accepted,
-        };
-        match solve(field.spec, &views, field.wh, seed, limits(false)).unwrap() {
-            Outcome::Rejected(Rejection::TooFewCorners { corners, max_square_mm, more, .. }) => {
-                assert!((8..=12).contains(&corners), "{corners} corners");
-                // 7 squares across 1600 px at ~205 mm through f 1213 px
-                assert!((36.0..42.0).contains(&max_square_mm), "{max_square_mm:.1} mm");
-                assert!(more >= 1);
-            }
-            Outcome::Rejected(r) => panic!("{r}"),
-            Outcome::Solved(_) => panic!("solved"),
-        }
-        // *Continue anyway*: the focal gate asks on as before
-        assert!(matches!(
-            solve(field.spec, &views, field.wh, seed, limits(true)).unwrap(),
-            Outcome::Rejected(Rejection::FocalUncertain { .. })
-        ));
-    }
-
-    /// Leon's second calibration (17 cm, 16 views of some nine sharp
-    /// corners): after the planned 13 views the focal length needs more
-    /// poses than the rounds can give, so the pass stops and says why.
-    #[test]
-    fn a_closer_calibration_stops_early_and_names_the_square_size() {
+    fn a_closer_calibration_is_saved_approximate_and_says_so() {
         let field = field("2026-11-29-a2-45mm-17cm.json");
         match solve_first(&field, 13) {
-            Outcome::Rejected(Rejection::TooFewCorners { corners, max_square_mm, more, .. }) => {
-                assert!(corners < 10, "{corners} corners");
-                assert!(max_square_mm < 45.0, "{max_square_mm:.1} mm");
-                assert!(more > super::super::MAX_EXTRA_ROUNDS * NEXT_POSES, "about {more} more poses");
+            Outcome::Solved(c) => {
+                assert!(c.approximate(), "scan error {:.3} mm", c.scan_error_mm);
+                assert!(c.scan_error_mm <= APPROXIMATE_FOCAL_FACTOR * MAX_FOCAL_SCAN_ERROR_MM, "{:.3} mm", c.scan_error_mm);
+                assert!((c.k.fx / 1214.0 - 1.0).abs() < 0.01, "fx {:.1}", c.k.fx);
             }
             Outcome::Rejected(r) => panic!("13 views: {r}"),
-            Outcome::Solved(_) => panic!("13 views solved"),
         }
+    }
+
+    #[test]
+    fn a_focal_length_far_out_of_reach_stops_unless_continued() {
+        use FocalVerdict::*;
+        assert_eq!(focal_verdict(0.9, 0, 8, false), Pinned);
+        assert_eq!(focal_verdict(1.3, 6, 8, false), MorePoses);
+        assert_eq!(focal_verdict(1.3, 9, 8, false), Approximate);
+        assert_eq!(focal_verdict(2.5, 70, 8, false), TooFewCorners);
+        assert_eq!(focal_verdict(2.5, 70, 8, true), MorePoses);
+        assert_eq!(focal_verdict(f64::NAN, usize::MAX, 8, false), TooFewCorners);
+    }
+
+    #[test]
+    fn the_square_size_spans_the_frame_seven_times() {
+        // Leon's 1600 px frames at ~205 mm through f 1213 px: 38.6 mm
+        assert!((max_square_mm(205.0, 1600, 1213.0) - 38.6).abs() < 0.1);
     }
 
     #[test]

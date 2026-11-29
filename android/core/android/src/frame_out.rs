@@ -172,7 +172,12 @@ pub mod h {
     /// counting down as poses are taken (`n·(σ/goal)² − n`); NaN before a
     /// rejected solve and once one is saved.
     pub const CALIB_MORE_POSES: usize = 98;
-    pub const LEN: usize = 99;
+    /// What the focal uncertainty of the calibration in use may add to a
+    /// scan (mm RMS); above `calib::MAX_FOCAL_SCAN_ERROR_MM` (0.05) the
+    /// calibration is approximate and the scan's accuracy reduced, which
+    /// the app says. NaN without a calibration or when not known.
+    pub const K_SCAN_ERROR_MM: usize = 99;
+    pub const LEN: usize = 100;
 }
 
 /// One-shot event bits in `h::EVENTS`.

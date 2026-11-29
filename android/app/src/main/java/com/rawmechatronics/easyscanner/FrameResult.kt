@@ -170,7 +170,9 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val CALIB_MAX_SQUARE_MM = 97
         /** About how many more poses the last rejected solve still needs, counting down as poses are taken; NaN before a rejected solve and once one is saved. */
         const val CALIB_MORE_POSES = 98
-        const val LEN = 99
+        /** What the focal uncertainty of the calibration in use may add to a scan (mm RMS); above [Calib.MAX_FOCAL_SCAN_ERROR_MM] it is approximate and the accuracy reduced. NaN when not known. */
+        const val K_SCAN_ERROR_MM = 99
+        const val LEN = 100
     }
 
     /** States in [H.PLACE_CHECK], mirroring `scan_algo::placement_check::PlacementState`. */
@@ -368,6 +370,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val REJECT_BOARD_MOVED = 9
         /** Too few sharp corners per view at this distance: the pass is paused with its views kept; [H.CALIB_MAX_SQUARE_MM] names the square size that would do. Start continues anyway. */
         const val REJECT_TOO_FEW_CORNERS = 10
+        /** Above this [H.K_SCAN_ERROR_MM] (mm) a saved calibration is approximate: show that the scan's accuracy is reduced. */
+        const val MAX_FOCAL_SCAN_ERROR_MM = 0.05
     }
 }
 
