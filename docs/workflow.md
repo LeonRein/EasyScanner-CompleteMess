@@ -528,8 +528,10 @@ Each step lists, in order:
   - `T-5-pose-points`: an object hides the markers around it. At scan
     distance a small object in the middle of a 45 mm board leaves only 8–9
     ChArUco corners. The pose in LASER and SCAN, and the poses the gyro fit
-    trusts there, therefore use the ChArUco corners and the four corners of
-    every fully detected marker. The scan gate asks for at least 12 such
+    trusts there, are solved from the ChArUco corners first. Only when these
+    alone fail the gate below are the four corners of every fully detected
+    marker added. Marker corners are about 0.4 px less precise, so they are
+    never mixed into a pose the ChArUco corners already pin down. The scan gate asks for at least 12
     points from at least 3 markers, spread over at least a third of the
     picture's width or height, and a reprojection RMS within its limit. P11
     still holds for the corners used: a partly hidden marker contributes
