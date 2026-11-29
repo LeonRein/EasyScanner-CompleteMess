@@ -15,6 +15,7 @@ units are millimetres.
 | `models/flange_clip.py` | A clip that grips one flange of a 16 × 13 U profile and carries the same collet — an alternative to the snap-on block, slides on from the profile's end; used in the [assembly](assembly/README.md) |
 | `assembly/` | The whole scanner as STEP, FreeCAD and glTF, and the render script ([assembly/README.md](assembly/README.md)) |
 | `export/` | Our parts in print orientation (`export_stl.py`) |
+| `printed/` | Draft of a fully printed scanner (no aluminium profile, no metal screws), modelled in SolidCraft: parts, STEP, STL and design rules ([printed/README.md](printed/README.md)) |
 | `phone-clamp/` | The phone clamp — a remix of a third-party model, **under its own licence** ([phone-clamp/README.md](phone-clamp/README.md)) |
 | `export_stl.py` | Writes every printable part to `export/` and `phone-clamp/export/` |
 

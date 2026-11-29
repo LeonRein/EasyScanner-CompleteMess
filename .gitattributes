@@ -12,5 +12,6 @@ gradlew text eol=lf
 *.pdf binary
 *.glb binary
 *.FCStd binary
+*.sc binary
 # STEP is text, but keep it byte for byte as the CAD tool wrote it
 *.step -text
