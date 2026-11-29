@@ -5,6 +5,7 @@ import android.net.Uri
 import com.rawmechatronics.easyscanner.FrameResult.Calib
 import com.rawmechatronics.easyscanner.FrameResult.H
 import com.rawmechatronics.easyscanner.FrameResult.Photo
+import com.rawmechatronics.easyscanner.FrameResult.Place
 import com.rawmechatronics.easyscanner.FrameResult.PlaneAdvice
 import com.rawmechatronics.easyscanner.FrameResult.ScanStop
 import java.text.DecimalFormat
@@ -338,6 +339,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         // its session waits for Finish, and nothing more is scanned into it
         val stale = stop == ScanStop.SETUP_CHANGED || stop == ScanStop.BOARD_MOVED
         val mustFinish = full || stale || saveError != null && !s.scanOn
+        // the board's shape is checked anew before every scan (T-5-placed); Start waits for it
+        val placeCheck = if (s.sessionOpen) Place.IDLE else s.f(H.PLACE_CHECK).toInt()
         val calibrateLaser = PanelAction(ctx.getString(R.string.act_calibrate_laser), enabled = !s.finishing) {
             actions.openStep(Step.LASER)
         }
@@ -361,7 +364,7 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                     else -> R.string.act_start
                 }
             ),
-            enabled = !s.finishing,
+            enabled = !s.finishing && placeCheck != Place.CHECKING,
             icon = if (s.scanOn) R.drawable.ic_pause else R.drawable.ic_play_arrow,
         ) { actions.toggleScan() }
         return PanelContent(
@@ -386,6 +389,8 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 laserMoved -> Notice(ctx.getString(R.string.scan_laser_moved_notice), Notice.Level.WARNING)
                 // the core ended the last scan: say why until the next one starts
                 !s.sessionOpen && s.endedReason != null -> Notice(s.endedReason, Notice.Level.WARNING)
+                // the object hides too much of the board (T-5-placed-timeout)
+                placeCheck == Place.TIMED_OUT -> Notice(ctx.getString(R.string.place_unchecked), Notice.Level.INFO)
                 else -> r?.let { text.surfaceNotice(it) } ?: text.motionNotice(s.motion)
             },
             primary = when {

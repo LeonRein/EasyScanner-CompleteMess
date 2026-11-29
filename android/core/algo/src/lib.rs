@@ -29,6 +29,7 @@ pub mod laser;
 pub mod linalg;
 pub mod overlay;
 pub mod photo_session;
+pub mod placement_check;
 pub mod plane;
 pub mod plane_check;
 pub mod pnp;

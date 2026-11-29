@@ -738,6 +738,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 ?: getString(R.string.stall_no_board)
         }
         if (mode == ExpertMode.CAMERA) return null
+        // the board's shape is checked before Start (T-5-placed): the user holds still for it
+        if (!expert && r[H.PLACE_CHECK].toInt() == FrameResult.Place.CHECKING) {
+            return getString(R.string.place_checking, r[H.PLACE_VIEWS].toInt(), FrameResult.Place.VIEWS)
+        }
         when (r[H.LASER_STATE].toInt()) {
             FrameResult.Laser.OFF -> return getString(R.string.stall_laser_off)
             FrameResult.Laser.NONE -> return getString(R.string.stall_no_laser, laserColorLabel(st.laserColor))

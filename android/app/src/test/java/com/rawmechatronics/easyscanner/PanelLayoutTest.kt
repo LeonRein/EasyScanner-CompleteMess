@@ -17,10 +17,13 @@ import com.rawmechatronics.easyscanner.FrameResult.Calib
 import com.rawmechatronics.easyscanner.FrameResult.CalibFit
 import com.rawmechatronics.easyscanner.FrameResult.CalibPhase
 import com.rawmechatronics.easyscanner.FrameResult.H
+import com.rawmechatronics.easyscanner.FrameResult.Place
 import com.rawmechatronics.easyscanner.FrameResult.ScanStop
 import com.rawmechatronics.easyscanner.FrameResult.Surface
 import com.rawmechatronics.easyscanner.MotionCorrection.State
 import com.rawmechatronics.easyscanner.databinding.ActivityMainBinding
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -228,7 +231,23 @@ abstract class PanelLayoutTest(
     )
 
     @Test
-    fun scanPlaceTheObject() = check("scan-place", screen(Step.SCAN, ready, frame(*board)))
+    fun scanPlaceTheObject() = check("scan-place", screen(Step.SCAN, ready, frame(*board, H.PLACE_CHECK to Place.CONFIRMED.toFloat())))
+
+    @Test
+    fun scanStartWaitsForTheShapeCheck() {
+        val s = screen(Step.SCAN, ready, frame(*board, H.PLACE_CHECK to Place.CHECKING.toFloat(), H.PLACE_VIEWS to 1f))
+        assertFalse("Start waits for the shape check (T-5-placed)", guided.content(s).primary!!.enabled)
+        check("scan-place-checking", s)
+    }
+
+    @Test
+    fun scanStartsAnywayWhenTheBoardCannotBeChecked() {
+        val s = screen(Step.SCAN, ready, frame(*board, H.PLACE_CHECK to Place.TIMED_OUT.toFloat()))
+        val content = guided.content(s)
+        assertTrue("Start after the timeout (T-5-placed-timeout)", content.primary!!.enabled)
+        assertEquals(ctx.getString(R.string.place_unchecked), content.notice?.text)
+        check("scan-place-unchecked", s)
+    }
 
     @Test
     fun scanRunning() = check(

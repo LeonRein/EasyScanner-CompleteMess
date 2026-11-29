@@ -31,6 +31,7 @@ use scan_algo::keyframe::{Due, Hold, Miss, PoseTrack, TrackedPose, Trigger};
 use scan_algo::laser::{LaserDetector, LaserParams, Roi, YuvFrame};
 use scan_algo::overlay;
 use scan_algo::photo_session::{Cylinder, PhotoSession, SessionInfo};
+use scan_algo::placement_check::PlacementFrame;
 use scan_algo::plane::{PlaneCalibrator, PlaneFit};
 use scan_algo::plane_check::{PlaneCheck, PlaneVerdict};
 use scan_algo::recording::ScanOutcome;
@@ -251,6 +252,9 @@ pub struct Engine {
     ran: u32,
     /// The lens reports moving (`cmd::LENS`).
     lens_moving: bool,
+    /// The last frame ran in the scan's `place`: entering it starts the
+    /// shape check after placing (`T-5-placed`).
+    in_place: bool,
     /// The scan gate's verdicts on posed frames since the scan started.
     gate_stats: GateStats,
     /// The development recordings of the calibration and the open session
@@ -330,6 +334,7 @@ impl Engine {
             step: FlowStep::Expert,
             ran: 0,
             lens_moving: false,
+            in_place: false,
             gate_stats: GateStats::default(),
             #[cfg(feature = "recording")]
             record: record::DevRecord::default(),
@@ -663,7 +668,8 @@ impl Engine {
         let t_s = ts_ns as f64 * 1e-9;
         // not the scan verdict: its RMS is computed with the shape in use, so
         // a board laid down with another shape would starve its own re-measurement
-        let view_ok = quality.as_ref().is_some_and(|q| self.cfg.view_gate.check(q, image_speed).is_ok());
+        let geometry_ok = quality.as_ref().is_some_and(|q| self.cfg.view_gate.check_geometry(q).is_ok());
+        let view_ok = geometry_ok && self.cfg.view_gate.check_still(image_speed).is_ok();
         if self.k_ok() && self.allows(Row::ShapeViews) {
             self.mark(Row::ShapeViews);
             if let Some(p) = pose_res.as_ref().filter(|_| view_ok) {
@@ -673,6 +679,7 @@ impl Engine {
         if let Some(settled) = self.surface.step(&self.dir, t_s, &k) {
             self.surface_settled(settled);
         }
+        self.check_placement(t_s, w, image_speed, pose_res.as_ref().filter(|_| geometry_ok), &k);
 
         // ── camera calibration: one target pose at a time, taken when held ──
         // (still, by the calibration's own stricter limit: blur and the
@@ -880,6 +887,9 @@ impl Engine {
         let o = &mut self.out;
         o.set(h::STEP, f64::from(self.step.code()));
         o.set(h::RAN, f64::from(self.ran));
+        let (check, views) = self.surface.placement();
+        o.set(h::PLACE_CHECK, f64::from(check as i32));
+        o.set(h::PLACE_VIEWS, views as f64);
         o.set(h::T_TOTAL_MS, t0.elapsed().as_secs_f64() * 1e3);
         o.set(h::T_BOARD_MS, t_board.as_secs_f64() * 1e3);
         o.set(h::T_LASER_MS, t_laser.as_secs_f64() * 1e3);
@@ -1039,6 +1049,27 @@ impl Engine {
         self.announce_setup();
     }
 
+    /// The shape check after placing the object (docs/workflow.md,
+    /// `T-5-placed`): started on every entry to the scan's `place`, fed
+    /// its frames there, and stopped on leaving it.
+    fn check_placement(&mut self, t_s: f64, width_px: u32, image_speed: Option<f64>, pose: Option<&PoseResult>, k: &Intrinsics) {
+        let in_place = self.column() == Column::ScanPlace;
+        match (self.in_place, in_place) {
+            (false, true) => self.surface.start_placement_check(),
+            (true, false) => self.surface.stop_placement_check(),
+            _ => {}
+        }
+        self.in_place = in_place;
+        if !in_place || !self.k_ok() {
+            return;
+        }
+        let view = pose.map(PoseResult::surface_view);
+        let frame = PlacementFrame { t_s, width_px: f64::from(width_px), image_speed, view: view.as_ref() };
+        if let Some(settled) = self.surface.check_placement(&self.dir, &frame, k) {
+            self.surface_settled(settled);
+        }
+    }
+
     /// Report what came of a board-shape fit.
     fn surface_settled(&mut self, Settled { verdict, saved }: Settled) {
         let verdict_changed = verdict.changed_shape();
@@ -1061,7 +1092,10 @@ impl Engine {
             }
         };
         log::info!("{msg}");
-        if moved {
+        if moved && self.column() == Column::ScanPlace {
+            // before Start no session is open: nothing to close (`T-5-placed`)
+            self.board_shape_changed();
+        } else if moved {
             // the board was laid down anew: the cloud so far is in the old
             // placement's frame, and the laser lines were met on the old shape
             self.end_scan("board moved");
