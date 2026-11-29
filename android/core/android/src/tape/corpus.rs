@@ -260,3 +260,18 @@ fn baseline_diff(old: &Baseline, new: &Baseline) -> Vec<String> {
 fn fmt(v: Option<f32>) -> String {
     v.map_or("–".into(), |v| v.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    /// The repository's corpus (tests/field-corpus): every case replays as
+    /// its checks and baseline say.
+    #[test]
+    fn field_corpus_replays_as_expected() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/field-corpus");
+        let report = super::check(&dir, false).unwrap();
+        eprint!("{}", report.text());
+        assert!(report.passed(), "{}", report.text());
+    }
+}

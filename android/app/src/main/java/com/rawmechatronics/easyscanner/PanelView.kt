@@ -33,8 +33,8 @@ class PanelView(
     private val notice = StableLine<Notice>()
 
     init {
-        b.primaryAction.setOnClickListener { content?.primary?.takeIf { it.enabled }?.run?.invoke() }
-        b.secondaryAction.setOnClickListener { content?.secondary?.takeIf { it.enabled }?.run?.invoke() }
+        b.primaryAction.setOnClickListener { content?.primary?.let(::press) }
+        b.secondaryAction.setOnClickListener { content?.secondary?.let(::press) }
         b.overflowButton.setOnClickListener { showOverflow(it) }
         b.helpButton.setOnClickListener { content?.help?.let { showHelp(it) } }
     }
@@ -57,7 +57,9 @@ class PanelView(
         b.status.showText(c.status)
         b.detail.showText(c.detail)
         renderProgress(c.progress)
-        renderNotice(notice.update(c.notice, clock()))
+        val shown = notice.update(c.notice, clock())
+        renderNotice(shown)
+        devTools.panel(c, shown)
 
         b.primaryAction.showIf(c.primary != null)
         c.primary?.let { b.primaryAction.bind(it) }
@@ -147,7 +149,7 @@ class PanelView(
         actions.forEachIndexed { i, a -> menu.menu.add(0, i, i, a.label).isEnabled = a.enabled }
         menu.setOnMenuItemClickListener { item ->
             // the panel may have moved on while the menu was open
-            content?.overflow?.getOrNull(item.itemId)?.takeIf { it.enabled }?.run?.invoke()
+            content?.overflow?.getOrNull(item.itemId)?.let(::press)
             true
         }
         menu.show()
@@ -160,6 +162,12 @@ class PanelView(
             .setMessage(text)
             .setPositiveButton(android.R.string.ok, null)
             .show()
+    }
+
+    private fun press(a: PanelAction) {
+        if (!a.enabled) return
+        devTools.tap(a.label)
+        a.run()
     }
 
     private fun MaterialButton.bind(a: PanelAction) {

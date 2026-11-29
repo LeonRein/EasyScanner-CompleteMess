@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings of the debug build's development aids (docs/field-tape.md). -->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+    <PreferenceCategory android:title="Development (debug build)">
+        <SwitchPreferenceCompat
+            android:key="field_tape"
+            android:title="Field tape"
+            android:summary="Records each session for a replay on a computer: what the app showed and the engine said, a thumbnail a second, and full frames around each mark. Tap the red flag over the picture to mark a problem; long-press it to save the tapes to Download/EasyScanner/tapes."
+            android:defaultValue="false" />
+    </PreferenceCategory>
+</PreferenceScreen>

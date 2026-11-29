@@ -97,6 +97,11 @@ class FrameProcessor(filesDir: String, private val listener: Listener) : ImageRe
         }
     }
 
+    /** Run [block] on the core's thread with the engine handle; nothing while the core is down. */
+    fun withCore(block: (handle: Long) -> Unit) {
+        handler.post { if (handle != 0L) block(handle) }
+    }
+
     override fun onImageAvailable(reader: ImageReader) {
         val img = try {
             reader.acquireLatestImage()

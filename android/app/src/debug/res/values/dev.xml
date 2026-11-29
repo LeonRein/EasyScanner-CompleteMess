@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Resources of the debug build's development aids. -->
+<resources>
+    <string name="dev_mark_problem">Mark problem (field tape)</string>
+    <color name="dev_mark">#FFE53935</color>
+</resources>

@@ -233,10 +233,12 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         }
         applyInterface()
         setMode(ExpertMode.VIEW)
+        devTools.attach(this, processor, b.topActions)
     }
 
     override fun onResume() {
         super.onResume()
+        devTools.lifecycle("resume")
         mgr.registerAvailabilityCallback(cameraAvailability, main)
         when {
             ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> {
@@ -259,11 +261,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         closeCamera()
         gyro.stop()
         cameraLost = false
+        devTools.lifecycle("pause")
         super.onPause()
     }
 
     override fun onDestroy() {
         camera.quit()
+        devTools.detach()
         processor.release()
         super.onDestroy()
     }
@@ -800,6 +804,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         val r = processor.results.latest()
         val rd = readinessFrom(r)
         val step = wizard.update(rd)
+        devTools.step(step.name)
         stepBack.isEnabled = step != Step.BOARD && step != Step.DONE
         if (modeFor(step) != mode) {
             // setMode renders the panel itself, from a newer frame than r
