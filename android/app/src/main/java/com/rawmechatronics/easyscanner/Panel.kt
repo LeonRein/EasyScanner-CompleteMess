@@ -1,6 +1,7 @@
 package com.rawmechatronics.easyscanner
 
 import androidx.annotation.DrawableRes
+import com.rawmechatronics.easyscanner.FrameResult.H
 
 /**
  * What the scanner screen's bottom panel shows for the current guided step or
@@ -79,5 +80,26 @@ data class Notice(val text: String, val level: Level, val rank: Int = 0) {
 
 /** The pill over the top-left corner of the camera picture: is the board in view? */
 data class BoardStatus(val label: String, val kind: Kind) {
-    enum class Kind { FOUND, MISMATCH, NONE }
+    /** [BLURRED]: the confirmed board is there, but too blurred for a pose: the phone moves. */
+    enum class Kind { FOUND, MISMATCH, BLURRED, NONE }
+
+    companion object {
+        /**
+         * What the frame [r] says about the board. Markers of another board
+         * are a mismatch at any time. Before the board is confirmed
+         * ([boardConfirmed]), markers without a pose may also be another
+         * layout; once it is confirmed they are this board, blurred by
+         * motion, as is a board lost while the view moves fast.
+         */
+        fun kindOf(r: FrameResult, boardConfirmed: Boolean): Kind {
+            val markersOnly = !r.flag(H.DETECTED) && r[H.N_MARKERS] >= GuidedPanels.MISMATCH_MARKERS
+            return when {
+                r[H.FOREIGN_MARKERS] >= GuidedPanels.FOREIGN_MARKERS -> Kind.MISMATCH
+                r.flag(H.DETECTED) -> Kind.FOUND
+                markersOnly && !boardConfirmed -> Kind.MISMATCH
+                boardConfirmed && (markersOnly || r.viewMoving) -> Kind.BLURRED
+                else -> Kind.NONE
+            }
+        }
+    }
 }

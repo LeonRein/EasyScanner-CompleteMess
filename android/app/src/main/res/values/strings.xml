@@ -32,6 +32,7 @@
     <string name="board_status_found">Board found</string>
     <string name="board_status_mismatch">Wrong board?</string>
     <string name="board_status_none">No board in view</string>
+    <string name="board_status_blurred">Board blurred</string>
     <string name="debug_overlay_on">Debug overlay on</string>
     <string name="debug_overlay_off">Debug overlay off</string>
 
