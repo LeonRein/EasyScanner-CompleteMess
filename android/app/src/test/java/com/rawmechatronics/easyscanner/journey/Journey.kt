@@ -5,6 +5,7 @@ import android.app.Dialog
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.os.Looper
@@ -12,6 +13,7 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.preference.PreferenceManager
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.rawmechatronics.easyscanner.AppSettings
@@ -68,6 +70,8 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
         previewFrame.addView(preview, 1)
 
         val user = User(activity)
+        val tape = if (scenario.fieldTape) FieldTapeCheck(activity, watcher) else null
+        var calibrateFrom: Double? = null
         val calibrateTitle = activity.getString(R.string.title_calibrate)
         val laserTitle = activity.getString(R.string.title_laser)
         val dt = 1.0 / FPS
@@ -86,9 +90,15 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
             val r = shot?.result
             val found = watcher.see(screen, r, shot?.outline ?: FloatArray(0)).toMutableList()
             if (r != null && screen.stepTitle == calibrateTitle) found += checkCalibrateStep(screen, r)
+            if (screen.stepTitle == calibrateTitle) {
+                val from = calibrateFrom ?: t.also { calibrateFrom = it }
+                tape?.calibrating(t, from + TAPE_MARK_AFTER_S)?.let(found::add)
+            }
+            tape?.answer(t)?.let(found::add)
             log(screen, r, shot)
 
             val text = "${screen.stepTitle}|${screen.instruction}|${screen.status}|${screen.progressLabel}|${screen.notice}|${screen.primary}|${screen.dialog}"
+            if (text != lastText) found += checkControls(root, t)
             if (text != lastText || found.isNotEmpty() || t - lastShot >= SHOT_EVERY_S) {
                 val name = "%06.2f".format(t)
                 val picture = capture(root)
@@ -105,6 +115,7 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
             if (screen.stepTitle == laserTitle) {
                 // the calibration is done: the journey this harness follows ends at the laser for now
                 save(capture(root), File(moments, "end.png"), 1f, jpeg = false)
+                tape?.save(t)?.let { it.shot = "moments/end.png" }
                 break
             }
             // stuck for good: the person gives up half a minute after the watcher noticed
@@ -115,7 +126,7 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
         timeline.close()
         controller.pause().stop().destroy()
         val outcome = Outcome(reached, t, watcher.findings.toList(), out)
-        writeReport(outcome)
+        writeReport(outcome, tape)
         return outcome
     }
 
@@ -125,6 +136,7 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
         val a2 = AppSettings.BOARD_PRESETS.first { it.paper == "A2" }.board
         AppSettings.saveBoard(app, a2)
         shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
+        PreferenceManager.getDefaultSharedPreferences(app).edit().putBoolean(FIELD_TAPE_PREF, scenario.fieldTape).commit()
         gyroSensor = ShadowSensor.newInstance(Sensor.TYPE_GYROSCOPE)
         shadowOf(sensors).addSensor(gyroSensor)
     }
@@ -162,6 +174,48 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
             if (laser) watcher.report(s.t, "laser-while-calibrating", true, "The laser detector ran (and drew) during the camera calibration") else null,
             if (wrong.isNotEmpty()) watcher.report(s.t, "ran-while-calibrating", true, "Ran during the camera calibration: ${wrong.joinToString()}") else null,
         )
+    }
+
+    /**
+     * Controls that cover each other: two visible clickable controls (not
+     * the picture or a panel a tap goes through to), neither inside the
+     * other, whose bounds overlap. A button crowding another one is tapped
+     * by mistake.
+     */
+    private fun checkControls(root: View, t: Double): List<Finding> {
+        val controls = mutableListOf<Pair<View, Rect>>()
+        val largest = root.width * root.height * MAX_CONTROL_SHARE
+        fun walk(v: View) {
+            if (!v.isShown) return
+            if (v.isClickable && v.width > 0 && v.height > 0 && v.width * v.height < largest) {
+                val at = IntArray(2).also(v::getLocationInWindow)
+                controls += v to Rect(at[0], at[1], at[0] + v.width, at[1] + v.height)
+            }
+            if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+        }
+        walk(root)
+        fun contains(outer: View, inner: View): Boolean {
+            var p = inner.parent
+            while (p is View) {
+                if (p === outer) return true
+                p = p.parent
+            }
+            return false
+        }
+        val out = mutableListOf<Finding>()
+        for (i in controls.indices) for (j in i + 1 until controls.size) {
+            val (a, ra) = controls[i]
+            val (b, rb) = controls[j]
+            if (contains(a, b) || contains(b, a) || !Rect.intersects(ra, rb)) continue
+            watcher.report(t, "controls-overlap", true, "Controls overlap: ${describe(a)} and ${describe(b)}")?.let(out::add)
+        }
+        return out
+    }
+
+    private fun describe(v: View): String {
+        val name = runCatching { v.resources.getResourceEntryName(v.id) }.getOrNull()
+        val text = (v as? TextView)?.text?.takeIf { it.isNotBlank() } ?: v.contentDescription
+        return listOfNotNull(name, text?.let { "\"$it\"" }).joinToString(" ").ifEmpty { v.javaClass.simpleName }
     }
 
     /** The screen as the person reads it. */
@@ -252,7 +306,7 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
         timeline.newLine()
     }
 
-    private fun writeReport(o: Outcome) {
+    private fun writeReport(o: Outcome, tape: FieldTapeCheck?) {
         val md = buildString {
             appendLine("# User journey: ${scenario.name}")
             appendLine()
@@ -267,6 +321,13 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
             appendLine("## Taps")
             appendLine()
             for ((t, what) in taps) appendLine("- ${"%.1f".format(t)} s: $what")
+            if (tape != null) {
+                appendLine()
+                appendLine("## Field tape")
+                appendLine()
+                appendLine("- Mark problem: ${tape.markAnswer ?: "(not tapped)"}")
+                appendLine("- Save tapes: ${tape.saveAnswer ?: "(not saved)"}")
+            }
         }
         File(out, "report.md").writeText(md)
         val json = JSONArray(o.findings.map { f ->
@@ -309,6 +370,12 @@ internal class Journey(private val app: JourneyApp, private val scenario: SimCam
         const val READ_S = 1.5
         /** The person gives up this long after the flow got stuck (s). */
         const val GIVE_UP_S = 30.0
+        /** The tester marks a problem this long into the calibration (s). */
+        const val TAPE_MARK_AFTER_S = 10.0
+        /** A clickable view larger than this share of the screen is a surface, not a control. */
+        const val MAX_CONTROL_SHARE = 0.25
+        /** The debug build's field tape switch (FieldTape). */
+        const val FIELD_TAPE_PREF = "field_tape"
         private val LASER_LAYERS = setOf(Layer.LASER_RAW, Layer.LASER_IN, Layer.LASER_OUT, Layer.LASER_FIT)
         /**
          * Rows of the step x component matrix that never run in the

@@ -33,7 +33,7 @@ class UserJourneyTest {
     )
 
     @Test
-    fun aCarefulPersonGetsThroughTheCalibration() = journey(SimCamera.Scenario("careful"))
+    fun aCarefulPersonGetsThroughTheCalibration() = journey(SimCamera.Scenario("careful", fieldTape = true))
 
     @Test
     fun aShakyPersonInDimLightGetsThroughTheCalibration() =

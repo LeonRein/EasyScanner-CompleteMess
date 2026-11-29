@@ -56,8 +56,10 @@ else
   fi
 fi
 
-echo "== core with the simulation, for the host"
-(cd "$android/core" && cargo build --locked -p easyscanner-core --features sim --release)
+# the debug app's core features (the journey runs the debug build), plus the simulation
+debug="$(sed -n 's/^ *"debug" to listOf(\(.*\)),.*/\1/p' "$android/app/build.gradle.kts" | tr -d '" ')"
+echo "== core with the simulation and the debug features ($debug), for the host"
+(cd "$android/core" && cargo build --locked -p easyscanner-core --features "sim,$debug" --release)
 
 echo "== journeys"
 # no ABIs: the unit tests need no Android build of the core

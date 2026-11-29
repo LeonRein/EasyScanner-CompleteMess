@@ -32,6 +32,8 @@ internal class SimCamera(private val callbacks: CameraSource.Callbacks, scenario
         val exposureS: Double = 0.016,
         val light: String = "room",
         val seed: Long = 7,
+        /** The debug build's field tape is switched on (Settings → Development). */
+        val fieldTape: Boolean = false,
     ) {
         fun json() = """{"person":"$person","start_range_mm":$startRangeMm,"exposure_s":$exposureS,"light":"$light","seed":$seed}"""
     }

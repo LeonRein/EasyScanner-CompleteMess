@@ -88,9 +88,13 @@ jobs:
           workspaces: android/core
           key: journey-opencv-${{ env.OPENCV_VERSION }}
 
+      # the debug app's core features (the journey runs the debug build), plus the simulation
       - name: The core with the simulation, for the host
         working-directory: android/core
-        run: cargo build --locked -p easyscanner-core --features sim --release
+        run: |
+          debug=$(sed -n 's/^ *"debug" to listOf(\(.*\)),.*/\1/p' ../app/build.gradle.kts | tr -d '" ')
+          echo "debug features: $debug"
+          cargo build --locked -p easyscanner-core --features "sim,$debug" --release
 
       - uses: actions/setup-java@v6
         with:
