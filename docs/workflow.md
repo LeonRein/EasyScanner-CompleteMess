@@ -282,8 +282,14 @@ Each step lists, in order:
   2. OpenCV's flat-board solve gives the start values.
   3. Then one bundle adjustment fits fx, fy, cx, cy, k1, k2, the board's height
      polynomial (degree 3, else 2) and every view's pose (`fit_with_camera`).
-  4. Gates: RMS; a plausible K; σ(f) ≤ 0.2 % of f; and σ(height) ≤ 0.25 mm
-     over the covered board. Both σ come from the joint covariance.
+  4. Gates: RMS; a plausible K; σ(f)/f ≤ 0.05 mm / (0.085 · d); and
+     σ(height) ≤ 0.25 mm over the covered board. Both σ come from the joint
+     covariance. d is the median camera-to-corner distance of the views.
+     The focal gate is derived from the scan error with the laser plane
+     calibrated through the same K (`I-new-calibration` always refits it):
+     the scan RMS is then about 0.085 · e · d for a relative focal error e,
+     and the gate keeps that share at 0.05 mm. That is 0.29 % at 205 mm,
+     0.20 % at 300 mm and 0.15 % at 380 mm.
 - **Next best poses:**
   - When σ(f), σ(height) or the gyro misses its gate, candidates are scored.
     They are the 9 aimed points × (square-on, or tilted 30°/35° toward 8
@@ -299,6 +305,15 @@ Each step lists, in order:
     (`PLATFORM_MOUNT`); or the gyro is known to be unusable. A tilted pose,
     reached by turning the phone, is what the gyro fit needs, so a missing gyro
     fit is answered by more tilted targets, not by a separate instruction.
+  - After every solve the poses still needed per gate are estimated as
+    n · (σ/goal)² − n, for n views so far. The progress shows the result as
+    *about N more poses*.
+  - When the shape's estimate exceeds what the remaining rounds can give, K
+    is saved now with the shape *approximate* (Exit 2). No further rounds
+    are asked for the shape alone.
+  - When the focal estimate exceeds it, the step stops early with an honest
+    reason (`T-3-too-few-corners`). It does not ask for poses that cannot
+    reach the gate.
   - Up to four rounds. A round of next best poses adds 2 poses; a round of
     35° poses (too few views, RMS, implausible K) adds 4. So m runs from 13
     to at most 29. A growing m is intended: it is the one combined progress
@@ -329,7 +344,8 @@ Each step lists, in order:
     state. They use the same tolerance and the same hysteresis
     (*Steadiness* below); neither may turn green without the other.
   - Notice, at most one, in this order of precedence (highest first): the
-    solve failed because …; board not found; focus is settling; blurred
+    solve failed because …; board not found; too few corners in view; focus
+    is settling; blurred
     (left the focus distance); hold the phone still; more poses follow
     because …. A higher notice replaces a lower one at once; otherwise every
     notice stays its 2.5 s minimum (P9), so two causes never make the slot
@@ -377,6 +393,12 @@ Each step lists, in order:
     says *Hold the phone still*. The pose stays.
   - `T-3-board-lost`: a frame without the board changes nothing. After 0.15 s
     the notice reads *Board not found*. After 0.5 s the hold starts over.
+  - `T-3-few-corners`: a fitting pose with fewer corners in view than a
+    view needs (8) is not blur. The core reports it apart
+    (`calib_fit::CORNERS`, record verdict `holding_few_corners`), and the
+    notice reads *Too few corners in view: show more of the board*, never
+    *blurred*. On a board whose squares are too big for the distance this is
+    what the user sees most; `T-3-too-few-corners` then names the cause.
   - `T-3-blurred`: the board is blurred at an otherwise fitting pose. The view
     is not taken, and the notice says the phone left the focus distance.
   - `T-3-skip`: *Skip this pose* moves on. Skipped poses come back once
@@ -392,6 +414,19 @@ Each step lists, in order:
     dropped, and the notice says *The camera changed its picture size; the
     poses start again*. Settings that change the size (size cap, frame rate)
     take effect only where the size is ALLOWED, and say so when changed.
+  - `T-3-too-few-corners`: checked once, after a solve, when the focal
+    estimate above exceeds the views the plan can still collect (rounds
+    included). There is no early check from corner counts: Leon's first
+    three views had 11, 11, 12 sharp corners in a session that reaches K at
+    15 views, and 9, 11, 11 in one that cannot, so only the solve's σ tells a
+    workable setup from a hopeless one. Holds with fewer than 8 corners
+    already get `T-3-few-corners`. The step then stops,
+    keeps the views, and says *At this
+    distance the squares are too big for enough sharp corners. Print a board
+    with squares of at most X mm, or focus farther away.* X = d · W / (7 · f),
+    for W the frame width in pixels, so that 7 squares span the picture.
+    Actions: *Open the Focus step* and *Other board*; *Continue anyway* keeps
+    collecting up to the plan's end.
   - `T-3-solve-rejected`:
     - σ(f), σ(height) or the gyro out of its gate brings the next best poses.
     - Too few views, the RMS, or an implausible K adds four poses tilted 35°.
@@ -591,13 +626,19 @@ Each step lists, in order:
     them, and fits beside an object stay loose (σ 0.35–0.5 mm, above the
     0.25 mm gate). The monitor therefore alternates its long-term fit with a
     pool of the views of the last 2 s that pass the view gate (8 ChArUco
-    corners). The pool is fitted once it holds at least 3 views and 24 corner
-    observations spread over at least a third of the board in each axis.
-    A fit, pooled or long-term, that differs from the current shape by more
-    than 3·hypot(σ_old, σ_new) counts as a change even when it is loose. A
-    loose fit never verifies or refines a shape. Fewer views means *no
-    judgement*, never *moved*. The pool is also what verifies a stand-in
-    shape during a scan.
+    corners). The pool is checked once it holds at least 3 views and 24
+    corner observations spread over at least a third of the board along one
+    axis (any extent across it).
+    - *Changed*: a fit, pooled or long-term, that differs from the current
+      shape by more than 3·hypot(σ_old, σ_new) counts as a change even when
+      it is loose (σ above the 0.25 mm gate).
+    - *Unchanged*: a pool whose corners the current shape explains within
+      1.5 × its own RMS (or + 0.15 px, whichever is larger) confirms the
+      shape where the pool has corners. This residual check needs no tight
+      fit. A loose fit never refines a shape.
+    - A stand-in shape counts as verified once such confirmations cover the
+      board region under the scanned points.
+    - Fewer views means *no judgement*, never *moved*.
   - `T-5-board-lost`: a frame without the board keeps no points and does not
     feed the plane check. After 2 s the hint reads *Keep part of the board in
     view*. The scan keeps running.
@@ -986,3 +1027,9 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
 30. A board bent differently during the calibration pass is not detected:
     the solve passes its RMS gate with views of two shapes
     (`T-3-board-moved`).
+31. The gyro fit is a plain least-squares fit over all pose pairs, so a board
+    turned on the table during the pass biases it (`T-3-board-moved`).
+32. The focal gate is a fixed 0.2 % of f; there is no estimate of the poses
+    still needed and no too-few-corners stop (4.3, `T-3-too-few-corners`).
+33. A hold with fewer than 8 corners in view is shown as blurred; there is no
+    CORNERS check (`T-3-few-corners`).

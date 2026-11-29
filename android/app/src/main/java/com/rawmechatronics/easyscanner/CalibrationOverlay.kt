@@ -229,10 +229,14 @@ class CalibrationOverlay(private val dp: Float) {
         ring.color = if (tilted) green else Color.WHITE
         ring.pathEffect = if (tilted) null else dashedFine
         canvas.drawCircle(cx + tx, cy + ty, ringR, ring)
-        val bLen = hypot(bx, by)
-        val clamp = if (bLen > outer) outer / bLen else 1f
-        ball.color = if (tilted) green else ballColor
-        canvas.drawCircle(cx + bx * clamp, cy + by * clamp, BALL_RADIUS * dp, ball)
+        // no ball without a measured tilt (the frame after a capture): drawn in
+        // the middle it would claim the phone is held square-on
+        if (!r[H.CALIB_BALL_X].isNaN() && !r[H.CALIB_BALL_Y].isNaN()) {
+            val bLen = hypot(bx, by)
+            val clamp = if (bLen > outer) outer / bLen else 1f
+            ball.color = if (tilted) green else ballColor
+            canvas.drawCircle(cx + bx * clamp, cy + by * clamp, BALL_RADIUS * dp, ball)
+        }
         canvas.drawText(tiltLabel, cx, top + size + 12 * dp, label)
     }
 
