@@ -39,8 +39,11 @@ impl Default for ScanGateCfg {
             // synthetic views fit at < 0.5 px; a real phone at 1080p well
             // under 1 px — 1.5 lets through all but the clearly broken
             max_reproj_px: 1.5,
-            // a third of the 8x8 board's 49 inner corners
-            min_corners: 16,
+            // at scanning distance, with the focus locked there and the
+            // object in the middle, a partial view shows about a dozen
+            // corners (docs/workflow.md 1.3); the pose checks (RMS, IPPE
+            // margin) judge whether they pin the pose down
+            min_corners: 10,
             // board.rs already treats < 3 as ambiguous and disambiguates
             // against the previous pose; below 1.5 that guess is weak
             min_ippe_margin: 1.5,
@@ -215,7 +218,7 @@ impl ViewGateCfg {
 }
 
 /// Running tally of the gate's verdicts during a scan.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct GateStats {
     pub kept: u64,
     pub pose_rms: u64,
@@ -260,7 +263,7 @@ mod tests {
         let g = ScanGateCfg::default();
         assert_eq!(g.check(&FrameQuality { reproj_rms: 2.0, ..good() }), Err(Reject::PoseRms));
         assert_eq!(g.check(&FrameQuality { reproj_rms: f64::NAN, ..good() }), Err(Reject::PoseRms));
-        assert_eq!(g.check(&FrameQuality { corners: 10, ..good() }), Err(Reject::FewCorners));
+        assert_eq!(g.check(&FrameQuality { corners: 9, ..good() }), Err(Reject::FewCorners));
         assert_eq!(g.check(&FrameQuality { margin: 1.1, ..good() }), Err(Reject::Ambiguous));
         assert_eq!(g.check(&FrameQuality { margin: f64::NAN, ..good() }), Err(Reject::Ambiguous), "iterative fallback");
         assert_eq!(g.check(&FrameQuality { speed: Some((300.0, 5.0)), ..good() }), Err(Reject::Moving));

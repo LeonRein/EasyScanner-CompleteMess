@@ -101,6 +101,10 @@ pub struct PoseTrack {
 }
 
 impl PoseTrack {
+    /// Longest board loss (two or three frames at 30 fps) a speed is
+    /// measured across.
+    pub const MAX_POSE_GAP_NS: i64 = 100_000_000;
+
     /// Exact-match tolerance: one timestamp may be rounded differently by
     /// the two outputs of a request.
     const EXACT_NS: i64 = 1_000_000;
@@ -186,20 +190,23 @@ impl PoseTrack {
     /// Camera speed (mm/s, deg/s) between the newest frame and the frame
     /// about `window_ns` before it — a window, not the last frame pair, so
     /// the per-frame pose jitter does not read as motion. `None` until the
-    /// board has been seen through the whole window.
+    /// board has been seen through the whole window. A partial, half
+    /// occluded view loses the board for a frame now and then: gaps up to
+    /// [`Self::MAX_POSE_GAP_NS`] are bridged, a longer loss starts over.
     pub fn speed(&self, window_ns: i64) -> Option<(f64, f64)> {
         let b = self.latest()?;
         let since = b.ts_ns - window_ns;
-        // the oldest posed frame inside the window, with no board loss in between
+        // the oldest posed frame inside the window, with no long board loss in between
         let mut a = None;
-        for (t, p) in self.frames.iter().rev() {
-            match p {
-                Some(p) if *t >= since => a = Some(*p),
-                Some(p) => {
-                    a = Some(*p);
-                    break;
-                }
-                None => return None,
+        let mut newer = b.ts_ns;
+        for p in self.frames.iter().rev().filter_map(|(_, p)| p.as_ref()) {
+            if newer - p.ts_ns > Self::MAX_POSE_GAP_NS {
+                return None;
+            }
+            newer = p.ts_ns;
+            a = Some(*p);
+            if p.ts_ns < since {
+                break;
             }
         }
         let a = a?;
@@ -405,6 +412,25 @@ mod tests {
         t.push(5_000, tracked(5_000, [0.0; 3], 0.0));
         t.push(100, tracked(100, [0.0; 3], 0.0));
         assert_eq!(t.frames.len(), 1);
+    }
+
+    #[test]
+    fn speed_bridges_a_dropped_frame_but_not_a_lost_board() {
+        let mut t = PoseTrack::new(32);
+        for i in 0..10 {
+            // one frame in five without a pose, as in an occluded partial view
+            let pose = (i % 5 != 2).then(|| tracked(i * FRAME, [i as f64, 0.0, -300.0], 0.0)).flatten();
+            t.push(i * FRAME, pose);
+        }
+        let (v, _) = t.speed(Trigger::SPEED_WINDOW_NS).unwrap();
+        assert!((v - 30.0).abs() < 0.5, "{v}");
+        // five frames (~170 ms) without the board
+        let mut t = PoseTrack::new(32);
+        for i in 0..12 {
+            let pose = (!(3..8).contains(&i)).then(|| tracked(i * FRAME, [0.0, 0.0, -300.0], 0.0)).flatten();
+            t.push(i * FRAME, pose);
+        }
+        assert!(t.speed(Trigger::SPEED_WINDOW_NS).is_none());
     }
 
     #[test]

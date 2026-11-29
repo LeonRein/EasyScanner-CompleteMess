@@ -18,9 +18,10 @@ import kotlin.math.roundToInt
  * status onto the preview. It is rendered every few frames, so every setter
  * skips unchanged values: no relayout, and no repeated TalkBack announcements.
  *
- * The notice and the coaching line come from live readings that may change
- * every frame; they pass through a [StableLine] each, so whatever shows stays
- * long enough to read. [clock] is the time base for that (uptime in ms).
+ * The notice comes from live readings that may change every frame; it
+ * passes through a [StableLine], so whatever shows stays long enough to
+ * read (the coaching line is kept steady by its caller). [clock] is the
+ * time base for that (uptime in ms).
  */
 class PanelView(
     private val b: ActivityMainBinding,
@@ -30,7 +31,6 @@ class PanelView(
     private val ctx = b.root.context
     private var content: PanelContent? = null
     private val notice = StableLine<Notice>()
-    private val coach = StableLine<String>()
 
     init {
         b.primaryAction.setOnClickListener { content?.primary?.takeIf { it.enabled }?.run?.invoke() }
@@ -72,7 +72,7 @@ class PanelView(
         if (b.stepProgress.progress != index + 1) {
             b.stepProgress.setProgressCompat(index + 1, true)
             // what was said about the last step is of no use on this one
-            clearLiveLines()
+            clearNotice()
         }
     }
 
@@ -91,14 +91,11 @@ class PanelView(
         }
     }
 
-    /** The coaching line over the preview, or none. */
-    fun renderCoach(text: String?) = b.coach.showText(coach.update(text, clock()))
+    /** The coaching line over the preview, or none; the caller keeps it steady ([StableHint]). */
+    fun renderCoach(text: String?) = b.coach.showText(text)
 
-    /** Drop the notice and the coaching line at once, e.g. when another step comes on screen. */
-    fun clearLiveLines() {
-        notice.reset()
-        coach.reset()
-    }
+    /** Drop the notice at once, e.g. when another step comes on screen. */
+    fun clearNotice() = notice.reset()
 
     private fun renderProgress(p: Progress?) {
         b.progressRow.showIf(p != null)

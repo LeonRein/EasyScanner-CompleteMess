@@ -12,12 +12,13 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use opencv::core::{CV_8UC1, Mat, Point2f, Vector};
-use scan_algo::atomic_file::write_atomic;
+use scan_algo::atomic_file::{write_atomic, write_bytes_atomic};
 use scan_algo::calib_guide::{Phase, RangeHint, TargetState};
 use scan_algo::cloud::PointCloud;
+use scan_algo::cloud_filter::{self, CleanStats};
 use scan_algo::config::{self, BoardSpec, Config, IntrinsicsFile, SavedPlane};
 use scan_algo::corner_sharpness::{MAX_SHARP_SIGMA_PX, edge_sigma, is_sharp};
 use scan_algo::focus::laplacian_variance;
@@ -87,6 +88,14 @@ pub mod cmd {
 
 /// The Z-up cloud a session keeps next to orbiter-native's `laser.ply`.
 const SESSION_SCAN_PLY: &str = "scan.ply";
+/// What the session's clouds are and how they were measured.
+const SESSION_SUMMARY: &str = "scan.json";
+
+/// A running scan writes its cloud into the open session at least this
+/// often, so a crash or a dead battery loses at most this much of a sweep.
+const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
+/// ... and never spends more than 1/this of the scan's time writing it.
+const CHECKPOINT_DUTY: u32 = 20;
 
 /// Points drawn from the accumulated cloud each frame.
 const PREVIEW_POINTS: usize = 4000;
@@ -183,6 +192,10 @@ pub struct Engine {
     cloud: PointCloud,
     /// The cloud has points the open session (or, with none open, any session) has not written.
     cloud_unsaved: bool,
+    /// The open session's points were measured with a setup that has since
+    /// changed and could not be written: they wait for Finish, and no
+    /// scan adds to them.
+    cloud_stale: bool,
     preview: Vec<[f32; 3]>,
     frame_no: u64,
     laser: LaserDetector,
@@ -224,6 +237,15 @@ pub struct Engine {
     gate_stats: GateStats,
     /// The open session's raw recording, when sessions are recorded.
     recorder: Option<SessionRecorder>,
+    /// When a running scan next writes its cloud into the open session.
+    checkpoint_due: Instant,
+    /// Why the open session's cloud could not be written last time (a full
+    /// disk): a Finish that failed keeps the session open, a checkpoint that
+    /// failed keeps scanning. Cleared by the next write that succeeds and
+    /// when the session closes.
+    save_error: Option<String>,
+    /// Points of the cloud in the open session's `laser.ply`.
+    laser_written: usize,
 }
 
 impl Engine {
@@ -255,6 +277,7 @@ impl Engine {
             scan_on: false,
             scan_stop: scan_stop::NONE,
             cloud_unsaved: false,
+            cloud_stale: false,
             preview: Vec::new(),
             frame_no: 0,
             laser: LaserDetector::default(),
@@ -287,6 +310,9 @@ impl Engine {
             stripe_seen: VecDeque::new(),
             gate_stats: GateStats::default(),
             recorder: None,
+            checkpoint_due: Instant::now(),
+            save_error: None,
+            laser_written: 0,
             cfg,
         };
         e.reload_calibrations(true);
@@ -446,21 +472,40 @@ impl Engine {
     /// through changed (`why`). Whatever the cloud holds is in the old
     /// setup's frame: it goes into the session's files, if one is open,
     /// and never into a later scan. The reason says which of the two
-    /// happened to the points.
+    /// happened to the points. Points that cannot be written (a full disk)
+    /// keep their session open instead: nothing more is scanned into it
+    /// ([`Self::cloud_stale`]), and Finish writes it once there is room.
     fn end_scan(&mut self, why: &str) {
         let session = self.photos.is_some();
-        let had_points = self.scan_on || !self.cloud.is_empty();
+        // points a Finish already wrote are no loss
+        let had_points = self.scan_on || self.cloud_unsaved;
         self.scan_on = false;
+        if session
+            && self.cloud_unsaved
+            && let Err(e) = self.write_session_clouds()
+        {
+            let reason = io_reason(&e);
+            log::warn!("{why}: the scan could not be written: {reason}");
+            self.msgs.scan = format!("scan stopped: {why} — its points could NOT be saved: {reason}");
+            self.save_error = Some(reason);
+            self.cloud_stale = true;
+            self.scan_stop = scan_stop::SETUP_CHANGED;
+            self.events |= ev::MESSAGES;
+            return;
+        }
         // closing the session clears its reason: the one set below is this end's
         self.close_photos(why);
+        // a write that failed in closing leaves the points unsaved: they go all the same
+        let saved = session && !self.cloud_unsaved;
         if session || had_points {
-            self.scan_stop = if session { scan_stop::SETUP_CHANGED } else { scan_stop::SETUP_DISCARDED };
+            self.scan_stop = if saved { scan_stop::SETUP_CHANGED } else { scan_stop::SETUP_DISCARDED };
             self.msgs.scan = format!("scan ended: {why}");
             self.events |= ev::MESSAGES;
         }
         self.cloud.clear();
         self.preview.clear();
         self.cloud_unsaved = false;
+        self.laser_written = 0;
     }
 
     /// The calibration frames are processed with, for the session's recording.
@@ -634,9 +679,10 @@ impl Engine {
 
         // ── camera calibration: one target pose at a time, taken when held ──
         // (still: blur and the rolling shutter's shear would go into K)
+        // held still: the picture neither smeared nor sheared by the rolling shutter
+        let still = self.cfg.view_gate.check_still(image_speed).is_ok();
         self.calib_step = None;
         if self.calib.collecting() {
-            let still = self.cfg.view_gate.check_still(image_speed).is_ok();
             let frame = CalibFrame {
                 ts_ns,
                 wh: (w, hgt),
@@ -696,12 +742,16 @@ impl Engine {
         }
 
         // ── laser-plane calibration: on-board stripes across tilts ──
+        // a line counts only while the phone is held still: blur and the
+        // rolling shutter's shear go into a moving frame's pose, and lines
+        // from a sweep share one error the jackknife cannot see
         if self.plane_active
             && plane_pose_ok
+            && still
             && let Some(s) = &board_stripe
         {
             let before = self.plane_cal.n_lines();
-            let n_lines = self.plane_cal.add(&s.cam_pts);
+            let n_lines = self.plane_cal.add(&s.cam_pts, t_s);
             // only a new line changes the status: a fit's verdict stays
             // readable until the next line is in
             if n_lines != before {
@@ -728,6 +778,7 @@ impl Engine {
             // a frame that fails the gate is classified and shown, never kept
             let keep = self.scan_on && scan_verdict == Some(Ok(()));
             let (cloud, px, scan_on, surface) = (&mut self.cloud, &self.laser_px, keep, self.surface.surface());
+            let beside = colour_offset(px, f.width());
             stripe::to_laser_plane(px, &k, n, d, |i, x| {
                 // the point in the camera frame of the instant the pose describes
                 let x = correction.as_ref().map_or(x, |c| c.stripe_point(x, px[i][1] as f64));
@@ -736,7 +787,7 @@ impl Engine {
                     inside[i] = true;
                     if scan_on {
                         let (u, v) = (px[i][0].round() as usize, px[i][1].round() as usize);
-                        if cloud.push(b, f.rgb_at(u, v)) {
+                        if cloud.push(b, surface_colour(f, (u, v), beside)) {
                             pushed = true;
                         } else {
                             full = true;
@@ -766,10 +817,16 @@ impl Engine {
                 && scan_verdict == Some(Ok(()))
                 && let Some(s) = &board_stripe
             {
-                self.plane_check.observe(&s.cam_pts, (n, d));
+                // only the stripe the board shows its corners around: an
+                // object, however flat, hides the corners under it
+                let corners: Vec<[f32; 2]> = self.tracker.corners.iter().map(|c| [c.x, c.y]).collect();
+                let on_board = stripe::near_corners(&s.footprint_px, &corners);
+                let pts: Vec<V3> = s.footprint_cam_pts.iter().zip(&on_board).filter(|&(_, &b)| b).map(|(&p, _)| p).collect();
+                self.plane_check.observe(&pts, (n, d));
                 self.stop_if_laser_moved();
             }
         }
+        self.checkpoint_if_due();
         if self.cloud.is_empty() {
             self.preview.clear();
         } else if self.preview.is_empty() || self.frame_no.is_multiple_of(10) {
@@ -1036,10 +1093,9 @@ impl Engine {
         if moved {
             // the board was laid down anew: the cloud so far is in the old
             // placement's frame, and the laser lines were met on the old shape
-            let session = self.photos.is_some();
             self.end_scan("board moved");
-            // its points went into the session's files; without one, end_scan's reason says they were dropped
-            if session {
+            // its points went into the session's files; when they did not, end_scan's reason says they were dropped
+            if self.scan_stop == scan_stop::SETUP_CHANGED {
                 self.scan_stop = scan_stop::BOARD_MOVED;
             }
             self.board_shape_changed();
@@ -1220,7 +1276,7 @@ impl Engine {
         o.set(h::PLANE_ADVICE, plane_advice);
         o.set(h::PLANE_LINES, self.plane_cal.n_lines() as f64);
         o.set(h::PLANE_TARGET, self.plane_cal.min_lines as f64);
-        o.set(h::PLANE_SPREAD, self.plane_cal.spread());
+        o.set(h::PLANE_SPREAD, self.plane_cal.spread_mm());
         o.set(h::PLANE_RMS, self.plane_cal.last_rms.unwrap_or(f64::NAN));
         o.set(h::PLANE_OK, plane_ok as u8 as f64);
         o.set(h::PLANE_STALE, (self.plane.is_some() && !plane_ok) as u8 as f64);
@@ -1298,9 +1354,11 @@ impl Engine {
         }
     }
 
-    /// The scan's cloud, for tests that need points without rendering an object.
+    /// The scan's cloud, for tests that need points without rendering an
+    /// object; what they push counts as not yet written.
     #[cfg(test)]
     pub(crate) fn cloud_mut(&mut self) -> &mut PointCloud {
+        self.cloud_unsaved = true;
         &mut self.cloud
     }
 
@@ -1373,20 +1431,22 @@ impl Engine {
                 }
             }
             cmd::SCAN_START => {
-                if !self.k_ok() {
+                if self.cloud_stale {
+                    "this scan's points were measured before the setup changed — finish it first".to_string()
+                } else if !self.k_ok() {
                     "calibrate the camera at this focus first".to_string()
                 } else if self.plane.is_none() {
                     "calibrate the laser plane first".to_string()
                 } else if self.usable_plane().is_none() {
                     "the laser plane was fitted with another camera calibration — calibrate it again".to_string()
                 } else if self.cloud.is_full() {
-                    // resuming would stop again at the first stripe: only finishing goes on
+                    // the next frame would stop it again
                     self.scan_stop = scan_stop::CLOUD_FULL;
-                    "the point cloud is full — finish the scan".to_string()
+                    format!("the point cloud is full ({} points) — finish this scan", self.cloud.len())
                 } else {
                     self.scan_on = true;
                     self.scan_stop = scan_stop::NONE;
-                    self.gate_stats = GateStats::default();
+                    self.checkpoint_due = Instant::now() + CHECKPOINT_INTERVAL;
                     self.plane_check.reset();
                     self.plane_active = false;
                     self.calib.pause();
@@ -1410,6 +1470,10 @@ impl Engine {
                 self.cloud.clear();
                 self.preview.clear();
                 self.cloud_unsaved = false;
+                self.cloud_stale = false;
+                self.save_error = None;
+                self.laser_written = 0;
+                self.gate_stats = GateStats::default();
                 self.scan_on = false;
                 // a checkpoint already on disk would bring the points back on finish
                 match self.remove_session_clouds() {
@@ -1426,7 +1490,7 @@ impl Engine {
             }
             cmd::EXPORT_PLY => self.export_ply(arg),
             cmd::PHOTOS_START => self.open_photos(arg),
-            cmd::PHOTOS_STOP => self.close_photos("stopped"),
+            cmd::PHOTOS_STOP => self.finish_session(),
             cmd::PHOTO_SNAP => {
                 if self.photos.is_none() {
                     "start photos first".to_string()
@@ -1491,23 +1555,60 @@ impl Engine {
             return "nothing to export yet".to_string();
         }
         match self.write_scan_ply(Path::new(path)) {
-            Ok(n) => format!("exported {n} pts -> {path}"),
+            Ok(st) => format!("exported {} pts ({} raw) -> {path}", st.merged - st.isolated, st.raw_points),
             Err(e) => format!("export failed: {e}"),
         }
     }
 
-    /// The cloud as a Z-up PLY over the board, through a temporary file so a
-    /// reader never finds half of one.
-    fn write_scan_ply(&self, path: &Path) -> std::io::Result<usize> {
+    /// The cloud, cleaned ([`cloud_filter`]), as a Z-up PLY over the board,
+    /// through a temporary file so a reader never finds half of one.
+    fn write_scan_ply(&self, path: &Path) -> std::io::Result<CleanStats> {
         // Z up over the board: OpenCV's board +Z points away from the camera, so
         // in the board frame objects sit at -Z and viewers show them upside down
         let frame = FaceOutFrame::cornered(self.cfg.board.height_mm());
-        write_atomic(path, |w| self.cloud.write_ply_in(w, &frame))
+        let (clean, stats) = cloud_filter::clean(&self.cloud, &self.cfg.export_clean);
+        log::info!("scan.ply: {} raw points, {} voxels, {} isolated dropped", stats.raw_points, stats.merged, stats.isolated);
+        write_atomic(path, |w| clean.write_ply_in(w, &frame))?;
+        Ok(stats)
+    }
+
+    /// `scan.json`: what the session's clouds are and what they were
+    /// measured through, so a scan can be judged and reused without the app.
+    fn scan_summary(&self, clean: &CleanStats) -> serde_json::Value {
+        let b = self.cfg.board;
+        let k = &self.k_base;
+        serde_json::json!({
+            "schema": "easyscanner.scan/1",
+            "units": "mm",
+            SESSION_SCAN_PLY: {
+                "frame": "the board frame turned Z up: x along the board, y = board height - board y, z up from the board surface",
+                "points": clean.merged - clean.isolated,
+                "raw_points": clean.raw_points,
+                "voxel_mm": self.cfg.export_clean.voxel_mm,
+                "isolated_dropped": clean.isolated,
+            },
+            "laser.ply": { "frame": "board centre, z out of the printed face (orbiter-recon)", "points": clean.raw_points },
+            "board": { "squares_x": b.squares_x, "squares_y": b.squares_y, "square_mm": b.square_mm, "marker_mm": b.marker_mm },
+            "board_shape": self.surface.measured().map(|m| serde_json::json!({
+                "peak_to_valley_mm": m.surface.peak_to_valley(b.width_mm(), b.height_mm()),
+                "height_sigma_mm": m.height_sigma_mm,
+            })),
+            "camera": {
+                "id": self.cfg.camera.id,
+                "calibrated_in_session": self.k_ok(),
+                "focus_diopters": self.cfg.camera.focus_diopters,
+                "intrinsics": { "width": k.width, "height": k.height, "fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "dist": k.dist },
+            },
+            "laser_plane": self.usable_plane().map(|(n, d)| serde_json::json!({ "n": n, "d": d, "frame": "camera, mm" })),
+            "frames": self.gate_stats,
+        })
     }
 
     /// Write the cloud into the open session (`laser.ply` for orbiter-recon,
     /// `scan.ply` Z up) when it has points the session lacks, so leaving the
     /// screen or a killed process loses nothing. Returns a note for the status line.
+    /// Pausing, or the app leaving the screen: what the scan holds goes
+    /// into the session's `laser.ply`, in case the process does not come back.
     fn checkpoint(&mut self) -> String {
         if let Some(r) = &mut self.recorder {
             r.flush();
@@ -1515,31 +1616,90 @@ impl Engine {
         if self.photos.is_none() || self.cloud.is_empty() {
             return String::new();
         }
-        if !self.cloud_unsaved {
-            return ", saved".to_string();
+        if self.laser_written == self.cloud.len() {
+            return match &self.save_error {
+                None => ", saved".to_string(),
+                Some(why) => format!(", NOT saved: {why}"),
+            };
         }
-        match self.write_session_clouds() {
-            Ok(_) => ", saved".to_string(),
-            Err(e) => format!(", NOT saved: {e}"),
+        // the raw laser.ply only: the cleaned scan.ply takes seconds on a
+        // large cloud and is written when the scan is finished
+        match self.write_session_laser() {
+            Ok(_) => {
+                if self.save_error.take().is_some() {
+                    self.events |= ev::MESSAGES;
+                }
+                ", saved".to_string()
+            }
+            Err(e) => {
+                let why = io_reason(&e);
+                self.save_error = Some(why.clone());
+                self.events |= ev::MESSAGES;
+                format!(", NOT saved: {why}")
+            }
         }
     }
 
     fn write_session_clouds(&mut self) -> std::io::Result<usize> {
+        let n = self.write_session_laser()?;
+        let Some(s) = &self.photos else { return Ok(0) };
+        let clean = self.write_scan_ply(&s.dir().join(SESSION_SCAN_PLY))?;
+        write_bytes_atomic(&s.dir().join(SESSION_SUMMARY), serde_json::to_string_pretty(&self.scan_summary(&clean))?)?;
+        self.cloud_unsaved = false;
+        self.save_error = None;
+        Ok(n)
+    }
+
+    /// Only the raw `laser.ply` of the open session: quick enough for a
+    /// running scan's checkpoint, and all a crash needs to keep.
+    fn write_session_laser(&mut self) -> std::io::Result<usize> {
         let Some(s) = &self.photos else { return Ok(0) };
         let n = s.write_laser(&self.cloud)?.unwrap_or(0);
-        self.write_scan_ply(&s.dir().join(SESSION_SCAN_PLY))?;
-        self.cloud_unsaved = false;
+        self.laser_written = self.cloud.len();
         Ok(n)
+    }
+
+    /// A running scan's periodic checkpoint (see [`CHECKPOINT_INTERVAL`]).
+    /// A failure is reported and retried at the next interval; the points
+    /// stay in memory either way.
+    fn checkpoint_if_due(&mut self) {
+        let new_points = self.cloud.len() != self.laser_written;
+        if !(self.scan_on && new_points && self.photos.is_some()) || Instant::now() < self.checkpoint_due {
+            return;
+        }
+        let t0 = Instant::now();
+        let res = self.write_session_laser();
+        let took = t0.elapsed();
+        self.checkpoint_due = Instant::now() + CHECKPOINT_INTERVAL.max(took * CHECKPOINT_DUTY);
+        match res {
+            Ok(_) if self.save_error.is_some() => {
+                // the disk takes the points again
+                self.save_error = None;
+                self.msgs.scan = "scanning…".to_string();
+                self.events |= ev::MESSAGES;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                log::warn!("scan checkpoint failed: {e}");
+                let why = io_reason(&e);
+                self.msgs.scan = format!("scanning — the points so far could NOT be saved: {why}");
+                self.save_error = Some(why);
+                self.events |= ev::MESSAGES;
+            }
+        }
     }
 
     /// Remove the open session's checkpointed clouds.
     fn remove_session_clouds(&self) -> std::io::Result<()> {
         let Some(s) = &self.photos else { return Ok(()) };
         s.remove_laser()?;
-        match fs::remove_file(s.dir().join(SESSION_SCAN_PLY)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+        for name in [SESSION_SCAN_PLY, SESSION_SUMMARY] {
+            match fs::remove_file(s.dir().join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         }
+        Ok(())
     }
 
     /// No more photos in the open session; it carries on with the scan alone.
@@ -1562,6 +1722,10 @@ impl Engine {
             Ok(a) => a,
             Err(e) => return format!("bad photo session request: {e}"),
         };
+        if self.cloud_stale {
+            // closing it would drop its points, or carry them into the new setup's session
+            return "the open scan's points were measured before the setup changed — finish it first".to_string();
+        }
         self.close_photos("replaced");
         let vol = self.volume();
         let info = SessionInfo {
@@ -1594,6 +1758,9 @@ impl Engine {
                 }
                 // whatever the cloud holds now is not in this session yet
                 self.cloud_unsaved = !self.cloud.is_empty();
+                self.laser_written = 0;
+                // the session's summary counts its own frames, across pauses
+                self.gate_stats = GateStats::default();
                 let max_bytes = self.cfg.recording_max_mb << 20;
                 self.recorder = self.cfg.record_sessions.then(|| SessionRecorder::new(s.dir(), max_bytes, self.current_setup()));
                 self.photos = Some(s);
@@ -1607,6 +1774,26 @@ impl Engine {
         }
     }
 
+    /// The user finishes the scan: its cloud is written, then the session
+    /// closes. A session whose cloud cannot be written (a full disk) stays
+    /// open with the cloud in memory, so Finish can be tried again;
+    /// `save_error` tells the app.
+    fn finish_session(&mut self) -> String {
+        self.scan_on = false;
+        if self.photos.is_some()
+            && self.cloud_unsaved
+            && let Err(e) = self.write_session_clouds()
+        {
+            log::warn!("finish: the cloud was not written: {e}");
+            let why = io_reason(&e);
+            let msg = format!("the scan was NOT saved: {why}");
+            self.save_error = Some(why);
+            self.events |= ev::MESSAGES;
+            return msg;
+        }
+        self.close_photos("stopped")
+    }
+
     /// Close the photo session: stills still in flight are dropped, the laser
     /// cloud goes into `laser.ply`.
     fn close_photos(&mut self, why: &str) -> String {
@@ -1617,6 +1804,9 @@ impl Engine {
         // reason left over from it for the next one
         self.scan_on = false;
         self.scan_stop = scan_stop::NONE;
+        // an error belongs to the session's files: the next session starts without one
+        self.save_error = None;
+        self.cloud_stale = false;
         for st in self.stills.drain(..) {
             let _ = fs::remove_file(&st.file);
         }
@@ -1629,7 +1819,7 @@ impl Engine {
         } else {
             match self.write_session_clouds() {
                 Ok(n) => format!("laser.ply + {SESSION_SCAN_PLY} {n} pts"),
-                Err(e) => format!("the cloud was NOT written: {e}"),
+                Err(e) => format!("the cloud was NOT written: {}", io_reason(&e)),
             }
         };
         let recording = self.recorder.take().map(SessionRecorder::finish);
@@ -1766,6 +1956,7 @@ impl Engine {
             "scan": self.msgs.scan,
             "photos": self.msgs.photos,
             "surface": self.msgs.surface,
+            "save_error": self.save_error,
             "intrinsics": format!("{intr}{focus_note}"),
             "plane_file": match (self.plane, self.usable_plane()) {
                 (None, _) => "no laser plane in this session",
@@ -1775,6 +1966,45 @@ impl Engine {
             },
         })
         .to_string()
+    }
+}
+
+/// Where a stripe point's surface colour is read: beside the stripe, across
+/// it, where the laser does not tint it red. The stripe's direction is the
+/// longer side of its points' bounding box; the offset clears a wide stripe
+/// (12 px at 1920 px width).
+fn colour_offset(px: &[[f32; 2]], width: usize) -> (isize, isize) {
+    let span = |axis: usize| {
+        let (lo, hi) = px.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p[axis]), hi.max(p[axis])));
+        hi - lo
+    };
+    let off = ((12 * width) / 1920).max(4) as isize;
+    // a stripe running down the picture is read beside it, left and right
+    if span(1) > span(0) { (off, 0) } else { (0, off) }
+}
+
+/// The surface's colour at stripe point `(u, v)`: the mean of the two pixels
+/// `off` to either side of it (the frame's border pixel past its edge).
+fn surface_colour(f: &YuvFrame, (u, v): (usize, usize), (dx, dy): (isize, isize)) -> [u8; 3] {
+    let at = |s: isize| {
+        let x = (u as isize + s * dx).clamp(0, f.width() as isize - 1) as usize;
+        let y = (v as isize + s * dy).clamp(0, f.height() as isize - 1) as usize;
+        f.rgb_at(x, y)
+    };
+    let (a, b) = (at(-1), at(1));
+    [0, 1, 2].map(|c| ((u16::from(a[c]) + u16::from(b[c])) / 2) as u8)
+}
+
+/// Why a write failed, in words for the user: a full disk says so, anything
+/// else is the system's own message without its error number.
+fn io_reason(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        return "the phone's storage is full".to_string();
+    }
+    let msg = e.to_string();
+    match msg.find(" (os error") {
+        Some(i) => msg[..i].to_string(),
+        None => msg,
     }
 }
 

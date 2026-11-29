@@ -7,8 +7,8 @@
 //! device or emulator, or on the host against a local build (see README →
 //! Toolchain).
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use opencv::core::{self, Mat, Scalar, Size};
@@ -216,13 +216,22 @@ impl Yuv {
     }
 }
 
-/// Sensor timestamps of the frames the tests feed: 30 fps, never repeating.
-static CLOCK_NS: AtomicI64 = AtomicI64::new(1_000_000_000);
+thread_local! {
+    /// Sensor time of the frames a test feeds: 30 fps, never repeating. One
+    /// clock per test thread, so tests running in parallel cannot put gaps
+    /// into each other's holds.
+    static CLOCK_NS: Cell<i64> = const { Cell::new(1_000_000_000) };
+}
 const FRAME_NS: i64 = 33_333_333;
+
+/// Advances the test's clock by `dt_ns`, returning the time before.
+fn advance(dt_ns: i64) -> i64 {
+    CLOCK_NS.with(|c| c.replace(c.get() + dt_ns))
+}
 
 /// One frame through the engine, as the JNI bridge does it.
 fn step(e: &mut Engine, yuv: &Yuv) -> Vec<f32> {
-    step_at(e, yuv, CLOCK_NS.fetch_add(FRAME_NS, Ordering::Relaxed))
+    step_at(e, yuv, advance(FRAME_NS))
 }
 
 fn step_at(e: &mut Engine, yuv: &Yuv, ts_ns: i64) -> Vec<f32> {
@@ -299,6 +308,10 @@ fn pose_matches_the_rendered_board() {
     }
 }
 
+/// Frames a view is held for: the motion check needs the speed window
+/// (200 ms) past the jump to the next view.
+const HOLD_FRAMES: usize = 9;
+
 #[test]
 fn laser_plane_calibration_recovers_the_plane_and_scan_classifies() {
     let k = truth_k();
@@ -310,14 +323,20 @@ fn laser_plane_calibration_recovers_the_plane_and_scan_classifies() {
     calibrated(&mut e, &dir, k);
     e.command(cmd::PLANE_START, "");
     let mut saved = false;
-    for (i, p) in viewpoints(40).iter().enumerate() {
+    // the user holds the line still, then moves to the next height and
+    // tilt: lines are taken only from held views, one hold apart
+    'holds: for (i, p) in viewpoints(40).iter().enumerate() {
         let yuv = r.render(&k, p, Some((n_true, d_true)));
-        let out = step(&mut e, &yuv);
-        eprintln!("view {i}: laser {} pts, lines {}, spread {:.2}", out[h::LASER_POINTS], out[h::PLANE_LINES], out[h::PLANE_SPREAD]);
-        if out[h::EVENTS] as u32 & ev::PLANE_SAVED != 0 {
-            saved = true;
-            break;
+        advance(1_500_000_000);
+        let mut out = Vec::new();
+        for _ in 0..HOLD_FRAMES {
+            out = step(&mut e, &yuv);
+            if out[h::EVENTS] as u32 & ev::PLANE_SAVED != 0 {
+                saved = true;
+                break 'holds;
+            }
         }
+        eprintln!("hold {i}: laser {} pts, lines {}, spread {:.0} mm", out[h::LASER_POINTS], out[h::PLANE_LINES], out[h::PLANE_SPREAD]);
     }
     assert!(saved, "plane never saved: {}", e.messages());
     let config::SavedPlane { n, d, k: plane_k } = config::load_plane(&dir, "test").unwrap();
@@ -690,6 +709,86 @@ fn a_paused_cloud_without_a_session_is_dropped_with_a_reason() {
     assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::SETUP_DISCARDED);
 }
 
+/// A session holding `n` points pushed straight into the cloud, and the
+/// directory it writes to.
+fn session_with_points(name: &str, n: usize) -> (Engine, PathBuf) {
+    let k = truth_k();
+    let (mut e, dir) = engine(name, k);
+    let session = dir.join("session");
+    let arg = serde_json::json!({"dir": session, "session_id": "t", "started_utc": "2026-11-29T00:00:00Z"});
+    assert!(e.command(cmd::PHOTOS_START, &arg.to_string()).starts_with("photos on"), "{}", e.messages());
+    for i in 0..n {
+        assert!(e.cloud_mut().push([i as f64, 0.0, 10.0], [200, 100, 50]));
+    }
+    (e, session)
+}
+
+/// Makes `scan.ply` unwritable: a directory with a file in it stands where it goes.
+fn block_scan_ply(session: &Path) -> PathBuf {
+    let blocker = session.join("scan.ply");
+    std::fs::create_dir_all(&blocker).unwrap();
+    std::fs::write(blocker.join("x"), b"x").unwrap();
+    blocker
+}
+
+fn save_error(e: &Engine) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(&e.messages()).unwrap()["save_error"].clone()
+}
+
+#[test]
+fn a_finish_that_cannot_write_keeps_the_session_and_finishing_again_saves() {
+    let (mut e, session) = session_with_points("finish_fails", 50);
+    let blocker = block_scan_ply(&session);
+    let msg = e.command(cmd::PHOTOS_STOP, "");
+    assert!(msg.contains("NOT saved"), "{msg}");
+    assert!(save_error(&e).is_string(), "{}", e.messages());
+    let yuv = Renderer::new().render(&truth_k(), &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), None);
+    let out = step(&mut e, &yuv);
+    assert_ne!(f64::from(out[h::PHOTO_STATE]), photo_state::OFF, "the session closed on a failed write");
+    assert_eq!(out[h::CLOUD_POINTS], 50.0);
+
+    // room again: the same Finish saves and closes, and the error is gone
+    std::fs::remove_dir_all(&blocker).unwrap();
+    let msg = e.command(cmd::PHOTOS_STOP, "");
+    assert!(msg.contains("scan.ply"), "{msg}");
+    assert!(session.join("scan.ply").is_file() && session.join("scan.json").is_file());
+    assert!(save_error(&e).is_null(), "{}", e.messages());
+}
+
+#[test]
+fn a_setup_change_after_a_failed_finish_keeps_the_points_for_finish() {
+    let (mut e, session) = session_with_points("finish_fails_then_setup", 50);
+    let blocker = block_scan_ply(&session);
+    assert!(e.command(cmd::PHOTOS_STOP, "").contains("NOT saved"));
+    // the focus moves: the points belong to the old setup, and the disk is still full
+    configure_focus(&mut e, truth_k(), 2.0);
+    let yuv = Renderer::new().render(&truth_k(), &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), None);
+    let out = step(&mut e, &yuv);
+    assert_ne!(f64::from(out[h::PHOTO_STATE]), photo_state::OFF, "the session closed with its points unwritten");
+    assert_eq!(out[h::CLOUD_POINTS], 50.0);
+    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::SETUP_CHANGED, "{}", e.messages());
+    assert!(save_error(&e).is_string());
+    // nothing measured with the new setup joins them
+    assert!(e.command(cmd::SCAN_START, "").contains("finish it first"), "{}", e.messages());
+
+    // room again: Finish writes them and closes the session
+    std::fs::remove_dir_all(&blocker).unwrap();
+    assert!(e.command(cmd::PHOTOS_STOP, "").contains("scan.ply"), "{}", e.messages());
+    assert!(session.join("scan.ply").is_file());
+    assert!(save_error(&e).is_null());
+}
+
+#[test]
+fn a_setup_change_after_a_saved_scan_reports_no_loss() {
+    let (mut e, _session) = session_with_points("saved_then_setup", 50);
+    assert!(e.command(cmd::PHOTOS_STOP, "").contains("scan.ply"), "{}", e.messages());
+    // the Saved step: the points are still in memory, and the focus moves
+    configure_focus(&mut e, truth_k(), 2.0);
+    let yuv = Renderer::new().render(&truth_k(), &pose(500.0, 0.3, -0.25, 0.1, [0.0, 0.0]), None);
+    let out = step(&mut e, &yuv);
+    assert_eq!(f64::from(out[h::SCAN_STOP_REASON]), scan_stop::NONE, "{}", e.messages());
+}
+
 #[test]
 fn adopting_the_saved_calibration_ends_a_running_scan() {
     let k = truth_k();
@@ -715,7 +814,7 @@ fn gyro_and_row_timing_reach_the_pose() {
     let (mut e, _) = engine("gyro", k);
     let p = pose(500.0, 0.3, -0.2, 0.4, [10.0, -5.0]);
     let yuv = Renderer::new().render(&k, &p, None);
-    let start = CLOCK_NS.fetch_add(20 * FRAME_NS, Ordering::Relaxed);
+    let start = advance(20 * FRAME_NS);
     let mut gyro_t = start - 100_000_000;
     let mut out = Vec::new();
     for i in 0..12 {

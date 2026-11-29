@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
@@ -113,6 +114,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      * closed it, and results from before the session started are told apart.
      */
     private var photoSerial = 0
+    /** Finish was pressed and the core is writing the scan: the session closes by our hand, not the core's. */
+    private var finishing = false
+
+    /** Why the core ended the last scan by itself, shown on the Scan step until the next one starts. */
+    private var endedReason: String? = null
+    /** The coach line under the picture, kept readable over single-frame misses. */
+    private val coach = StableHint()
 
     private val wizard = Wizard()
     /** The guided steps the user did since the app started: only these count as done. */
@@ -248,9 +256,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // in case the process does not come back
         if (photoDir != null) processor.command(Cmd.CHECKPOINT)
         mgr.unregisterAvailabilityCallback(cameraAvailability)
-        camera.close()
+        closeCamera()
         gyro.stop()
-        cameraStarted = false
         cameraLost = false
         super.onPause()
     }
@@ -481,10 +488,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             )
         }
         panel.renderBoardStatus(boardStatusOf(r))
-        panel.renderCoach(st?.let { stallHint(r, it) })
+        panel.renderCoach(coach.update(st?.let { stallHint(r, it) }, SystemClock.elapsedRealtime()))
 
         // the core closed our session (board, camera or calibration changed, the laser plane re-fitted)
-        val closedByCore = r[H.PHOTO_STATE].toInt() == Photo.OFF && photoDir != null &&
+        val closedByCore = !finishing && r[H.PHOTO_STATE].toInt() == Photo.OFF && photoDir != null &&
             r[H.PHOTO_SERIAL].toInt() == photoSerial
         // every read of r is above: what follows can render, which takes a newer frame
         val newCalib = r.flag(H.CALIB_ACTIVE)
@@ -494,11 +501,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (closedByCore) {
             val dir = photoDir
             endPhotos()
+            endedReason = stopReasonText(stopReason)
             // its files are kept: hand them to Download right away rather than at the next start
-            dir?.let { exportClosed(it, stopReasonText(stopReason)) }
+            dir?.let { exportClosed(it, endedReason) }
         }
         // a cloud dropped while paused ends no running scan, but its points are gone all the same
         val discarded = stopReason == ScanStop.SETUP_DISCARDED && stopReasonShown != ScanStop.SETUP_DISCARDED
+        if (discarded) endedReason = stopReasonText(stopReason)
         stopReasonShown = stopReason
         if (!closedByCore && (scanOn && !newScan || discarded)) stopReasonText(stopReason)?.let { showNote(it) }
         if (newCalib != calibActive || newPlane != planeActive || newScan != scanOn) {
@@ -540,7 +549,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             // in the guided flow the calibration step's one pass goes on after
             // the camera solve: the board shape and the gyro still need the board
             ExpertMode.CAMERA -> calibActive || !expert && wizard.step == Step.CALIBRATE && !readiness.done(Step.CALIBRATE)
-            ExpertMode.LASER -> planeActive
+            // in the guided Laser step whether the line is in view matters before Start too: it is the
+            // check that the laser is plugged in; expert mode may have switched detection off on purpose
+            ExpertMode.LASER -> planeActive || !expert
             ExpertMode.SCAN -> scanOn
             ExpertMode.VIEW -> false
         }
@@ -597,6 +608,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             ExpertMode.VIEW -> {}
         }
         mode = m
+        coach.reset()
         renderPanel()
     }
 
@@ -810,6 +822,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         planeActive = planeActive,
         scanOn = scanOn,
         sessionOpen = photoDir != null,
+        finishing = finishing,
+        // engine.rs save_error: the session's cloud could not be written, its points are still in memory
+        saveError = saveError(),
+        endedReason = endedReason,
         // engine.rs: a calibration the core ended by itself (the setup changed under it)
         calibStopped = messages.optString("calib", "").takeIf { it.startsWith("camera calibration stopped") },
         // engine.rs surface_settled: a fit that disagreed, measured again
@@ -972,17 +988,49 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         if (!msg.startsWith("scanning")) showNote(msg)
     }
 
-    /** Close the session (the core stops the scan and writes its clouds) and copy it to Download. */
+    /**
+     * Close the session (the core stops the scan and writes its clouds) and
+     * copy it to Download. When the core cannot write the scan (a full disk)
+     * the session stays open with its points and the Scan step says why, so
+     * Finish can be pressed again once there is room.
+     */
     private fun finishScan() {
         val dir = photoDir ?: return
-        processor.command(Cmd.PHOTOS_STOP) { exportSession(dir) }
-        endPhotos()
-        copied = null
-        exporting = dir
-        copyNote = getString(R.string.done_saving)
-        copyDetail = null
-        // expert mode has no Saved step: the copy reports in a note instead
-        if (expert) showNote(copyNote) else wizard.finished()
+        if (finishing) return
+        finishing = true
+        renderPanel()
+        processor.command(Cmd.PHOTOS_STOP) { msg ->
+            finishing = false
+            if (photoDir != dir) return@command
+            // engine.rs close_photos: the core closed the session itself a moment
+            // before; the next frame reports why and hands its files to Download
+            if (msg == "photos are off") {
+                renderPanel()
+                return@command
+            }
+            if (msg == FrameProcessor.CORE_DOWN) {
+                showNote(msg)
+                renderPanel()
+                return@command
+            }
+            saveError()?.let { why ->
+                // the guided Scan step says it in its notice; expert mode has none
+                if (expert) showNote(getString(R.string.scan_not_saved_notice, why))
+                renderPanel()
+                return@command
+            }
+            endPhotos()
+            copied = null
+            exporting = dir
+            copyNote = getString(R.string.done_saving)
+            copyDetail = null
+            exportSession(dir)
+            // expert mode has no Saved step: the copy reports in a note instead
+            if (expert) showNote(copyNote) else {
+                wizard.finished()
+                renderWizard()
+            }
+        }
     }
 
     /**
@@ -991,17 +1039,23 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      */
     private fun onCameraError(msg: String) {
         if (!cameraStarted) return
-        camera.close()
-        cameraStarted = false
+        closeCamera()
         cameraLost = true
         cameraNote = showNote(getString(R.string.camera_failed, msg), Snackbar.LENGTH_INDEFINITE)
+    }
+
+    /** No more frames: a live hint would stay frozen on the last one. */
+    private fun closeCamera() {
+        camera.close()
+        cameraStarted = false
+        coach.reset()
+        panel.renderCoach(null)
     }
 
     /** Another app took the camera: say so, and reopen it once it is free again. */
     private fun onCameraLost() {
         if (!cameraStarted) return
-        camera.close()
-        cameraStarted = false
+        closeCamera()
         cameraLost = true
         cameraNote = showNote(getString(R.string.camera_lost), Snackbar.LENGTH_INDEFINITE)
     }
@@ -1032,6 +1086,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     }
 
     private fun discardScan() {
+        // the scan is being written: discarding now would delete what Finish saves
+        if (finishing) return
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.discard_title)
             .setMessage(R.string.discard_body)
@@ -1049,6 +1105,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     private fun newScan() {
         processor.command(Cmd.CLOUD_CLEAR)
+        endedReason = null
         copied = null
         wizard.newScan(currentReadiness())
     }
@@ -1065,7 +1122,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
                 // the core leaves no session behind when nothing was captured
                 { if (dir.exists()) getString(R.string.done_failed, it.message, dir.absolutePath) else getString(R.string.done_empty) },
             )
-            if (expert) showNote(copyNote) else renderWizard()
+            // the user may have left the Saved step already (New scan): the result must still be seen
+            if (expert || wizard.step != Step.DONE) showNote(copyNote) else renderWizard()
         }
     }.start()
 
@@ -1075,6 +1133,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             SessionExport.SCAN_PLY.takeIf { it in c.names },
             "laser.ply".takeIf { it in c.names },
             if (c.photos > 0) resources.getQuantityString(R.plurals.photos, c.photos, c.photos) else null,
+            "scan.json".takeIf { it in c.names },
             "session.json".takeIf { it in c.names },
             "recording.jsonl".takeIf { it in c.names },
         )
@@ -1155,7 +1214,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
         } catch (e: Exception) {
             Log.w(TAG, "copy to Downloads failed", e)
-            uri?.let { contentResolver.delete(it, null, null) }
+            uri?.let { runCatching { contentResolver.delete(it, null, null) } }
             uri = null
         }
         runOnUiThread {
@@ -1189,6 +1248,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // the core refuses an existing directory: a second start within the same second gets a suffix
         val dir = generateSequence(1) { it + 1 }.map { File(root, if (it == 1) id else "$id-$it") }.first { !it.exists() }
         photoDir = dir
+        ScanLibrary.inUse = dir
+        endedReason = null
         val serial = ++photoSerial
         if (photos) camera.setStills(inf.stillSizes)
         val arg = JSONObject().put("dir", dir.absolutePath).put("session_id", dir.name)
@@ -1206,17 +1267,30 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         renderPanel()
     }
 
+    /** Expert mode's end of a session: like [finishScan], a session whose cloud cannot be written stays open. */
     private fun stopPhotos() {
+        val dir = photoDir ?: return
+        if (finishing) return
+        finishing = true
         processor.command(Cmd.PHOTOS_STOP) { msg ->
+            finishing = false
+            if (photoDir == dir) {
+                val why = saveError()
+                if (why == null) endPhotos()
+                showNote(why?.let { getString(R.string.scan_not_saved_notice, it) } ?: msg)
+            }
             renderPanel()
-            showNote(msg)
         }
-        endPhotos()
+        renderPanel()
     }
+
+    /** engine.rs `save_error`: why the open session's cloud could not be written, null when it was. */
+    private fun saveError(): String? = if (messages.isNull("save_error")) null else messages.optString("save_error")
 
     /** Forget the session on this side and give the camera its still stream back. */
     private fun endPhotos() {
         photoDir = null
+        ScanLibrary.inUse = null
         camera.setStills(emptyList())
         renderPanel()
     }

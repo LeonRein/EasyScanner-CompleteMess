@@ -5,7 +5,6 @@
 //! takes the views and solves.
 
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use scan_algo::board_surface::BoardSurface;
@@ -15,7 +14,7 @@ use scan_algo::geom::{Intrinsics, V3, add, cross, determinant, norm, scale, sub}
 
 use super::camera::{A2, Lens, Light, PhoneCamera, phone_k};
 use super::hand::{Hand, Person, Screen};
-use super::{CLOCK_NS, configure, step_at, step_clocked};
+use super::{advance, configure, step_at, step_clocked};
 use crate::engine::{Engine, cmd};
 use crate::frame_out::{calib_phase, ev, h};
 
@@ -66,7 +65,7 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
         25.0,
     );
     let mut hand = Hand::new(person, start, 7);
-    let t0 = CLOCK_NS.fetch_add(10_000_000_000_000, Ordering::Relaxed);
+    let t0 = advance(10_000_000_000_000);
     let mut run = Run::default();
     let (mut last_target, mut was_holding) = (None, false);
     let dt = 1.0 / FPS;
@@ -296,7 +295,7 @@ fn every_planned_pose_shows_a_sharp_board_at_20_cm() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut e = Engine::new(dir.clone()).unwrap();
     configure(&mut e, k, "");
-    let t0 = CLOCK_NS.fetch_add(10_000_000_000_000, Ordering::Relaxed);
+    let t0 = advance(10_000_000_000_000);
     let targets = scan_algo::calib_guide::plan::plan(&A2, &scan_algo::calib_guide::plan::PlanCfg::default());
     let mut failures = Vec::new();
     for (i, target) in targets.iter().enumerate() {

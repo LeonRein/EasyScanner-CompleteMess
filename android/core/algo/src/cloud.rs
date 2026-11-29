@@ -48,6 +48,17 @@ impl PointCloud {
         self.xyz.is_empty()
     }
 
+    /// Point `i` (board frame, mm) with its colour.
+    pub fn get(&self, i: usize) -> (V3, [u8; 3]) {
+        let p = self.xyz[i];
+        ([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])], self.rgb[i])
+    }
+
+    /// Every point (board frame, mm) with its colour.
+    pub fn points(&self) -> impl Iterator<Item = (V3, [u8; 3])> + '_ {
+        self.xyz.iter().zip(&self.rgb).map(|(p, &c)| ([p[0] as f64, p[1] as f64, p[2] as f64], c))
+    }
+
     pub fn nbytes(&self) -> usize {
         self.len() * Self::BYTES_PER_POINT
     }
@@ -77,7 +88,8 @@ impl PointCloud {
             w,
             "ply\nformat binary_little_endian 1.0\nelement vertex {}\n\
              property float x\nproperty float y\nproperty float z\n\
-             property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n",
+             property uchar red\nproperty uchar green\nproperty uchar blue\n\
+             comment EasyScanner laser scan, units: millimetres\nend_header\n",
             self.len()
         )?;
         let mut buf = Vec::with_capacity(64 * 1024);

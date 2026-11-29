@@ -37,6 +37,7 @@ pub mod h {
     pub const PLANE_ACTIVE: usize = 29;
     pub const PLANE_LINES: usize = 30;
     pub const PLANE_TARGET: usize = 31;
+    /// How far the laser-plane points spread across the lines (mm).
     pub const PLANE_SPREAD: usize = 32;
     pub const PLANE_RMS: usize = 33;
     pub const PLANE_OK: usize = 34;

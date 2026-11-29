@@ -46,7 +46,12 @@ data class GuidedScreen(
     val scanOn: Boolean,
     /** A scan session is open (started, maybe paused). */
     val sessionOpen: Boolean,
-    /** The laser-plane calibration's own account of its last line or fit. */
+    /** Finish was pressed and the scan is being written. */
+    val finishing: Boolean = false,
+    /** Why the open session's cloud could not be written (a failed Finish keeps the session open), null when it was. */
+    val saveError: String? = null,
+    /** Why the core ended the last scan by itself, until the next one starts. */
+    val endedReason: String? = null,
     /** The camera calibration's own account, when it stopped for a reason the user did not give. */
     val calibStopped: String?,
     /** The board shape's fits disagree and it is being measured again. */
@@ -312,7 +317,26 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
         val laserMoved = stop == ScanStop.LASER_MOVED
         // the cloud holds all it can: only finishing goes on
         val full = stop == ScanStop.CLOUD_FULL
-        val finish = PanelAction(ctx.getString(R.string.act_finish), icon = R.drawable.ic_check) { actions.finishScan() }
+        // the scan could not be written: its points are still here, Finish again is the way on
+        val saveError = s.saveError.takeIf { s.sessionOpen }
+        // the setup changed under a scan that could not be written (engine.rs end_scan):
+        // its session waits for Finish, and nothing more is scanned into it
+        val stale = stop == ScanStop.SETUP_CHANGED || stop == ScanStop.BOARD_MOVED
+        val mustFinish = full || stale || saveError != null && !s.scanOn
+        val calibrateLaser = PanelAction(ctx.getString(R.string.act_calibrate_laser), enabled = !s.finishing) {
+            actions.openStep(Step.LASER)
+        }
+        val instruction = when {
+            !s.sessionOpen -> ctx.getString(R.string.instr_scan_place)
+            full -> ctx.getString(R.string.instr_scan_full)
+            !s.scanOn -> ctx.getString(R.string.instr_scan_paused)
+            else -> ctx.getString(R.string.instr_scan)
+        }
+        val finish = PanelAction(
+            ctx.getString(if (s.finishing) R.string.act_finishing else R.string.act_finish),
+            enabled = s.sessionOpen && !s.finishing,
+            icon = R.drawable.ic_check,
+        ) { actions.finishScan() }
         val resume = PanelAction(
             ctx.getString(
                 when {
@@ -321,14 +345,9 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                     else -> R.string.act_start
                 }
             ),
+            enabled = !s.finishing,
             icon = if (s.scanOn) R.drawable.ic_pause else R.drawable.ic_play_arrow,
         ) { actions.toggleScan() }
-        val calibrateLaser = PanelAction(ctx.getString(R.string.act_calibrate_laser)) { actions.openStep(Step.LASER) }
-        val instruction = when {
-            !s.sessionOpen -> ctx.getString(R.string.instr_scan_place)
-            !s.scanOn -> ctx.getString(R.string.instr_scan_paused)
-            else -> ctx.getString(R.string.instr_scan)
-        }
         return PanelContent(
             title = ctx.getString(R.string.title_scan),
             instruction = instruction,
@@ -348,22 +367,30 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
             detail = listOfNotNull(r?.let { text.planeCheck(it, s.scanOn) }, r?.let { text.surface(it) }, text.motion(s.motion))
                 .joinToString("\n").ifEmpty { null },
             notice = when {
+                saveError != null -> Notice(ctx.getString(R.string.scan_not_saved_notice, saveError), Notice.Level.WARNING)
+                full -> Notice(ctx.getString(R.string.scan_stopped_full), Notice.Level.WARNING)
                 laserMoved -> Notice(ctx.getString(R.string.scan_laser_moved_notice), Notice.Level.WARNING)
-                full -> Notice(ctx.getString(R.string.scan_full_notice), Notice.Level.WARNING)
+                // the core ended the last scan: say why until the next one starts
+                !s.sessionOpen && s.endedReason != null -> Notice(s.endedReason, Notice.Level.WARNING)
                 else -> r?.let { text.surfaceNotice(it) } ?: text.motionNotice(s.motion)
             },
             primary = when {
-                full -> finish
+                mustFinish -> finish
                 laserMoved -> calibrateLaser
                 else -> resume
             },
-            // nothing to finish before a session is open
-            secondary = finish.takeIf { s.sessionOpen && !full },
+            secondary = when {
+                // nothing to finish before a session is open
+                !mustFinish -> finish.takeIf { s.sessionOpen }
+                // a scan that could not be written can still go on while there is room in memory
+                !full && !stale -> resume
+                else -> null
+            },
             overflow = listOfNotNull(
                 // the laser may not have moved after all: scanning on is the user's call
-                resume.takeIf { laserMoved },
-                if (photos) PanelAction(ctx.getString(R.string.act_photo_now)) { actions.snapPhoto() } else null,
-                if (s.sessionOpen) PanelAction(ctx.getString(R.string.act_discard)) { actions.discardScan() } else null,
+                resume.takeIf { laserMoved && !mustFinish },
+                if (photos) PanelAction(ctx.getString(R.string.act_photo_now), enabled = !s.finishing) { actions.snapPhoto() } else null,
+                if (s.sessionOpen) PanelAction(ctx.getString(R.string.act_discard), enabled = !s.finishing) { actions.discardScan() } else null,
             ),
         )
     }
