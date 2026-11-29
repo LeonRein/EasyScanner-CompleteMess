@@ -45,6 +45,7 @@ use crate::board::{BoardTracker, PoseResult, corner_bbox, distance};
 use crate::calib::{CalibState, Calibration, Frame as CalibFrame, LiveCalibrator, Outcome, Start, Step};
 use crate::frame_out::{FrameOut, calib_fit, calib_phase, calib_target, ev, h, laser_state, layer, photo_state, plane_advice, scan_stop};
 use crate::session_calib::{SessionCalibration, SessionPlane};
+use crate::size_benchmark::{Detectors, SizeBenchmark};
 use crate::surface::{Settled, SurfaceTracker};
 use crate::workflow::{Column, Flags, Row, Step as FlowStep};
 
@@ -99,6 +100,10 @@ pub mod cmd {
     /// arg: `moving` or `stationary`, the lens state at the focus lock: no
     /// calibration view is taken while it moves
     pub const LENS: i32 = 25;
+    /// time the scan's detectors on the next frame at each size of the
+    /// arg (`"1920x1440,1600x1200"`, largest first); the result comes in
+    /// the messages, key `benchmark` (`size_benchmark`)
+    pub const BENCHMARK: i32 = 27;
 }
 
 /// The Z-up cloud a session keeps next to orbiter-native's `laser.ply`.
@@ -252,6 +257,8 @@ pub struct Engine {
     ran: u32,
     /// The lens reports moving (`cmd::LENS`).
     lens_moving: bool,
+    /// The frame size benchmark for the scan (`cmd::BENCHMARK`).
+    size_benchmark: SizeBenchmark,
     /// The last frame ran in the scan's `place`: entering it starts the
     /// shape check after placing (`T-5-placed`).
     in_place: bool,
@@ -334,6 +341,7 @@ impl Engine {
             step: FlowStep::Expert,
             ran: 0,
             lens_moving: false,
+            size_benchmark: SizeBenchmark::default(),
             in_place: false,
             gate_stats: GateStats::default(),
             #[cfg(feature = "recording")]
@@ -542,6 +550,16 @@ impl Engine {
         Volume { board_w: b.width_mm(), board_h: b.height_mm(), margin: self.cfg.volume.margin_mm, height }
     }
 
+    /// The scan's detectors as the settings configure them, for the size benchmark.
+    fn benchmark_detectors(&self) -> Detectors {
+        Detectors {
+            board: self.cfg.board,
+            aruco3: self.cfg.detector.aruco3,
+            roi_tracking: self.cfg.detector.roi_tracking,
+            laser: self.laser_params(),
+        }
+    }
+
     fn laser_params(&self) -> LaserParams {
         LaserParams {
             color: self.cfg.laser.laser_color(),
@@ -575,6 +593,11 @@ impl Engine {
         }
         self.frame_no += 1;
         self.ran = 0;
+        // outside the matrix: nothing of it is used, drawn or reported in h::RAN
+        let detectors = self.benchmark_detectors();
+        if self.size_benchmark.frame(f, detectors) {
+            self.events |= ev::MESSAGES;
+        }
         self.poll_calibration();
         if self.calib.solving() && self.allows(Row::CalibSolver) {
             self.mark(Row::CalibSolver);
@@ -1520,6 +1543,10 @@ impl Engine {
                     Err(e) => format!("cloud cleared, but the session's saved copy stays: {e}"),
                 }
             }
+            cmd::BENCHMARK => match self.size_benchmark.request(arg) {
+                Some(n) => format!("timing the detectors at {n} sizes"),
+                None => format!("benchmark: no sizes in {arg:?}"),
+            },
             cmd::PHOTOS_OFF => {
                 if self.photos.is_none() {
                     "photos are off".to_string()
@@ -2031,6 +2058,7 @@ impl Engine {
                 (Some(_), None) => "laser plane fitted with another camera calibration",
                 (Some(_), Some(_)) => "laser plane in use",
             },
+            "benchmark": self.size_benchmark.result().map(|(serial, sizes)| serde_json::json!({ "serial": serial, "sizes": sizes })),
         })
         .to_string()
     }

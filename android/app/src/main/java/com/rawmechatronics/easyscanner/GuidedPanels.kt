@@ -62,6 +62,8 @@ data class GuidedScreen(
     val shapeRechecking: Boolean = false,
     /** The last process ended while a step after the board was on screen (`L-process-killed`). */
     val restarted: Boolean = false,
+    /** Start was tapped in step 3 and the frame size for the scan is being chosen first. */
+    val choosingSize: Boolean = false,
     val result: SavedResult,
 )
 
@@ -231,8 +233,12 @@ class GuidedPanels(private val ctx: Context, private val actions: GuidedActions)
                 notice = c?.let { calib.notice(it, lensMoving = s.lens.locked && !s.lens.settled) }
                     ?: s.calibStopped?.let { Notice(it, Notice.Level.WARNING) },
                 topic = c?.targetIndex,
-                primary = c?.let { calib.primary(it, actions::calibration) }
-                    ?: PanelAction(ctx.getString(R.string.act_start), icon = R.drawable.ic_play_arrow) { actions.calibration(Cmd.CALIB_START) },
+                primary = if (s.choosingSize) {
+                    PanelAction(ctx.getString(R.string.act_preparing), enabled = false, icon = R.drawable.ic_play_arrow) {}
+                } else {
+                    c?.let { calib.primary(it, actions::calibration) }
+                        ?: PanelAction(ctx.getString(R.string.act_start), icon = R.drawable.ic_play_arrow) { actions.calibration(Cmd.CALIB_START) }
+                },
                 secondary = c?.let { calib.skip(it, actions::calibration) },
                 overflow = listOfNotNull(c?.let { calib.reset(it, actions::calibration) }),
             )

@@ -69,6 +69,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
      * starts there, not at the largest size: a new size would drop them.
      */
     @Volatile private var pinnedSize: Pair<String, android.util.Size>? = null
+    /** Start in step 3 was tapped: the scan's frame size is chosen first (section 9, `frame_size`). */
+    @Volatile private var scanSizing: ScanSizing? = null
+    /** The serial of the last size benchmark taken in, to tell a new one. */
+    private var benchmarkSerial = 0
 
     /** The matrix says the frame size must not change now (read on the processing thread). */
     @Volatile private var frameSizeLocked = false
@@ -393,6 +397,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         refusedSizes += size
         showNote("camera refused ${size.width}x${size.height}, using ${sizes[next].width}x${sizes[next].height}")
         processor.handler.post { governor?.limitTo(next, System.nanoTime()) }
+        // a size chosen for the scan that the camera refused: the calibration starts at the one it takes
+        if (scanSizing is ScanSizing.Switching) scanSizing = ScanSizing.Switching(FrameSize(sizes[next].width, sizes[next].height))
         camera.setAnalysisSize(sizes[next])
     }
 
@@ -416,8 +422,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // with or without the governor: a reopened camera starts where the views were taken
         val locked = frameSizeLocked
         pinnedSize = info?.takeIf { locked }?.let { it.id to android.util.Size(r[H.FRAME_W].toInt(), r[H.FRAME_H].toInt()) }
+        // the size chosen for the scan has arrived: its first frame starts the calibration
+        (scanSizing as? ScanSizing.Switching)?.takeIf { it.size == FrameSize(r[H.FRAME_W].toInt(), r[H.FRAME_H].toInt()) }?.let {
+            main.post { if (scanSizing == it) startCalibration() }
+        }
         governor?.let { g ->
-            g.frozen = locked
+            // the size being chosen for the scan holds until the calibration locks it
+            g.frozen = locked || scanSizing != null
             val from = g.size
             // frames still in flight from before a switch say nothing about the new size
             if (r[H.FRAME_W].toInt() != from.width || r[H.FRAME_H].toInt() != from.height) return@let
@@ -602,7 +613,68 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     override fun onMessages(json: String) {
         messages = runCatching { JSONObject(json) }.getOrDefault(messages)
+        newBenchmark()?.let { onScanSizeMeasured(it) }
         renderPanel()
+    }
+
+    /**
+     * Before the first calibration view, the size the session will be
+     * locked at is chosen for the scan: the core times the board and laser
+     * detectors at every size (`cmd::BENCHMARK`), the largest that reaches
+     * [ScanSize.TARGET_FPS] is set, and the calibration starts on its first
+     * frame. False when there is nothing to choose: a fixed resolution, or a
+     * size already locked by what the session holds.
+     */
+    private fun chooseScanSize(): Boolean {
+        if (scanSizing != null) return true
+        val sizes = info?.analysisSizes?.filter { it !in refusedSizes }
+        if (governor == null || frameSizeLocked || sizes.isNullOrEmpty()) return false
+        scanSizing = ScanSizing.Measuring
+        processor.command(Cmd.BENCHMARK, sizes.joinToString(",") { "${it.width}x${it.height}" }) { reply ->
+            // refused: start at the size there is
+            if (!reply.startsWith("timing")) startCalibration()
+        }
+        renderWizard()
+        return true
+    }
+
+    /** The core's size benchmark, when a new one came while the size is being chosen. */
+    private fun newBenchmark(): List<SizeTiming>? {
+        val b = messages.optJSONObject("benchmark") ?: return null
+        val serial = b.optInt("serial")
+        if (serial <= benchmarkSerial) return null
+        benchmarkSerial = serial
+        if (scanSizing != ScanSizing.Measuring) return null
+        val sizes = b.optJSONArray("sizes") ?: return emptyList()
+        return (0 until sizes.length()).mapNotNull { i ->
+            sizes.optJSONObject(i)?.let { SizeTiming(FrameSize(it.optInt("width"), it.optInt("height")), it.optDouble("ms")) }
+        }
+    }
+
+    /** Set the size [timings] pick, and start the calibration on its first frame. */
+    private fun onScanSizeMeasured(timings: List<SizeTiming>) {
+        val sizes = info?.analysisSizes
+        val g = governor
+        val pick = sizes?.let { s -> ScanSize.pick(s.map { FrameSize(it.width, it.height) }, timings) }
+        if (sizes == null || g == null || pick == null) {
+            startCalibration()
+            return
+        }
+        val target = sizes[pick]
+        Log.i(TAG, "scan size ${target.width}x${target.height} from $timings")
+        processor.handler.post { governor?.reset(pick, System.nanoTime()) }
+        if (g.size == FrameSize(target.width, target.height)) {
+            startCalibration()
+        } else {
+            scanSizing = ScanSizing.Switching(FrameSize(target.width, target.height))
+            camera.setAnalysisSize(target)
+        }
+    }
+
+    /** The scan's size is set: start the calibration. */
+    private fun startCalibration() {
+        scanSizing = null
+        processor.command(Cmd.CALIB_START) { renderWizard() }
     }
 
     override fun onError(msg: String) {
@@ -1028,6 +1100,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         endedReason = endedReason,
         // engine.rs: a calibration the core ended by itself (the setup changed under it)
         calibStopped = messages.optString("calib", "").takeIf { it.startsWith("camera calibration stopped") },
+        choosingSize = scanSizing != null,
         // engine.rs surface_settled: a fit that disagreed, measured again
         shapeRechecking = messages.optString("surface", "").let { it.contains("views disagree") || it.contains("— checking") },
         restarted = restarted,
@@ -1060,7 +1133,10 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             atStake(), R.string.confirm_focus_auto_title, R.string.confirm_focus_auto_body, R.string.act_focus_auto,
         ) { this@MainActivity.unlockFocus() }
 
-        override fun calibration(cmd: Cmd) = processor.command(cmd) { renderWizard() }
+        override fun calibration(cmd: Cmd) {
+            if (cmd == Cmd.CALIB_START && chooseScanSize()) return
+            processor.command(cmd) { renderWizard() }
+        }
 
         override fun measureShapeAgain() {
             session.forgetShape()
@@ -1259,6 +1335,8 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     /** No more frames: a live hint would stay frozen on the last one. */
     private fun closeCamera() {
         camera.close()
+        // a Start that waited for the scan's size is not carried over a closed camera
+        scanSizing = null
         // no frames, no gyro: both come back with the step's components on the next open
         gyro.stop()
         applied = null
@@ -1552,4 +1630,13 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         /** The steps that run the short exposure (section 9, `exposure`). */
         val DARK_WATCHED_STEPS = setOf(Step.LASER, Step.SCAN)
     }
+}
+
+/** Where choosing the scan's frame size stands (`MainActivity.chooseScanSize`). */
+private sealed interface ScanSizing {
+    /** The core times the detectors. */
+    data object Measuring : ScanSizing
+
+    /** The camera switches to [size]; its first frame starts the calibration. */
+    data class Switching(val size: FrameSize) : ScanSizing
 }

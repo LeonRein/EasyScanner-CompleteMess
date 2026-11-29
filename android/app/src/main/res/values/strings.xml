@@ -286,6 +286,7 @@
     <string name="dropped_focus">The focus changed in Settings: %1$s dropped.</string>
     <string name="dropped_camera">The camera changed in Settings: %1$s dropped.</string>
     <string name="focus_locking">Locking…</string>
+    <string name="act_preparing">Preparing…</string>
     <string name="place_checking">Checking the board %1$d/%2$d – hold the phone over it a moment</string>
     <string name="place_unchecked">The board under the object could not be checked</string>
     <string name="stall_more_light">More light, please: the board is too dark to find</string>
