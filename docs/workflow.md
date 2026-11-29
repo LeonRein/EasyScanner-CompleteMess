@@ -884,3 +884,5 @@ document, and each gets a test named after the rule it breaks.
 18. The governor does not pick the locked size for the scan's frame rate
     (section 9, `frame_size`).
 19. Corners with a partly hidden marker are used (P11).
+20. Expert mode exists in the release build (`P12`, section 8).
+21. CI runs every test on every build; there are no tiers (section 10).
