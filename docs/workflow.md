@@ -412,9 +412,17 @@ Each step lists, in order:
     fixed: the five square-on poses, plus next best poses for the shape. It is
     the only way the shape is measured under guidance. It is also what step 3
     shows when a calibration was adopted in expert mode (`I-new-calibration`).
-  - `T-3-board-moved`: a board moved or bent differently during the pass
-    makes the views disagree. The solve fails its RMS gate, and the reason
-    says *The board seems to have moved. Start over*.
+  - `T-3-board-moved`: the residuals cannot show a moved board: with partial
+    views the poses absorb a change of about 3 mm at an RMS of 0.2 px. The
+    move is found from the board's attitude in the world instead. Every view
+    gives the board's normal relative to gravity (accelerometer) and its
+    heading (gyro-integrated phone attitude times the board pose). A change
+    of the normal by more than 0.5°, or of the heading by more than the
+    gyro's drift bound plus 1°, against the first view marks the board
+    moved. The views are dropped, and the notice says *The board moved; the
+    poses start again* (P10). A board bent differently in place, without
+    any change of attitude, is not detected in the pass. The shape monitor of
+    steps 4–5 catches it.
 - **Known limits:**
   - Strong hand tremor (0.15° at about 10 Hz in dim light) shears every view
     by up to about 1 px. f then comes out up to about 0.7 % off. Undoing that
@@ -570,8 +578,13 @@ Each step lists, in order:
     as it is. A note says *The board under the object could not be checked*
     (P3).
   - `T-5-occluded`: corners hidden by the object are missing corners, not a
-    move. The monitor judges only the corners it sees, and needs at least
-    `MIN_BOARD_CORNERS` of them; fewer means *no judgement*, never *moved*.
+    move. The monitor judges only the corners it sees. Beside an object at
+    scan distance a view holds only 7–11 ChArUco corners, so the monitor
+    does not judge per view: it pools the corners of the views of the last
+    2 s (each view with at least 6) and judges once the pool holds at least
+    24 corner observations from at least 3 views, spread over at least a
+    third of the board. A smaller pool means *no judgement*, never *moved*.
+    This is also what verifies a stand-in shape during a scan.
   - `T-5-board-lost`: a frame without the board keeps no points and does not
     feed the plane check. After 2 s the hint reads *Keep part of the board in
     view*. The scan keeps running.
@@ -953,3 +966,9 @@ their numbers, because tests cite them as §11.N. A fixed item starts with
 28. The pose checks and the drawn rings read different states (the square
     tick is AIM, the ring AIM and RANGE; while holding, the tilt ring follows
     the raw TILT bit). Both must read one shared function (4.3 Screen).
+29. The shape monitor needs 12 ChArUco corners per view, so beside a centred
+    object at scan distance it never judges. A moved board is not noticed and
+    a stand-in shape never verified during a scan (`T-5-occluded`,
+    `T-5-board-moved`).
+30. A board moved during the calibration pass is not detected: the solve
+    passes its RMS gate with views from two placements (`T-3-board-moved`).
