@@ -6,8 +6,8 @@
 #
 #   android/tools/user-journey.sh [--strict] [--only careful|shaky]
 #
-# Needs: a JDK 17, the Android SDK (platform android-36, build-tools 36.1.0;
-# ANDROID_HOME or android/local.properties), Rust, libclang, and a host
+# Needs: a JDK 17, the Android SDK (the platform and build-tools that
+# app/build.gradle.kts pins; ANDROID_HOME or android/local.properties), Rust, libclang, and a host
 # OpenCV 4.7+ with objdetect: the system's (found through pkg-config, e.g.
 # Arch's `opencv` package), or a build of its own given by
 #   OPENCV_PREFIX=<install prefix>   (lib/ and include/opencv4/ below it;

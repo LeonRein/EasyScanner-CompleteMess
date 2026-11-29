@@ -30,9 +30,6 @@ permissions:
   contents: read
 
 env:
-  # keep in sync with android.yml
-  BUILD_TOOLS: "36.1.0"
-  PLATFORM: "android-36"
   LIBCLANG_WHEEL: "18.1.1"
   OPENCV_VERSION: "4.12.0"
   CARGO_TERM_COLOR: always
@@ -102,9 +99,14 @@ jobs:
 
       - name: Android SDK packages
         run: |
+          # the versions the app's build pins
+          gradle=android/app/build.gradle.kts
+          platform=$(sed -n 's/^ *compileSdk = \([0-9]*\).*/\1/p' "$gradle")
+          tools=$(sed -n 's/^ *buildToolsVersion = "\([^"]*\)".*/\1/p' "$gradle")
+          echo "platform android-$platform, build-tools $tools"
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "platforms;$PLATFORM" "build-tools;$BUILD_TOOLS" > /dev/null
+          "$SDKMANAGER" --install "platforms;android-$platform" "build-tools;$tools" > /dev/null
 
       - uses: gradle/actions/setup-gradle@v6
         with:
