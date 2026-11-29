@@ -51,7 +51,7 @@ class StatusText(private val ctx: Context) {
      * (Calibrate, Laser, Scan, Saved), so no scan reads as full accuracy.
      */
     fun cameraApproximate(r: FrameResult?): String? =
-        r?.get(H.K_SCAN_ERROR_MM)?.takeIf { it.isFinite() && it > APPROXIMATE_MM }?.let { ctx.getString(R.string.camera_approximate, it) }
+        r?.get(H.K_SCAN_ERROR_MM)?.takeIf { it.isFinite() && it > FrameResult.Calib.MAX_FOCAL_SCAN_ERROR_MM }?.let { ctx.getString(R.string.camera_approximate, it) }
 
     /**
      * The board's shape in words (principle P5), the same in Calibrate,
@@ -89,11 +89,6 @@ class StatusText(private val ctx: Context) {
 
     /** What the board pose's accuracy rests on, in words: an approximate camera, then the board's shape. */
     fun accuracy(r: FrameResult?): String? = listOfNotNull(cameraApproximate(r), shape(r)).joinToString("\n").ifEmpty { null }
-
-    companion object {
-        /** A calibration adding more than this to a scan's error (mm) is approximate (4.3, Exit 1). */
-        const val APPROXIMATE_MM = 0.05f
-    }
 
     private fun checks(vararg items: Pair<Boolean, String>) =
         items.joinToString("   ") { (done, label) -> "${if (done) "✓" else "○"} $label" }

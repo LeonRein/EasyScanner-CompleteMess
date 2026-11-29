@@ -125,6 +125,15 @@ pub struct LiveCalibrator {
     /// How far the rounds fell short of their predictions: learnt over the
     /// calibrator's life, as it is the person's hand and the phone's camera.
     optimism: Optimism,
+    /// The latest frame held too few corners in view to judge their
+    /// sharpness: the board is too coarse for the picture, not blurred.
+    few_corners: bool,
+    /// *Continue anyway* was chosen on [`Rejection::TooFewCorners`]: it is
+    /// not raised again for this set.
+    few_corners_accepted: bool,
+    /// The estimate of the last rejected solve and the views there were
+    /// then, for [`Self::more_poses`].
+    more: Option<(usize, usize)>,
 }
 
 impl LiveCalibrator {
@@ -143,6 +152,9 @@ impl LiveCalibrator {
             stillest: None,
             predicted: None,
             optimism: Optimism::PRIOR,
+            few_corners: false,
+            few_corners_accepted: false,
+            more: None,
         }
     }
 
@@ -192,6 +204,18 @@ impl LiveCalibrator {
         self.last_rms
     }
 
+    /// The latest frame had too few corners in view for a view, sharp or
+    /// not (see [`Frame::measured_corners`]).
+    pub fn few_corners(&self) -> bool {
+        self.few_corners
+    }
+
+    /// About how many more views the last rejected solve still needs,
+    /// counting down as views are taken; `None` before a rejected solve.
+    pub fn more_poses(&self) -> Option<usize> {
+        self.more.map(|(more, at)| more.saturating_sub(self.views.len().saturating_sub(at)))
+    }
+
     /// The last rejection stopped the calibration: only a fresh start helps.
     pub fn exhausted(&self) -> bool {
         self.state == CalibState::Rejected
@@ -204,6 +228,8 @@ impl LiveCalibrator {
             CalibState::Solving => return None,
             CalibState::Collecting => Start::Resumed,
             CalibState::Paused if !self.guide.finished() || !self.views.is_empty() => {
+                // a start on a pass stopped for too few corners is *Continue anyway*
+                self.few_corners_accepted |= matches!(self.rejection, Some(Rejection::TooFewCorners { .. }));
                 self.guide.resume();
                 Start::Resumed
             }
@@ -260,6 +286,8 @@ impl LiveCalibrator {
         self.guide = new_guide(self.spec);
         self.rejection = None;
         self.predicted = None;
+        self.few_corners_accepted = false;
+        self.more = None;
         if self.fixed_k.is_some() {
             self.guide.keep_square_on();
         }
@@ -291,6 +319,7 @@ impl LiveCalibrator {
         // is taken where the focus is (a tilted view is sharp in a strip only)
         let first_square_on = self.guide.range_mm().is_none() && self.guide.current().is_some_and(|t| t.tilt.is_square_on());
         let sharp = sharp_count >= self.min_corners && (!first_square_on || 5 * sharp_count >= 4 * f.measured_corners);
+        self.few_corners = f.pose.is_some() && f.measured_corners < self.min_corners;
         let speed = f.image_speed.filter(|v| v.is_finite());
         let still = speed.is_some_and(|v| v <= MAX_IMAGE_SPEED_PX_S) && !f.lens_moving;
         let obs = f.pose.map(|(pose, k)| Observation { pose, k, still, sharp });
@@ -367,6 +396,7 @@ impl LiveCalibrator {
             return false;
         }
         let gyro_required = gyro_open && self.fixed_k.is_none() && self.guide.extra_rounds() < MAX_EXTRA_ROUNDS;
+        let views_left = MAX_EXTRA_ROUNDS.saturating_sub(self.guide.extra_rounds()) * solve::NEXT_POSES;
         let limits = Limits {
             min_corners: self.min_corners,
             min_views,
@@ -375,6 +405,8 @@ impl LiveCalibrator {
             planning,
             fixed_k: self.fixed_k,
             gyro_required,
+            views_left,
+            few_corners_accepted: self.few_corners_accepted,
         };
         let spec = self.spec;
         self.job = Some(std::thread::spawn(move || {
@@ -384,16 +416,34 @@ impl LiveCalibrator {
     }
 
     /// A rejection adds targets and collects on, until no round is left.
-    /// Too few views first brings back the targets the user skipped.
+    /// Too few views first brings back the targets the user skipped; a
+    /// board moved during the pass starts the poses again.
     fn rejected(&mut self, r: Rejection) {
         self.last_rms = r.rms().or(self.last_rms);
+        if matches!(r, Rejection::BoardMoved { .. }) {
+            // views of two shapes: the poses start again
+            self.clear_views();
+            self.rejection = Some(r);
+            self.state = CalibState::Collecting;
+            return;
+        }
         let too_few = matches!(r, Rejection::TooFewViews { .. });
+        // stopped for too few corners: the views stay, and *Continue
+        // anyway* collects the poses asked for here
+        let stop = matches!(r, Rejection::TooFewCorners { .. });
         // the poses the solve found would help most, if it could tell
         let next = match &r {
-            Rejection::FocalUncertain { next, .. } | Rejection::ShapeUncertain { next, .. } | Rejection::GyroUnfitted { next, .. } => {
-                next.clone()
-            }
+            Rejection::FocalUncertain { next, .. }
+            | Rejection::ShapeUncertain { next, .. }
+            | Rejection::GyroUnfitted { next, .. }
+            | Rejection::TooFewCorners { next, .. } => next.clone(),
             _ => NextPoses::default(),
+        };
+        self.more = match &r {
+            Rejection::FocalUncertain { more, .. } | Rejection::ShapeUncertain { more, .. } | Rejection::TooFewCorners { more, .. } => {
+                Some((*more, self.views.len()))
+            }
+            _ => None,
         };
         // the round just solved, against what was predicted for it
         if let Some(predicted) = self.predicted.take().filter(|_| next.open > 0.0) {
@@ -409,7 +459,7 @@ impl LiveCalibrator {
                 self.predicted = Some(next.predicted);
                 self.guide.add_planned(next.targets);
             }
-            self.state = CalibState::Collecting;
+            self.state = if stop { CalibState::Paused } else { CalibState::Collecting };
         } else {
             self.state = CalibState::Rejected;
         }
@@ -427,6 +477,7 @@ impl LiveCalibrator {
                 self.last_rms = Some(c.rms);
                 self.views.clear();
                 self.rejection = None;
+                self.more = None;
                 self.state = CalibState::Saved;
             }
             Outcome::Rejected(r) => self.rejected(r.clone()),

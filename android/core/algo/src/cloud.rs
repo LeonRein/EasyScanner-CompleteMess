@@ -10,13 +10,15 @@ pub struct PointCloud {
     pub max_points: usize,
     xyz: Vec<[f32; 3]>,
     rgb: Vec<[u8; 3]>,
+    /// The points' extent on the board (x, y; low and high corner).
+    xy_box: Option<[[f64; 2]; 2]>,
 }
 
 impl PointCloud {
     pub const BYTES_PER_POINT: usize = 3 * 4 + 3;
 
     pub fn new(max_points: usize) -> Self {
-        PointCloud { max_points, xyz: Vec::new(), rgb: Vec::new() }
+        PointCloud { max_points, xyz: Vec::new(), rgb: Vec::new(), xy_box: None }
     }
 
     /// Add a point; returns false once the cloud is full.
@@ -27,6 +29,8 @@ impl PointCloud {
         }
         self.xyz.push([p[0] as f32, p[1] as f32, p[2] as f32]);
         self.rgb.push(rgb);
+        let [lo, hi] = self.xy_box.unwrap_or([[p[0], p[1]]; 2]);
+        self.xy_box = Some([[lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]]);
         true
     }
 
@@ -38,6 +42,13 @@ impl PointCloud {
     pub fn clear(&mut self) {
         self.xyz.clear();
         self.rgb.clear();
+        self.xy_box = None;
+    }
+
+    /// The part of the board under the points (mm, board frame x and y;
+    /// low and high corner); `None` while empty.
+    pub fn xy_box(&self) -> Option<[[f64; 2]; 2]> {
+        self.xy_box
     }
 
     pub fn len(&self) -> usize {

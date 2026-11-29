@@ -288,6 +288,10 @@ pub struct IntrinsicsFile {
     /// Standard deviations of fx, fy, cx, cy (px), when the solve gave them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sigma_px: Option<[f64; 4]>,
+    /// What the focal length's uncertainty may add to a scan at the
+    /// calibration's distance (mm RMS), when the solve gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_error_mm: Option<f64>,
 }
 
 impl IntrinsicsFile {
@@ -471,6 +475,7 @@ mod tests {
             focus_diopters: Some(4.0),
             rms_px: Some(0.4),
             sigma_px: Some([1.2, 1.1, 0.8, 0.9]),
+            scan_error_mm: Some(0.03),
         };
         save_intrinsics(&dir, &file).unwrap();
         let back = load_intrinsics(&dir, "0").unwrap();

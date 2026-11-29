@@ -252,6 +252,9 @@ pub struct PlaneCalibrator {
     line_hold: Vec<usize>,
     hold_start_s: f64,
     last_line_s: Option<f64>,
+    /// The latest line offered repeats one of an earlier hold (see
+    /// [`Self::repeating`]).
+    repeating: bool,
     pts: Vec<V3>,
     /// Where each line's points end in `pts`.
     line_ends: Vec<usize>,
@@ -280,6 +283,7 @@ impl PlaneCalibrator {
             line_hold: Vec::new(),
             hold_start_s: 0.0,
             last_line_s: None,
+            repeating: false,
             pts: Vec::new(),
             line_ends: Vec::new(),
             sum: [0.0; 3],
@@ -304,16 +308,22 @@ impl PlaneCalibrator {
         }
         let dir = vecs[0];
         let cos_dup = self.dup_angle_deg.to_radians().cos();
-        for &(d0, c0) in &self.lines {
+        let in_hold = self.last_line_s.is_some_and(|last| (t_s - last).abs() < HOLD_GAP_S && (t_s - self.hold_start_s).abs() < HOLD_SPAN_S);
+        let current_hold = self.line_hold.last().copied().filter(|_| in_hold);
+        let dup = self.lines.iter().position(|&(d0, c0)| {
             let cosang = dot(dir, d0).abs().min(1.0);
             let dc = sub(cen, c0);
             let off = norm(sub(dc, scale(d0, dot(dc, d0))));
-            if cosang > cos_dup && off < self.dup_offset_mm {
-                return self.lines.len();
-            }
+            cosang > cos_dup && off < self.dup_offset_mm
+        });
+        if let Some(i) = dup {
+            // the hold that took the line goes on; any other repeats it
+            self.repeating = current_hold != Some(self.line_hold[i]);
+            return self.lines.len();
         }
-        let hold = match (self.last_line_s, self.line_hold.last()) {
-            (Some(last), Some(&h)) if (t_s - last).abs() < HOLD_GAP_S && (t_s - self.hold_start_s).abs() < HOLD_SPAN_S => h,
+        self.repeating = false;
+        let hold = match (current_hold, self.line_hold.last()) {
+            (Some(h), _) => h,
             (_, last) => {
                 self.hold_start_s = t_s;
                 last.map_or(0, |h| h + 1)
@@ -340,6 +350,7 @@ impl PlaneCalibrator {
         self.line_hold.clear();
         self.hold_start_s = 0.0;
         self.last_line_s = None;
+        self.repeating = false;
         self.pts.clear();
         self.line_ends.clear();
         self.sum = [0.0; 3];
@@ -347,6 +358,13 @@ impl PlaneCalibrator {
         self.last_rms = None;
         self.last_inlier_frac = None;
         self.last_uncertainty = None;
+    }
+
+    /// The latest line offered was taken already, at an earlier hold or
+    /// longer ago than a hold lasts ([`HOLD_SPAN_S`]): the phone is held as
+    /// before, and only another height or tilt adds a line.
+    pub fn repeating(&self) -> bool {
+        self.repeating
     }
 
     pub fn n_lines(&self) -> usize {
@@ -501,6 +519,26 @@ mod tests {
         assert!(cal.ready());
         let fit = cal.solve(false).unwrap();
         assert!(dot(fit.n, n).abs() > 0.999);
+    }
+
+    #[test]
+    fn a_line_held_again_later_is_a_repeat_not_the_same_hold() {
+        let n = normalize([0.8, -0.2, -0.5]).unwrap();
+        let mut rng = Rng::new(3);
+        let mut cal = PlaneCalibrator::new(5);
+        let line = plane_line(n, -160.0, [1.0, 0.0, 0.2], 0.0, &mut rng);
+        cal.add(&line, 0.0);
+        // the hold that took it goes on
+        cal.add(&line, 0.3);
+        assert!(!cal.repeating());
+        // the same height and tilt again, at a later hold
+        cal.add(&line, 5.0);
+        assert!(cal.repeating());
+        // another one adds a line and ends the repeat
+        assert_eq!(cal.add(&plane_line(n, -160.0, [1.0, 1.0, 0.2], 30.0, &mut rng), 6.0), 2);
+        assert!(!cal.repeating());
+        cal.reset();
+        assert!(!cal.repeating());
     }
 
     /// Lines on the plane with Gaussian-ish depth noise of about `sigma` mm.

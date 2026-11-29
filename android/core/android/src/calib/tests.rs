@@ -220,3 +220,64 @@ fn a_frame_without_the_board_keeps_the_guidance_on_screen() {
     // the board gone for a while: said so
     assert_eq!(c.step(&lost(300_000_000)), Step::Guided(Phase::NoBoard));
 }
+
+// spec: T-3-few-corners
+#[test]
+fn a_hold_with_too_few_corners_in_view_is_told_apart_from_a_blurred_one() {
+    let mut c = LiveCalibrator::new(a2());
+    c.start();
+    let pose = target_pose(c.guide().current().unwrap(), 200.0, 0.0);
+    let cam = k();
+    let frame = |c: &mut LiveCalibrator, sharp: usize, of: usize| {
+        let (sc, si) = corners(sharp);
+        let f = Frame {
+            ts_ns: 0,
+            wh: (1280, 960),
+            pose: Some((&pose, &cam)),
+            sharp_corners: &sc,
+            sharp_ids: &si,
+            measured_corners: of,
+            image_speed: Some(0.0),
+            lens_moving: false,
+        };
+        c.step(&f);
+        c.few_corners()
+    };
+    // six corners in view, all sharp: too few, not blurred
+    assert!(frame(&mut c, 6, 6));
+    // twenty in view, six sharp: blurred
+    assert!(!frame(&mut c, 6, 20));
+}
+
+/// Leon's second calibration: the frames the phone called blurred while
+/// holding mostly had fewer than 8 corners in view at all.
+#[test]
+fn recorded_blurred_holds_are_mostly_too_few_corners() {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/field-calib/2026-11-29-a2-45mm-17cm.json");
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+    let holds = v["blurred_holds"].as_array().unwrap();
+    let mut c = LiveCalibrator::new(a2());
+    c.start();
+    let pose = target_pose(c.guide().current().unwrap(), 200.0, 0.0);
+    let cam = k();
+    let few = holds
+        .iter()
+        .filter(|h| {
+            let (measured, sharp) = (h[0].as_u64().unwrap() as usize, h[1].as_u64().unwrap() as usize);
+            let (sc, si) = corners(sharp);
+            let f = Frame {
+                ts_ns: 0,
+                wh: (1280, 960),
+                pose: Some((&pose, &cam)),
+                sharp_corners: &sc,
+                sharp_ids: &si,
+                measured_corners: measured,
+                image_speed: Some(0.0),
+                lens_moving: false,
+            };
+            c.step(&f);
+            c.few_corners()
+        })
+        .count();
+    assert!(10 * few >= 9 * holds.len(), "{few} of {} told too few corners", holds.len());
+}
