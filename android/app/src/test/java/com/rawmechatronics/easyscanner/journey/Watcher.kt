@@ -127,14 +127,25 @@ class Watcher {
     private fun checkOverlay(s: Screen, r: FrameResult, outline: FloatArray): List<Finding> {
         val poly = outline.toList().chunked(2).filter { (x, y) -> x.isFinite() && y.isFinite() }
         if (poly.size < 8) return emptyList()
+        val (w, h) = r[FrameResult.H.FRAME_W] to r[FrameResult.H.FRAME_H]
         var worst = 0.0
         var longest = 0.0
+        // only what the person can see: the overlay's points (and lines, sampled) inside the frame
+        fun look(x: Float, y: Float) {
+            if (x in 0f..w && y in 0f..h) worst = max(worst, outside(poly, x, y))
+        }
         r.forEachLayer { kind, stride, count, offset ->
             if (kind !in BOARD_LAYERS) return@forEachLayer
             for (i in 0 until count) {
                 val base = offset + i * stride
-                for (p in 0 until stride / 2) {
-                    worst = max(worst, outside(poly, r.data[base + 2 * p], r.data[base + 2 * p + 1]))
+                if (stride == 4) {
+                    val (ax, ay, bx, by) = List(4) { r.data[base + it] }
+                    for (k in 0..LINE_SAMPLES) {
+                        val u = k.toFloat() / LINE_SAMPLES
+                        look(ax + (bx - ax) * u, ay + (by - ay) * u)
+                    }
+                } else {
+                    for (p in 0 until stride / 2) look(r.data[base + 2 * p], r.data[base + 2 * p + 1])
                 }
                 if (stride == 4) {
                     longest = max(longest, hypot((r.data[base + 2] - r.data[base]).toDouble(), (r.data[base + 3] - r.data[base + 1]).toDouble()))
@@ -186,6 +197,8 @@ class Watcher {
         const val STUCK_S = 60.0
         /** Overlay further off the board than this (frame px) is in the wrong place. */
         const val OFF_BOARD_PX = 25.0
+        /** Points checked along each overlay line. */
+        const val LINE_SAMPLES = 16
         const val REPEAT_S = 5.0
     }
 }
