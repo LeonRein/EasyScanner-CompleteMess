@@ -269,6 +269,8 @@ unless the user opened an earlier step to redo it (section 4.7).
 
 Shows where the scan was copied and what it holds, *Share PLY* and *New scan*.
 *New scan* returns to step 5 with an empty cloud; steps 1–4 stay done.
+A change that breaks a step before the scan (section 5) leaves Saved for
+that step; the copy to Download carries on and reports in a note.
 
 ## 4. Navigation
 
@@ -294,7 +296,7 @@ Shows where the scan was copied and what it holds, *Share PLY* and *New scan*.
 | Focus unlocked or changed | 3–5, scan session closed | 2 |
 | New camera calibration saved, or a saved one adopted (expert mode) | board shape (re-measured through the new K), laser plane, scan session | 3 (shape part) |
 | Board moved (shape replaced) | shape re-measured automatically; laser lines in progress; scan session closed | stays (no step undone) |
-| Laser moved (plane check) | scan paused | 5, with a hint to redo 4 |
+| Laser moved (plane check) | scan paused | 5, with a hint to redo 4; step 4 then offers *Start*, not *Next* |
 | Laser plane re-fitted | scan session with points closed | 5 |
 | App paused and resumed | nothing | same step |
 
