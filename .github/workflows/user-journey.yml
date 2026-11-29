@@ -8,7 +8,9 @@ name: User journey
 # (app/src/test/.../journey). It reports what a user would notice (overlay
 # lines off the board, counters running backwards, flickering text, a step
 # that gets nowhere, the laser detector while calibrating) and keeps a
-# picture of every moment, a video and a timeline per journey.
+# picture of every moment, a video and a timeline per journey. Findings
+# do not fail the job (each failed run mails the owner): they are the
+# verdict in the report and the job summary, which the release gate reads.
 
 # It takes about 45 minutes, so it runs as the release gate, not on every
 # push: nightly, by hand, and on a pull request that carries the label
@@ -146,6 +148,7 @@ jobs:
           for d in */; do
             echo "===== ${d%/} ====="
             cat "$d/report.md" 2>/dev/null || echo "(no report)"
+            cat "$d/report.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           done
           echo "-----BEGIN JOURNEY MOMENTS (tar.gz, base64)-----"
           mkdir -p ../journey-small

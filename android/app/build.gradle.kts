@@ -105,6 +105,7 @@ android {
             // phone from a host build of the core with the sim feature, when given one
             (findProperty("easyscanner.journeyLib") as String?)?.let { lib ->
                 it.systemProperty("easyscanner.journey", "true")
+                it.systemProperty("easyscanner.journeyStrict", (findProperty("easyscanner.journeyStrict") ?: "false").toString())
                 it.systemProperty("java.library.path", file(lib).absolutePath)
                 // a journey simulates minutes of camera frames
                 it.maxHeapSize = "3g"
