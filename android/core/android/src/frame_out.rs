@@ -109,7 +109,9 @@ pub mod h {
     /// What fits of the current target: `calib_fit` bits.
     pub const CALIB_FIT: usize = 72;
     /// How fast the board's corners move in the image (px/s at 1920 px
-    /// wide; NaN when unknown), and the fastest a measuring view may move
+    /// wide), from the gyro's turn rate where no corner is in view (a
+    /// board blurred away reads as moving); NaN when neither is known. With
+    /// it the fastest a measuring view may move
     /// (`gate::ViewGateCfg`): the camera calibration and the board-shape
     /// views wait for the phone to be held still.
     pub const VIEW_SPEED: usize = 73;

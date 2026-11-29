@@ -45,6 +45,65 @@ const PICTURE_MARGIN_PX: f64 = 16.0;
 /// A view needs this many sharp corners to be taken.
 const MIN_CORNERS: usize = 8;
 
+/// How far short of its prediction a round of views leaves the fit: the
+/// shortfall reached over the one predicted for the round's poses.
+///
+/// The prediction assumes each view taken exactly at its target, with the
+/// fit's present residuals; a hand-held view lands only near it, sees
+/// fewer sharp corners and is solved with a still unsettled shape. Taken
+/// at its word, the prediction asked for one pose a round, each falling
+/// short, and a shape-only pass ran out of rounds before its shape was
+/// verified. So the poses are planned to the goal over this factor,
+/// learnt from every round a calibration takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Optimism(f64);
+
+impl Optimism {
+    /// Before the first round is measured: the guided e2e passes (careful
+    /// and shaky hands, with and without the gyro's tremor correction)
+    /// reached 2.4 to 2.7 times the predicted shortfall.
+    pub const PRIOR: Optimism = Optimism(2.5);
+    /// A prediction taken at its word.
+    pub const NONE: Optimism = Optimism(1.0);
+    /// At most this: beyond it a round is not short of its prediction but
+    /// wrong (a view far off its target), and planning on it would ask
+    /// for every pose there is.
+    pub const MAX: f64 = 4.0;
+
+    /// The factor, learnt from a round: `predicted` was the shortfall
+    /// planned for its poses, `reached` the one their views gave. A round
+    /// that did better than planned never lowers it below [`Self::NONE`].
+    pub fn learnt(self, predicted: f64, reached: f64) -> Optimism {
+        let ratio = reached / predicted;
+        if ratio.is_finite() && predicted > 0.0 { Optimism(ratio.clamp(1.0, Self::MAX)) } else { self }
+    }
+
+    pub fn factor(self) -> f64 {
+        self.0
+    }
+}
+
+/// What the next poses are asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Want {
+    /// The fit's [`Goal`], each prediction discounted by the optimism
+    /// learnt so far: fewer poses when it is reached with them.
+    Goal(Optimism),
+    /// The gyro's fit, which needs the phone turned: tilted poses only,
+    /// all `n` of them, those that help the fit most (the goal may be
+    /// reached already).
+    Turns,
+}
+
+/// The poses [`next_targets`] asks for, with the shortfall the fit has now
+/// and the one predicted with their views (before [`Optimism`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NextPoses {
+    pub targets: Vec<Target>,
+    pub open: f64,
+    pub predicted: f64,
+}
+
 impl Viewing {
     /// The spin of a view's pose: the board's x axis in the picture (deg).
     pub fn spin_of(pose: &Pose) -> f64 {
@@ -134,9 +193,10 @@ fn predicted_corners(fit: &CameraFit, spec: &BoardSpec, target: &Target, viewing
     (pose, corners)
 }
 
-/// Up to `n` poses that bring the fit closest to `goal`, best first; fewer
-/// when the goal is reached with them. Poses in `taken` are not offered
-/// again. Empty when no pose would help.
+/// Up to `n` poses that bring the fit closest to `goal`, best first, for
+/// what is `want`ed. Poses in `taken` are not offered again. No targets
+/// when no pose would help.
+#[allow(clippy::too_many_arguments)]
 pub fn next_targets(
     fit: &CameraFit,
     spec: &BoardSpec,
@@ -144,8 +204,9 @@ pub fn next_targets(
     viewing: &Viewing,
     goal: &Goal,
     taken: &[Target],
+    want: Want,
     n: usize,
-) -> Vec<Target> {
+) -> NextPoses {
     struct Candidate {
         target: Target,
         corners: Vec<[f64; 2]>,
@@ -154,6 +215,7 @@ pub fn next_targets(
     let options: Vec<Candidate> = candidates(spec, cfg)
         .into_iter()
         .filter(|t| !taken.contains(t))
+        .filter(|t| want != Want::Turns || t.tilt.deg > 0.0)
         .filter_map(|target| {
             let (pose, corners) = predicted_corners(fit, spec, &target, viewing);
             (corners.len() >= MIN_CORNERS).then_some(())?;
@@ -164,8 +226,13 @@ pub fn next_targets(
     let mut chosen: Vec<usize> = Vec::new();
     let mut infos: Vec<Vec<Vec<f64>>> = Vec::new();
     let mut area = viewing.area_mm;
-    let Some(mut now) = shortfall(fit, goal, area, &infos) else { return Vec::new() };
-    while chosen.len() < n && now.worst() > 1.0 {
+    let Some(mut now) = shortfall(fit, goal, area, &infos) else { return NextPoses::default() };
+    let open = now.worst();
+    let open_for = |now: &Shortfall| match want {
+        Want::Goal(optimism) => now.worst() * optimism.factor() > 1.0,
+        Want::Turns => true,
+    };
+    while chosen.len() < n && open_for(&now) {
         let best = options
             .iter()
             .enumerate()
@@ -183,7 +250,7 @@ pub fn next_targets(
         area = grown(area, &options[i].corners);
         now = score;
     }
-    chosen.into_iter().map(|i| options[i].target).collect()
+    NextPoses { targets: chosen.into_iter().map(|i| options[i].target).collect(), open, predicted: now.worst() }
 }
 
 #[cfg(test)]
@@ -273,7 +340,9 @@ mod tests {
         let viewing = Viewing { range_mm: 215.0, spin_deg: 10.0, area_mm: area };
         let open = shortfall(&fit, &GOAL, area, &[]).unwrap().worst();
         assert!(open > 1.0, "{open:.2}: the test needs a calibration that falls short");
-        let next = next_targets(&fit, &spec, &cfg, &viewing, &GOAL, &all[..6], 2);
+        let next = next_targets(&fit, &spec, &cfg, &viewing, &GOAL, &all[..6], Want::Goal(Optimism::NONE), 2);
+        assert_eq!(next.open, open);
+        let next = next.targets;
         assert!(!next.is_empty(), "no pose would help");
         let info = |ts: &[Target]| -> Vec<Vec<Vec<f64>>> {
             ts.iter()
@@ -300,5 +369,47 @@ mod tests {
         .unwrap();
         let got = shortfall(&again, &GOAL, area, &[]).unwrap().worst();
         assert!(got < 1.5 * picked, "predicted {picked:.2}, got {got:.2}");
+    }
+
+    #[test]
+    fn a_round_short_of_its_prediction_plans_the_next_for_more_and_the_gyro_for_turns() {
+        let o = Optimism::PRIOR;
+        assert_eq!(o.learnt(0.6, 1.5).factor(), 2.5);
+        // better than predicted: the prediction is taken at its word
+        assert_eq!(o.learnt(0.6, 0.3), Optimism::NONE);
+        // a round far off is not learnt as is
+        assert_eq!(o.learnt(0.2, 5.0).factor(), Optimism::MAX);
+        assert_eq!(o.learnt(0.0, 1.0), o);
+        assert_eq!(o.learnt(f64::NAN, 1.0), o);
+
+        let spec = a2();
+        let truth = bowed(&spec);
+        let cfg = PlanCfg::default();
+        let all = plan(&spec, &cfg);
+        let start = Intrinsics { fx: 960.0, fy: 960.0, ..phone() };
+        let fit = fit_with_camera(
+            &start,
+            &BoardSurface::for_board(spec.width_mm(), spec.height_mm(), 2),
+            &take(&all[..6], &truth, &spec),
+            spec.width_mm(),
+            spec.height_mm(),
+        )
+        .unwrap();
+        let area = [[spec.square_mm as f64; 2], [spec.width_mm() - spec.square_mm as f64, spec.height_mm() - spec.square_mm as f64]];
+        let viewing = Viewing { range_mm: 215.0, spin_deg: 10.0, area_mm: area };
+        let ask = |o: Optimism| next_targets(&fit, &spec, &cfg, &viewing, &GOAL, &all[..6], Want::Goal(o), 4);
+        let (exact, wary) = (ask(Optimism::NONE), ask(Optimism::PRIOR));
+        eprintln!("taken at its word {exact:?}\nwary {wary:?}");
+        assert!(exact.predicted <= 1.0, "{exact:?}");
+        // the wary plan goes on where the exact one stops, to its own goal
+        assert!(wary.targets.len() > exact.targets.len(), "{wary:?}");
+        assert_eq!(wary.targets[..exact.targets.len()], exact.targets[..]);
+        assert!(wary.predicted * Optimism::PRIOR.factor() <= 1.0 || wary.targets.len() == 4, "{wary:?}");
+
+        // the gyro wants the phone turned, even where the goal is reached
+        let turns = next_targets(&fit, &spec, &cfg, &viewing, &GOAL, &all[..6], Want::Turns, 2);
+        assert_eq!(turns.targets.len(), 2, "{turns:?}");
+        assert!(turns.targets.iter().all(|t| t.tilt.deg > 0.0), "{turns:?}");
+        assert!(turns.predicted < turns.open, "{turns:?}");
     }
 }
