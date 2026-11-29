@@ -56,7 +56,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
     private lateinit var b: ActivityMainBinding
     private lateinit var mgr: CameraManager
     private lateinit var processor: FrameProcessor
-    private lateinit var camera: CameraController
+    private lateinit var camera: CameraSource
     private lateinit var gyro: GyroStream
     private val main = Handler(Looper.getMainLooper())
 
@@ -188,14 +188,16 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         mgr = getSystemService(CameraManager::class.java)
         processor = FrameProcessor(filesDir.absolutePath, this)
-        camera = CameraController(
-            mgr, processor.handler, processor,
+        val callbacks = CameraSource.Callbacks(
+            frames = processor,
             onError = { msg -> main.post { onCameraError(msg) } },
             onSizeFailed = { size -> main.post { fallBackFrom(size) } },
             onStill = ::onStill,
             onStillFailed = { msg, fatal -> main.post { onStillFailed(msg, fatal) } },
             onDisconnected = { main.post { onCameraLost() } },
         )
+        // the phone's camera, unless the application brings its own (the user-journey harness)
+        camera = (application as? CameraSourceProvider)?.cameraSource(callbacks) ?: CameraController(mgr, b.texture, callbacks)
         gyro = GyroStream(getSystemService(SensorManager::class.java))
         processor.gyro = gyro
         processor.timing = camera
@@ -270,19 +272,19 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
 
     /** (Re)read the settings and (re)open the camera with them. */
     private fun startCamera() {
-        if (cameraStarted || !b.texture.isAvailable || !hasCameraPermission()) return
+        if (cameraStarted || !camera.previewReady || !hasCameraPermission()) return
         cameraStarted = true
         var st = AppSettings.load(this)
         settings = st
         applyInterface()
         // the camera service can refuse even the lookup (camera disabled by a policy, a service error)
         val inf = try {
-            val ids = CameraInfo.backCameraIds(mgr)
+            val ids = camera.backCameraIds()
             if (ids.isEmpty()) {
                 showNote(getString(R.string.no_camera), Snackbar.LENGTH_INDEFINITE)
                 return
             }
-            CameraInfo.query(mgr, st.cameraId.takeIf { it in ids } ?: ids.first(), st.targetFps, st.maxLongSide)
+            camera.describe(st.cameraId.takeIf { it in ids } ?: ids.first(), st.targetFps, st.maxLongSide)
         } catch (e: CameraAccessException) {
             Log.w(TAG, "camera lookup failed", e)
             showNote(getString(R.string.camera_unavailable, e.message ?: e.reason.toString()), Snackbar.LENGTH_INDEFINITE)
@@ -324,7 +326,7 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // a resume keeps them (the core keeps its gyro fit), another camera
         // starts over; reset on the thread that feeds it
         if (cameraChanged) processor.handler.post { motion.reset() }
-        camera.open(inf, b.texture.surfaceTexture!!, sizes[first], st)
+        camera.open(inf, sizes[first], st)
         renderPanel()
         offerPending()
     }

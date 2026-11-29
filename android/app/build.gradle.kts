@@ -101,6 +101,14 @@ android {
             it.dependsOn(collectRobolectricRuntime)
             it.systemProperty("robolectric.offline", "true")
             it.systemProperty("robolectric.dependency.dir", robolectricRuntimeDir.get().asFile.absolutePath)
+            // the user journey (journey/UserJourneyTest) runs the core and the simulated
+            // phone from a host build of the core with the sim feature, when given one
+            (findProperty("easyscanner.journeyLib") as String?)?.let { lib ->
+                it.systemProperty("easyscanner.journey", "true")
+                it.systemProperty("java.library.path", file(lib).absolutePath)
+                // a journey simulates minutes of camera frames
+                it.maxHeapSize = "3g"
+            }
             // a failure's whole message and cause in the CI log, not only its type
             it.testLogging {
                 events("failed")

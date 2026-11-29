@@ -171,6 +171,21 @@ impl Hand {
         Self::pose_of(&mat_mul(&rodrigues(tremor), &r), c)
     }
 
+    /// The phone's turn rate at `t` (rad/s, camera axes), as a gyroscope
+    /// fixed to the camera measures it: the hand's turn, its drift, and the
+    /// tremor's rate.
+    pub fn turn_rate(&self, t: f64) -> V3 {
+        let a = self.person.tremor_deg.to_radians();
+        let tau = std::f64::consts::TAU;
+        // the tremor turns the camera by `tremor(t)` on top: its rate turns the other way round
+        let tremor_rate = [
+            a * tau * 9.1 * (tau * 9.1 * t + self.tremor_phase[0]).cos(),
+            a * tau * 10.7 * (tau * 10.7 * t + self.tremor_phase[1]).cos(),
+            0.5 * a * tau * 8.3 * (tau * 8.3 * t + self.tremor_phase[2]).cos(),
+        ];
+        sub(add(self.w, self.drift_w), tremor_rate)
+    }
+
     /// The person looks at the screen at `t`.
     pub fn see(&mut self, t: f64, screen: Screen) {
         self.seen.push((t, screen));
@@ -314,5 +329,23 @@ mod tests {
         let d = pose.to_cam(aim);
         eprintln!("aim in camera after the turn: {d:?}");
         assert!((norm(d) - 224.0).abs() < 3.0 && d[0].abs() < 5.0 && d[1].abs() < 5.0, "{d:?}");
+    }
+
+    #[test]
+    fn the_turn_rate_is_what_a_gyroscope_on_the_camera_measures() {
+        // a turning, trembling, drifting hand: the rate must match the
+        // change of its pose, R(t + h)·R(t)ᵀ = I − [ω]× h
+        let start = target_pose(&Target { aim_mm: [180.0, 225.0], tilt: Tilt { deg: 10.0, toward_deg: 30.0 } }, 250.0, 15.0);
+        let mut hand = Hand::new(Person::SHAKY, start, 5);
+        hand.w = [0.3, -0.2, 0.1];
+        hand.drift_w = [0.01, 0.02, -0.01];
+        let (t0, h) = (2.0, 1e-5);
+        for t in [2.0, 2.013, 2.047] {
+            let (a, b) = (hand.pose_at(t0, t), hand.pose_at(t0, t + h));
+            let d = mat_mul(&b.r, &transpose(&a.r));
+            let measured = [0.5 * (d[2][1] - d[1][2]) / -h, 0.5 * (d[0][2] - d[2][0]) / -h, 0.5 * (d[1][0] - d[0][1]) / -h];
+            let rate = hand.turn_rate(t);
+            assert!(norm(sub(measured, rate)) < 2e-3, "at {t} s: pose turns at {measured:?}, rate says {rate:?}");
+        }
     }
 }

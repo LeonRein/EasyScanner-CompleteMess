@@ -7,12 +7,11 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use scan_algo::board_surface::BoardSurface;
 use scan_algo::calib_guide::{Target, Tilt, target_pose};
 use scan_algo::config;
 use scan_algo::geom::{Intrinsics, V3, add, cross, determinant, norm, scale, sub};
 
-use super::camera::{A2, Lens, Light, PhoneCamera, phone_k};
+use super::camera::{A2, Lens, Light, PhoneCamera, phone_k, printed_a2};
 use super::hand::{Hand, Person, Screen};
 use super::{advance, configure, step_at, step_clocked};
 use crate::engine::{Engine, cmd};
@@ -20,11 +19,6 @@ use crate::frame_out::{calib_phase, ev, h};
 
 /// Analysis frames per second the simulation runs at.
 const FPS: f64 = 15.0;
-
-/// A printed A2 sheet lying on a table: 1.5 mm of sag and a little twist.
-fn printed_a2() -> BoardSurface {
-    BoardSurface::for_board(A2.width_mm(), A2.height_mm(), 3).with_coeffs(vec![-1.2, 0.4, -1.0, 0.0, 0.1, 0.0, -0.08]).unwrap()
-}
 
 /// How one guided calibration went.
 #[derive(Debug, Default)]

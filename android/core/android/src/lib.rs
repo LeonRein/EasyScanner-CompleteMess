@@ -12,7 +12,10 @@ mod frame_out;
 mod session_calib;
 mod surface;
 
-#[cfg(test)]
+// the simulated phone and person: the end-to-end tests' frames, and with
+// the `sim` feature the app's user-journey harness (e2e_tests/sim_jni.rs)
+#[cfg(any(test, feature = "sim"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
 mod e2e_tests;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

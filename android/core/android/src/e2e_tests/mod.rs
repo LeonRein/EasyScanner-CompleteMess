@@ -22,8 +22,11 @@ use scan_algo::laser::{YuvFrame, YuvLayout};
 use scan_algo::rolling::RowClock;
 
 mod camera;
+#[cfg(test)]
 mod guided_calibration;
 mod hand;
+#[cfg(feature = "sim")]
+mod sim_jni;
 
 use crate::board::make_board;
 use crate::engine::{Engine, cmd};
@@ -711,6 +714,7 @@ fn a_paused_cloud_without_a_session_is_dropped_with_a_reason() {
 
 /// A session holding `n` points pushed straight into the cloud, and the
 /// directory it writes to.
+#[cfg(test)]
 fn session_with_points(name: &str, n: usize) -> (Engine, PathBuf) {
     let k = truth_k();
     let (mut e, dir) = engine(name, k);

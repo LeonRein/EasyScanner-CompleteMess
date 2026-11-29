@@ -16,5 +16,10 @@ serde_json = "1"
 log = "0.4"
 png = "0.17"
 
+[features]
+# The simulated phone camera and person of the e2e tests as a JNI library,
+# for the app's user-journey harness on the host (never in the APK).
+sim = []
+
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.15"
