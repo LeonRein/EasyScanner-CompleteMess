@@ -180,6 +180,14 @@ abstract class PanelLayoutTest(device: String, widthDp: Int, heightDp: Int, whol
         assertEquals(listOf(Cmd.CALIB_REMEASURE, Cmd.CALIB_REMEASURE), sent)
     }
 
+    // T-3-board-moved: the views were dropped, the pass starts again
+    @Test
+    fun aBoardThatMovedStartsThePosesAgain() {
+        val r = frame(*collecting, H.CALIB_RETRY_REASON to Calib.REJECT_BOARD_MOVED.toFloat())
+        val notice = guided.content(screen(Step.CALIBRATE, calibrating, r)).notice
+        assertEquals(ctx.getString(R.string.camera_rejected_board_moved), notice?.text)
+    }
+
     @Test
     fun calibrateDone() = check("calibrate-done", screen(Step.CALIBRATE, ready.copy(planeReady = false), frame(*board)))
 
