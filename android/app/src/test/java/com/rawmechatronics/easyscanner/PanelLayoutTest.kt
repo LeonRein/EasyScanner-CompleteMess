@@ -21,6 +21,7 @@ import org.robolectric.annotation.GraphicsMode
  * phone's size ([PanelScreens]). Expert mode's tabs, a debug-build tool, are
  * laid out by the debug build's own test.
  */
+// spec: P6
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 abstract class PanelLayoutTest(device: String, widthDp: Int, heightDp: Int, whole: Boolean) {
@@ -178,6 +179,14 @@ abstract class PanelLayoutTest(device: String, widthDp: Int, heightDp: Int, whol
         panels.content(screen(Step.CALIBRATE, calibrating.copy(calibrated = true), frame(*board, H.CALIB_STATE to Calib.SAVED.toFloat())))
             .primary!!.run()
         assertEquals(listOf(Cmd.CALIB_REMEASURE, Cmd.CALIB_REMEASURE), sent)
+    }
+
+    // T-3-board-moved: the views were dropped, the pass starts again
+    @Test
+    fun aBoardThatMovedStartsThePosesAgain() {
+        val r = frame(*collecting, H.CALIB_RETRY_REASON to Calib.REJECT_BOARD_MOVED.toFloat())
+        val notice = guided.content(screen(Step.CALIBRATE, calibrating, r)).notice
+        assertEquals(ctx.getString(R.string.camera_rejected_board_moved), notice?.text)
     }
 
     @Test

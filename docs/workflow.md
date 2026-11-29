@@ -423,6 +423,14 @@ Each step lists, in order:
     3·hypot(σ_a, σ_b) rejects the solve. The reason says *The board seems
     to have moved or bent; the poses start again*, and the views are dropped
     (P10). If either half leaves the shape open, there is no judgement.
+    The gyro fit, unlike K and the shape, does depend on the board staying
+    put: it compares the gyro's turn with the turn between board poses, and a
+    board turned on the table adds a turn the gyro never saw. The fit
+    therefore compares only pose pairs at most 1 s apart, and is robust: a
+    pair whose turn disagrees with the gyro's by more than 1° (or 5 × the
+    fit's median residual, whichever is larger) is dropped as an outlier. A
+    rigid move spoils only the pairs that span it, so the fit, its gate and
+    the views stay as they are, with no reason shown.
 - **Known limits:**
   - Strong hand tremor (0.15° at about 10 Hz in dim light) shears every view
     by up to about 1 px. f then comes out up to about 0.7 % off. Undoing that

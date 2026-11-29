@@ -146,6 +146,7 @@
     <string name="camera_rejected_focal">Not saved yet: the poses were too alike.</string>
     <string name="camera_rejected_gyro">The motion sensor needs the phone turned a little more.</string>
     <string name="camera_rejected_size">The camera changed its picture size; the poses start again.</string>
+    <string name="camera_rejected_board_moved">The board seems to have moved or bent; the poses start again.</string>
     <string name="camera_rejected_shape">Not saved yet: the board\'s shape is not measured well enough in one area.</string>
     <string name="camera_rejected_failed">Not saved: the calculation failed.</string>
 
