@@ -216,6 +216,7 @@ mod tests {
         let k = phone();
         let fake = CameraFit {
             k,
+            camera_solved: true,
             k_sigma: [0.0; 6],
             surface: crate::board_surface::SurfaceFit {
                 surface: truth.clone(),

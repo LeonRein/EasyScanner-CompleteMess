@@ -178,6 +178,12 @@ pub struct Guide {
 }
 
 impl Guide {
+    /// Only the plan's square-on targets: the board's shape measured anew
+    /// through a camera held fixed needs no tilt.
+    pub fn keep_square_on(&mut self) {
+        self.targets.retain(|(t, _)| t.tilt.is_square_on());
+    }
+
     pub fn new(spec: BoardSpec, cfg: GuideCfg, plan_cfg: PlanCfg) -> Self {
         let targets = plan::plan(&spec, &plan_cfg).into_iter().map(|t| (t, TargetState::Open)).collect();
         Guide {

@@ -20,7 +20,7 @@ val rustAbis = (findProperty("easyscanner.abis") as String? ?: "arm64-v8a")
  * without their writers.
  */
 val rustVariants = mapOf(
-    "debug" to listOf("recording"),
+    "debug" to listOf("recording", "expert"),
     "release" to emptyList(),
 )
 val abiTriples = mapOf(

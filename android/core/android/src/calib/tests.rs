@@ -118,7 +118,7 @@ fn too_few_views_add_targets_instead_of_a_dead_end() {
     for _ in 0..n {
         c.skip();
     }
-    assert!(!c.maybe_solve(k(), None));
+    assert!(!c.maybe_solve(k(), None, false));
     assert_eq!(c.state(), CalibState::Collecting);
     assert!(matches!(c.rejection(), Some(Rejection::TooFewViews { .. })));
     // the skipped targets come back first, once
@@ -126,7 +126,7 @@ fn too_few_views_add_targets_instead_of_a_dead_end() {
     while c.guide().current().is_some() {
         c.skip();
     }
-    assert!(!c.maybe_solve(k(), None));
+    assert!(!c.maybe_solve(k(), None, false));
     // then steeper ones are added
     assert_eq!((c.guide().targets().len(), c.guide().open()), (n + 4, 4));
     // skipping everything again ends with a stop that needs a fresh start
@@ -134,7 +134,7 @@ fn too_few_views_add_targets_instead_of_a_dead_end() {
         while c.guide().current().is_some() {
             c.skip();
         }
-        c.maybe_solve(k(), None);
+        c.maybe_solve(k(), None, false);
     }
     assert_eq!(c.state(), CalibState::Rejected);
     assert!(c.exhausted());

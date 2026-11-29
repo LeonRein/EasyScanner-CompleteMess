@@ -329,11 +329,25 @@ pub fn fit(k: &Intrinsics, start: &BoardSurface, views: &[SurfaceView], width_mm
     full.surface_fit(flat.rms(), width_mm, height_mm)
 }
 
-/// A camera and the board's shape estimated together ([`fit_with_camera`]).
+/// The views' poses refined through `k` on `surface` (each view on its
+/// own): the poses a new camera model gives the same corners. `None` when
+/// the refinement fails.
+pub fn refine_poses(k: &Intrinsics, surface: &BoardSurface, views: &[SurfaceView]) -> Option<Vec<Pose>> {
+    if views.is_empty() {
+        return Some(Vec::new());
+    }
+    Some(Bundle::solve(k, surface, views, Unknowns::Poses)?.poses)
+}
+
+/// A camera and the board's shape estimated together ([`fit_with_camera`]),
+/// or the shape through a camera held fixed ([`fit_with_fixed_camera`]).
 #[derive(Clone, Debug)]
 pub struct CameraFit {
-    /// The camera, with `k` (fx, fy, cx, cy, k1, k2) re-estimated.
+    /// The camera, with `k` (fx, fy, cx, cy, k1, k2) re-estimated unless
+    /// it was held fixed.
     pub k: Intrinsics,
+    /// The camera was solved for: [`Self::information`] holds its terms.
+    pub camera_solved: bool,
     /// Standard deviations of fx, fy, cx, cy (px) and k1, k2, from the
     /// joint covariance: they include what the shape leaves open.
     pub k_sigma: [f64; CAMERA_TERMS],
@@ -367,6 +381,9 @@ impl CameraFit {
     /// The camera terms' standard deviations from a covariance of the
     /// global terms (see [`Self::k_sigma`]).
     pub fn camera_sigma_of(&self, cov: &[Vec<f64>]) -> [f64; CAMERA_TERMS] {
+        if !self.camera_solved {
+            return [0.0; CAMERA_TERMS];
+        }
         let p = self.surface.surface.coeffs.len();
         std::array::from_fn(|i| cov[p + i][p + i].max(0.0).sqrt())
     }
@@ -403,7 +420,8 @@ fn determined(cov: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
 pub fn view_information(fit: &CameraFit, pose: Pose, xy: &[[f64; 2]]) -> Option<Vec<Vec<f64>>> {
     let px = xy.iter().map(|&[x, y]| fit.k.project(pose.to_cam(fit.surface.surface.point(x, y)))).collect::<Option<Vec<_>>>()?;
     let view = [SurfaceView { xy: xy.to_vec(), px, pose }];
-    let b = Bundle::at(&fit.k, &fit.surface.surface, &view, Unknowns::PosesSurfaceAndCamera)?;
+    let unknowns = if fit.camera_solved { Unknowns::PosesSurfaceAndCamera } else { Unknowns::PosesAndSurface };
+    let b = Bundle::at(&fit.k, &fit.surface.surface, &view, unknowns)?;
     let ne = b.normal()?;
     let (s, _) = schur(&ne, b.globals(), 0.0)?;
     Some(s.into_iter().map(|row| row.into_iter().map(|v| v / fit.variance).collect()).collect())
@@ -425,7 +443,35 @@ pub fn fit_with_camera(k: &Intrinsics, start: &BoardSurface, views: &[SurfaceVie
     let variance = full.variance();
     let information = full.schur.as_ref()?.iter().map(|row| row.iter().map(|v| v / variance).collect()).collect();
     let k = full.k;
-    Some(CameraFit { k, k_sigma, surface: full.surface_fit(flat.rms(), width_mm, height_mm)?, information, variance })
+    Some(CameraFit { k, camera_solved: true, k_sigma, surface: full.surface_fit(flat.rms(), width_mm, height_mm)?, information, variance })
+}
+
+/// [`fit_with_camera`] with the camera `k` held fixed: the board's shape
+/// and the poses only, with the shape's uncertainty and information in
+/// the same form, so that the next best views are planned alike.
+pub fn fit_with_fixed_camera(
+    k: &Intrinsics,
+    start: &BoardSurface,
+    views: &[SurfaceView],
+    width_mm: f64,
+    height_mm: f64,
+) -> Option<CameraFit> {
+    if views.len() < 3 {
+        return None;
+    }
+    let flat = Bundle::solve(k, &start.with_coeffs(vec![0.0; start.coeffs.len()])?, views, Unknowns::Poses)?;
+    let full = Bundle::solve(k, start, views, Unknowns::PosesAndSurface)?;
+    let variance = full.variance();
+    let information = full.schur.as_ref()?.iter().map(|row| row.iter().map(|v| v / variance).collect()).collect();
+    let k = full.k;
+    Some(CameraFit {
+        k,
+        camera_solved: false,
+        k_sigma: [0.0; CAMERA_TERMS],
+        surface: full.surface_fit(flat.rms(), width_mm, height_mm)?,
+        information,
+        variance,
+    })
 }
 
 /// Refine one pose against the board's surface: the corners' nominal

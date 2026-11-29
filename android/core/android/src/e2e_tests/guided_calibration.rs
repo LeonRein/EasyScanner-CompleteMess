@@ -45,8 +45,23 @@ struct Run {
     shape_measured: bool,
 }
 
+/// What the calibration measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    /// The camera and the board's shape together.
+    Full,
+    /// The board's shape only, through the camera calibrated before (the
+    /// board was moved, the lens was not).
+    ShapeOnly,
+}
+
 /// Run the calibration with `person` until it saves or `limit_s` pass.
 fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64, limit_s: f64) -> (Run, PathBuf, Engine) {
+    calibrate_pass(name, Pass::Full, person, cam, start_range_mm, limit_s)
+}
+
+/// Run `pass` with `person` until it ends or `limit_s` pass.
+fn calibrate_pass(name: &str, pass: Pass, person: Person, cam: &PhoneCamera, start_range_mm: f64, limit_s: f64) -> (Run, PathBuf, Engine) {
     let dir = PathBuf::from(format!("./e2e_guided_{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -59,10 +74,20 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
         r#","board":{{"squares_x":{},"squares_y":{},"square_mm":{},"marker_mm":{},"dict":{}}},"sessions_root":{:?},"record_sessions":true"#,
         A2.squares_x, A2.squares_y, A2.square_mm, A2.marker_mm, A2.dict, sessions
     );
+    if pass == Pass::ShapeOnly {
+        // the camera calibrated before, exactly
+        super::save_truth_intrinsics(&dir, k, None);
+    }
     configure(&mut e, guess, &extra);
+    if pass == Pass::ShapeOnly {
+        assert!(e.command(cmd::ADOPT_SAVED, "").contains("in use"), "{}", e.messages());
+    }
     // the guided flow: the app runs the core for the Calibrate step
     e.command(cmd::STEP, "calibrate");
-    e.command(cmd::CALIB_START, "");
+    match pass {
+        Pass::Full => e.command(cmd::CALIB_START, ""),
+        Pass::ShapeOnly => e.command(cmd::CALIB_REMEASURE, ""),
+    };
 
     // the person starts over the middle of the board, roughly square-on
     let start = target_pose(
@@ -136,9 +161,14 @@ fn calibrate(name: &str, person: Person, cam: &PhoneCamera, start_range_mm: f64,
         }
         was_holding = holding;
         last_target = s.target;
-        if events & ev::INTRINSICS_SAVED != 0 {
+        let shape_verified = out[h::SURFACE_STATE] as i32 == SurfaceState::Verified as i32;
+        let ended = match pass {
+            Pass::Full => events & ev::INTRINSICS_SAVED != 0,
+            Pass::ShapeOnly => shape_verified,
+        };
+        if ended {
             run.saved_after_s = Some(t);
-            run.shape_measured = out[h::SURFACE_STATE] as i32 == SurfaceState::Verified as i32;
+            run.shape_measured = shape_verified;
             break;
         }
         if out[h::CALIB_STATE] == 2.0 {
@@ -297,6 +327,27 @@ fn a_careful_person_calibrates_at_20_cm_by_following_the_screen() {
     // a release build writes no record, even when asked to
     #[cfg(not(feature = "recording"))]
     assert!(std::fs::read_dir(dir.join("sessions")).map_or(true, |mut d| d.next().is_none()), "a release build recorded the calibration");
+}
+
+#[test]
+fn a_moved_board_is_measured_again_without_the_camera() {
+    // the camera was calibrated at this focus before; the board was moved:
+    // only its shape is measured again, from a few square-on views
+    let k = phone_k();
+    let cam = PhoneCamera::new(A2, k, Lens::PHONE_20CM, 0.016, Light::ROOM, printed_a2());
+    let (run, dir, e) = calibrate_pass("remeasure", Pass::ShapeOnly, Person::CAREFUL, &cam, 215.0, 120.0);
+    let done = run.saved_after_s.unwrap_or_else(|| panic!("no shape after 120 s: {run:?}\n{}", e.messages()));
+    assert_eq!(run.target_jumps, 0);
+    // the square-on poses and a few next best ones: fewer than a full calibration
+    assert!((5..13).contains(&run.captures.len()), "{run:?}");
+    assert!(done < 60.0, "{done:.0} s");
+    // the camera stayed as it was
+    let f = config::load_intrinsics(&dir, "test").unwrap();
+    assert_eq!((f.fx, f.cx), (k.fx, k.cx));
+    let measured = config::load_surface(&dir, &A2).expect("the shape was measured");
+    let err = measured.surface.max_difference(&printed_a2(), A2.width_mm(), A2.height_mm());
+    eprintln!("shape off by {err:.2} mm (sigma {:.2})", measured.height_sigma_mm);
+    assert!(err < 0.8, "shape off by {err:.2} mm");
 }
 
 #[test]

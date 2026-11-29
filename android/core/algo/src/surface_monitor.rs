@@ -47,6 +47,10 @@ pub enum SurfaceState {
     /// The latest views showed another shape and replaced the one in use:
     /// the board was laid down anew.
     Replaced = 3,
+    /// The calibration's shape, used although its views did not pin it
+    /// down within [`SurfaceMonitor::MAX_SIGMA_MM`]: the fits that follow
+    /// refine it.
+    Approximate = 4,
 }
 
 /// A measured shape and how well it was determined.
@@ -196,6 +200,15 @@ impl SurfaceMonitor {
         self.restore(measured);
         self.forget_views();
         self.state = SurfaceState::Verified;
+    }
+
+    /// Use the calibration's shape although its views left it open
+    /// (workflow 4.3, Exit 2): better than a flat board, and refined by the
+    /// first fit that pins it down better.
+    pub fn adopt_approximate(&mut self, measured: MeasuredSurface) {
+        self.restore(measured);
+        self.forget_views();
+        self.state = SurfaceState::Approximate;
     }
 
     /// Use a shape known from elsewhere (saved in an earlier session) until

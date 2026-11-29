@@ -977,7 +977,9 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
             focusLockable = info?.manualFocus,
             lockedFocus = st?.focusDiopters?.takeIf { st.manualFocus },
             calibrated = r.flag(H.K_OK),
-            shapeMeasured = surface == FrameResult.Surface.VERIFIED || surface == FrameResult.Surface.REPLACED,
+            // an approximate shape does not block (workflow 4.3, Exit 2)
+            shapeMeasured = surface == FrameResult.Surface.VERIFIED || surface == FrameResult.Surface.REPLACED ||
+                surface == FrameResult.Surface.APPROXIMATE,
             gyroSettled = motion.settled,
             planeUsable = r.flag(H.PLANE_OK),
         )
@@ -1108,8 +1110,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         // engine.rs: a calibration the core ended by itself (the setup changed under it)
         calibStopped = messages.optString("calib", "").takeIf { it.startsWith("camera calibration stopped") },
         choosingSize = scanSizing != null,
-        // engine.rs surface_settled: a fit that disagreed, measured again
-        shapeRechecking = messages.optString("surface", "").let { it.contains("views disagree") || it.contains("— checking") },
         restarted = restarted,
         result = SavedResult(copyNote, copyDetail, copied?.scanUri),
     )
@@ -1143,11 +1143,6 @@ class MainActivity : AppCompatActivity(), FrameProcessor.Listener {
         override fun calibration(cmd: Cmd) {
             if (cmd == Cmd.CALIB_START && chooseScanSize()) return
             processor.command(cmd) { renderWizard() }
-        }
-
-        override fun measureShapeAgain() {
-            session.forgetShape()
-            processor.command(Cmd.FORGET_SURFACE) { renderWizard() }
         }
 
         override fun togglePlane() {

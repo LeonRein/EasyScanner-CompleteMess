@@ -62,6 +62,9 @@ pub const MAX_EXTRA_ROUNDS: usize = 4;
 /// Fewest views a solve is tried with: fewer cannot pin K and the
 /// distortion down from partial views.
 pub const MIN_VIEWS: usize = 8;
+/// Views a shape-only pass needs at least (`start_remeasure`): the five
+/// square-on targets, one of them skipped.
+pub const REMEASURE_MIN_VIEWS: usize = 4;
 
 /// One frame offered to the calibration while it collects.
 pub struct Frame<'a> {
@@ -102,6 +105,8 @@ pub enum Step {
 
 pub struct LiveCalibrator {
     spec: BoardSpec,
+    /// A shape-only pass through this camera (`start_remeasure`).
+    fixed_k: Option<Intrinsics>,
     min_corners: usize,
     state: CalibState,
     guide: Guide,
@@ -119,6 +124,7 @@ impl LiveCalibrator {
     pub fn new(spec: BoardSpec) -> Self {
         LiveCalibrator {
             spec,
+            fixed_k: None,
             min_corners: 8,
             state: CalibState::Idle,
             guide: new_guide(spec),
@@ -193,12 +199,30 @@ impl LiveCalibrator {
                 Start::Resumed
             }
             _ => {
+                self.fixed_k = None;
                 self.clear_views();
                 Start::Fresh
             }
         };
         self.state = CalibState::Collecting;
         Some(how)
+    }
+
+    /// Measure the board's shape again with the camera held at `k`: the
+    /// square-on targets, then the next best poses for the shape
+    /// (`T-3-remeasure`). Drops any views collected so far.
+    pub fn start_remeasure(&mut self, k: Intrinsics) -> Option<Start> {
+        if self.state == CalibState::Solving {
+            return None;
+        }
+        self.fixed_k = Some(k);
+        self.clear_views();
+        self.state = CalibState::Collecting;
+        Some(Start::Fresh)
+    }
+
+    fn min_views(&self) -> usize {
+        if self.fixed_k.is_some() { REMEASURE_MIN_VIEWS } else { MIN_VIEWS }
     }
 
     /// Stop collecting and keep the views, for a later `start`.
@@ -214,6 +238,7 @@ impl LiveCalibrator {
     /// its own.
     pub fn reset(&mut self) {
         self.job = None;
+        self.fixed_k = None;
         self.clear_views();
         self.state = CalibState::Idle;
         self.last_rms = None;
@@ -225,6 +250,9 @@ impl LiveCalibrator {
         self.wh = None;
         self.guide = new_guide(self.spec);
         self.rejection = None;
+        if self.fixed_k.is_some() {
+            self.guide.keep_square_on();
+        }
     }
 
     /// The user cannot reach the current target: go on with the next.
@@ -297,14 +325,21 @@ impl LiveCalibrator {
     /// Start the background solve once every target is done or skipped.
     /// With a `surface_degree` the board's shape is measured along; while
     /// rounds of targets are left, a shape the views do not determine asks
-    /// for more of them, like a K they do not.
-    pub fn maybe_solve(&mut self, seed: Intrinsics, surface_degree: Option<u8>) -> bool {
+    /// for more of them, like a K they do not. `gyro_open`: the phone has
+    /// a gyro that is not fitted yet; while rounds are left, it asks for
+    /// more tilted poses first (turning the phone is what the fit needs).
+    pub fn maybe_solve(&mut self, seed: Intrinsics, surface_degree: Option<u8>, gyro_open: bool) -> bool {
         if self.state != CalibState::Collecting || !self.guide.finished() {
             return false;
         }
-        let Some(wh) = self.wh.filter(|_| self.views.len() >= MIN_VIEWS) else {
+        if gyro_open && self.fixed_k.is_none() && self.guide.extra_rounds() < MAX_EXTRA_ROUNDS {
+            self.rejected(Rejection::GyroUnfitted);
+            return false;
+        }
+        let min_views = self.min_views();
+        let Some(wh) = self.wh.filter(|_| self.views.len() >= min_views) else {
             // too few views to try: the skipped targets are needed after all
-            self.rejected(Rejection::TooFewViews { usable: self.views.len(), needed: MIN_VIEWS });
+            self.rejected(Rejection::TooFewViews { usable: self.views.len(), needed: min_views });
             return false;
         };
         self.state = CalibState::Solving;
@@ -315,7 +350,15 @@ impl LiveCalibrator {
             cfg: *self.guide.plan_cfg(),
             taken: self.guide.targets().filter(|(_, s)| *s == TargetState::Done).map(|(t, _)| *t).collect(),
         });
-        let limits = Limits { min_corners: self.min_corners, min_views: MIN_VIEWS, surface_degree, surface_required, planning };
+        if let Some(k) = self.fixed_k.filter(|k| (k.width, k.height) != (f64::from(wh.0), f64::from(wh.1))) {
+            // K holds only at the size it was measured at
+            log::warn!("shape pass at {wh:?} through a calibration at {}x{}", k.width, k.height);
+            self.state = CalibState::Collecting;
+            self.clear_views();
+            self.rejection = Some(Rejection::SizeChanged);
+            return false;
+        }
+        let limits = Limits { min_corners: self.min_corners, min_views, surface_degree, surface_required, planning, fixed_k: self.fixed_k };
         let spec = self.spec;
         self.job = Some(std::thread::spawn(move || {
             solve::solve(spec, &views, wh, seed, limits).unwrap_or_else(|e| Outcome::Rejected(Rejection::SolverFailed(e.to_string())))

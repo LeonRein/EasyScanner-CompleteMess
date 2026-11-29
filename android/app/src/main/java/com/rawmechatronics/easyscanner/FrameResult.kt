@@ -187,9 +187,12 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val CALIBRATING = 1
         const val PLATFORM_MOUNT = 2
         const val FITTED_MOUNT = 3
+        /** Not fitted after every round of the calibration's poses: not usable this session. */
+        const val UNUSABLE = 4
 
         fun label(code: Int) = when (code) {
             ABSENT -> "off"
+            UNUSABLE -> "not usable"
             CALIBRATING -> "calibrating (turn the phone)"
             PLATFORM_MOUNT -> "calibrated (platform mount)"
             FITTED_MOUNT -> "calibrated (fitted mount)"
@@ -207,6 +210,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val VERIFIED = 2
         /** The board was laid down anew and its shape re-measured. */
         const val REPLACED = 3
+        /** The calibration's shape, not pinned down by its views: in use, refined by later views. */
+        const val APPROXIMATE = 4
     }
 
     /** Values of [H.LASER_STATE], mirroring `frame_out::laser_state`. */
@@ -228,7 +233,7 @@ class FrameResult(capacity: Int = 32 * 1024) {
         fun label(code: Int) = when (code) {
             KEPT -> "kept"
             POSE_RMS -> "pose fit poor"
-            FEW_CORNERS -> "too few corners"
+            FEW_CORNERS -> "too little of the board"
             AMBIGUOUS -> "pose ambiguous"
             MOVING -> "moving too fast"
             SETTLING -> "settling"
@@ -351,6 +356,8 @@ class FrameResult(capacity: Int = 32 * 1024) {
         const val REJECT_SHAPE_UNCERTAIN = 6
         /** The camera changed its picture size while views were held: they were dropped. */
         const val REJECT_SIZE_CHANGED = 7
+        /** The gyro is not fitted yet: more tilted poses follow. */
+        const val REJECT_GYRO_UNFITTED = 8
     }
 }
 
