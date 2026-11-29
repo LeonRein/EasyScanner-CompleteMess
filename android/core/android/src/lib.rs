@@ -15,6 +15,9 @@ mod size_benchmark;
 mod surface;
 #[cfg(feature = "field-tape")]
 pub mod tape;
+// the time ids of the development records (calibration records, field tapes)
+#[cfg(any(feature = "recording", feature = "field-tape"))]
+mod utc;
 mod workflow;
 
 #[cfg(test)]
