@@ -32,7 +32,7 @@ android {
     namespace = "com.rawmechatronics.easyscanner"
     compileSdk = 36
     // Pinned so AGP does not download its own default build-tools version.
-    buildToolsVersion = "36.1.0"
+    buildToolsVersion = "37.0.0"
     ndkVersion = ndkVersionPinned
 
     defaultConfig {
